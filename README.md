@@ -65,6 +65,7 @@ npm run dev:app        # opens an Electron window; edits to the UI reload live
 
 ```powershell
 npm test               # unit and component tests (Vitest)
+npm run test:coverage  # the same tests with coverage; fails below 99%, and writes a report to coverage/
 npm run test:e2e       # acceptance tests that drive the UI in a real browser (Playwright)
 npm run test:e2e:app   # builds the desktop app, then drives it with Playwright's Electron support
 npm run typecheck      # vue-tsc across app, Electron code, tests and config
