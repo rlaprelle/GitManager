@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GraphRow } from '@/types/git'
-import { type LayoutCommit, layoutLanes } from '../laneLayout'
+import { type LayoutCommit, layoutLanes, primaryBranchTip } from '../laneLayout'
 
 function row(lane: number, top: number[], bottom: number[], curves: Partial<Pick<GraphRow, 'curvesIn' | 'curvesOut'>> = {}): GraphRow {
   return { lane, top, bottom, curvesIn: curves.curvesIn ?? [], curvesOut: curves.curvesOut ?? [] }
@@ -104,5 +104,26 @@ describe('layoutLanes', () => {
     expect(rows.map((r) => r.lane)).toEqual([0, 1, 1, 0, 1, 1])
     expect(rows[4]).toEqual(row(1, [1], [1]))
     expect(rows[5]).toEqual(row(1, [1], []))
+  })
+})
+
+describe('primaryBranchTip', () => {
+  const local = (name: string, tipHash: string) => ({ name, ahead: 0, behind: 0, tipHash })
+  const remote = (name: string, tipHash: string) => ({ name, tipHash })
+
+  it('is main’s tip, wherever main comes in the list', () => {
+    const branches = { local: [local('develop', 'd1'), local('main', 'm1')], remote: [remote('origin/main', 'm0')] }
+    expect(primaryBranchTip(branches)).toBe('m1')
+  })
+
+  it('falls back to master, then to origin’s main or master when there’s no local one', () => {
+    expect(primaryBranchTip({ local: [local('master', 'x1')], remote: [remote('origin/main', 'm0')] })).toBe('x1')
+    expect(primaryBranchTip({ local: [local('develop', 'd1')], remote: [remote('origin/master', 'x0'), remote('origin/main', 'm0')] })).toBe('m0')
+    expect(primaryBranchTip({ local: [local('develop', 'd1')], remote: [remote('origin/master', 'x0')] })).toBe('x0')
+  })
+
+  it('is undefined when no branch is called main or master, so no line is kept in lane 0', () => {
+    expect(primaryBranchTip({ local: [local('develop', 'd1')], remote: [remote('upstream/main', 'u1')] })).toBeUndefined()
+    expect(primaryBranchTip({ local: [], remote: [] })).toBeUndefined()
   })
 })

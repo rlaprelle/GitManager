@@ -16,6 +16,14 @@ const newFileHunk: Hunk = {
   lines: ['+first', '+second'],
 }
 
+/** A removal and an addition with a blank line between them, written as an empty line. */
+const blankLineHunk: Hunk = {
+  oldStart: 5,
+  newStart: 5,
+  context: '',
+  lines: ['-old', '', '+new'],
+}
+
 describe('hunkHeader', () => {
   it('counts old and new lines and appends the context', () => {
     expect(hunkHeader(modifyHunk)).toBe('@@ -27,3 +27,4 @@ public class SkuLookup {')
@@ -47,12 +55,36 @@ describe('toUnifiedLines', () => {
     const headers = toUnifiedLines([modifyHunk, newFileHunk]).filter((l) => l.kind === 'hunk')
     expect(headers).toHaveLength(2)
   })
+
+  // git writes a blank context line without its leading space under diff.suppressBlankEmpty.
+  it('reads an empty line as a blank context line, numbered on both sides', () => {
+    const lines = toUnifiedLines([blankLineHunk]).slice(1)
+    expect(lines).toEqual([
+      { kind: 'del', oldNo: 5, newNo: null, text: 'old' },
+      { kind: 'context', oldNo: 6, newNo: 5, text: '' },
+      { kind: 'add', oldNo: null, newNo: 6, text: 'new' },
+    ])
+  })
 })
 
 describe('toSideBySideRows', () => {
   it('shows a separator before a hunk that starts past line 1', () => {
     const [first] = toSideBySideRows([modifyHunk])
     expect(first).toEqual({ kind: 'separator', label: '⋯  from line 27  ·  public class SkuLookup {' })
+  })
+
+  it('labels the separator with the line alone when the hunk has no context', () => {
+    const [first] = toSideBySideRows([blankLineHunk])
+    expect(first).toEqual({ kind: 'separator', label: '⋯  from line 5' })
+  })
+
+  it('keeps an empty line as a blank context row between two changes, instead of pairing them', () => {
+    const lines = toSideBySideRows([blankLineHunk]).filter((r) => r.kind === 'line')
+    expect(lines).toEqual([
+      { kind: 'line', left: { no: 5, text: 'old', kind: 'del' }, right: { no: null, text: '', kind: 'empty' } },
+      { kind: 'line', left: { no: 6, text: '', kind: 'context' }, right: { no: 5, text: '', kind: 'context' } },
+      { kind: 'line', left: { no: null, text: '', kind: 'empty' }, right: { no: 6, text: 'new', kind: 'add' } },
+    ])
   })
 
   it('shows no separator for a single hunk at the top of a new file', () => {
