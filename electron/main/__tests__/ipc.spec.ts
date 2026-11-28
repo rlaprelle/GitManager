@@ -82,6 +82,27 @@ describe('registerIpcHandlers', () => {
     expect(await handlers.get(IpcChannel.CancelClone)!(window)).toEqual({ ok: true, value: undefined })
   })
 
+  it('still clones for a caller that has no window to hear the progress', async () => {
+    const handlers = new Map<string, Handler>()
+    registerIpcHandlers({ handle: (channel, listener) => handlers.set(channel, listener as Handler) }, {
+      source: new MockGitDataSource(undefined, 0),
+      appVersion: '1.2.3',
+      checkGit: async () => ({ state: 'missing', minimum: '2.38' }),
+    })
+    const callers: [name: string, event: unknown][] = [
+      ['no-event', null],
+      ['no-sender', {}],
+      ['sender-that-cannot-send', { sender: {} }],
+    ]
+    for (const [name, event] of callers) {
+      await handlers.get(IpcChannel.ChooseCloneFolder)!(event)
+      expect(await handlers.get(IpcChannel.CloneRepository)!(event, { url: 'https://host/tools.git', name })).toMatchObject({
+        ok: true,
+        value: { message: `Cloned ${name}` },
+      })
+    }
+  })
+
   it('reports no update and refuses to install one when this run doesn’t update itself', async () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.GetReadyUpdate)).toEqual({ ok: true, value: null })
@@ -149,9 +170,11 @@ describe('registerIpcHandlers', () => {
     const invoke = registeredHandlers(source)
     await invoke(IpcChannel.Checkout, 'inventory', { local: 'main' })
     await invoke(IpcChannel.Checkout, 'inventory', { remote: 'origin/x' }, { leaveCommits: true })
+    await invoke(IpcChannel.Checkout, 'inventory', { local: 'main' }, {})
     expect(received).toEqual([
       ['inventory', { local: 'main' }, {}],
       ['inventory', { remote: 'origin/x' }, { leaveCommits: true }],
+      ['inventory', { local: 'main' }, {}],
     ])
 
     const target = 'Expected a branch to check out: { local } or { remote }'
@@ -174,7 +197,7 @@ describe('registerIpcHandlers', () => {
       })
     }
     expect(await invoke(IpcChannel.Checkout, 3, { local: 'main' })).toEqual({ ok: false, message: 'Expected text, got number' })
-    expect(received).toHaveLength(2)
+    expect(received).toHaveLength(3)
   })
 
   it('fetches, pulls and pushes', async () => {

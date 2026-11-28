@@ -84,10 +84,12 @@ export async function cloneInto(
 }
 
 /**
- * What a stopped clone leaves behind. git cleans up after its own failures, but not after being
- * killed. Retries, because on Windows a helper that was just stopped can hold a file for a moment.
+ * Removes what a stopped clone left behind: the folder it made, or everything in a folder that was
+ * already there (which stays). git cleans up after its own failures, but not after being killed
+ * outright, as it is on Windows. Retries, because there a helper that was just stopped can hold a
+ * file for a moment.
  */
-async function removeLeftovers(plan: ClonePlan): Promise<void> {
+export async function removeLeftovers(plan: ClonePlan): Promise<void> {
   const removal = { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
   if (plan.createsFolder) {
     await rm(plan.destination, removal)

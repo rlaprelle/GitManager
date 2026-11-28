@@ -103,7 +103,10 @@ type Fields = Iterator<string, undefined> & Iterable<string>
 
 const RENAMED = 'R'
 
-/** The change `code` starts, reading its paths from `fields`; null for the empty field after the last NUL. */
+/**
+ * The change `code` starts, reading its paths from `fields`. Null for the empty field after the
+ * last NUL, and for a change whose paths aren't there (output that was cut off).
+ */
 function changeFrom(code: string, fields: Fields): FileChange | null {
   if (!code) return null
   if (code.startsWith(RENAMED)) return renameFrom(fields)
@@ -111,10 +114,10 @@ function changeFrom(code: string, fields: Fields): FileChange | null {
   return path ? { path, status: fileStatus(code) } : null
 }
 
-function renameFrom(fields: Fields): FileChange {
-  const oldPath = fields.next().value ?? ''
-  const path = fields.next().value ?? ''
-  return { path, status: RENAMED, oldPath }
+function renameFrom(fields: Fields): FileChange | null {
+  const oldPath = fields.next().value
+  const path = fields.next().value
+  return oldPath && path ? { path, status: RENAMED, oldPath } : null
 }
 
 /** A, M and D as they are; anything else git reports for one path (a type change, T) counts as modified. */
