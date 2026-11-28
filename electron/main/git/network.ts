@@ -47,22 +47,35 @@ export function askpassBeside(execPath: string): string {
   return join(execPath.trim(), '..', '..', 'bin', 'git-askpass.exe')
 }
 
-let askpassLookup: Promise<string | null> | null = null
+/** Answers where git-askpass.exe is; null when this git has none (git and ssh then can't ask). */
+export type FindAskpass = (folder: string) => Promise<string | null>
 
-/** Where git-askpass.exe is, looked up once; null when this git has none (git and ssh then can't ask). */
-function findAskpass(folder: string): Promise<string | null> {
-  askpassLookup ??= runGit(folder, ['--exec-path'])
-    .then(async (execPath) => {
-      const askpass = askpassBeside(execPath)
-      const found = await stat(askpass).catch(() => null)
-      return found?.isFile() ? askpass : null
-    })
-    .catch(() => {
-      askpassLookup = null // try again next time
-      return null
-    })
-  return askpassLookup
+/**
+ * Makes a lookup of git-askpass.exe that asks git only once, and remembers the answer for every
+ * repository: the installed git is the same for all of them. A lookup that failed (git didn't run)
+ * isn't remembered, so the next call tries again. `execPathOf` is what `git --exec-path` prints.
+ */
+export function askpassFinder(execPathOf: (folder: string) => Promise<string>): FindAskpass {
+  let lookup: Promise<string | null> | null = null
+  return (folder) => {
+    lookup ??= execPathOf(folder)
+      .then(askpassFileBeside)
+      .catch(() => {
+        lookup = null
+        return null
+      })
+    return lookup
+  }
 }
+
+/** The path of the sign-in window beside `execPath`, when a file is really there. */
+async function askpassFileBeside(execPath: string): Promise<string | null> {
+  const askpass = askpassBeside(execPath)
+  const found = await stat(askpass).catch(() => null)
+  return found?.isFile() ? askpass : null
+}
+
+const findAskpass = askpassFinder((folder) => runGit(folder, ['--exec-path']))
 
 /** The network setup for a command in `folder`, whose own config may name an ssh command. */
 export async function networkAccessFor(folder: string): Promise<NetworkAccess> {
