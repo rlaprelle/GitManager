@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
-import { MERGE_NOT_SAVED } from '@/lib/merge'
+import { MERGE_NOT_SAVED, MOVED_SINCE } from '@/lib/merge'
 import { conflictsIn, resultText } from '@/lib/mergeChunks'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -126,7 +126,21 @@ describe('the Merge dialog', () => {
     await picked(gm, 'main')
     expect(gm.mergeDialog.value).toMatchObject({ fromPull: false, branch: 'main', problem: null })
     expect(gm.mergePreview.value).toMatchObject({ outcome: 'merge-commit', commits: 2 })
+    expect(gm.mergeBlocked.value).toBeNull()
     gm.closeMergeDialog()
+    expect(gm.mergeDialog.value).toBeNull()
+    expect(gm.mergePreview.value).toBeNull()
+    expect(gm.mergeBlocked.value).toBeNull()
+  })
+
+  it('previews nothing for a branch picked when no dialog is open', async () => {
+    const source = new MockGitDataSource()
+    let previews = 0
+    const previewMerge = source.previewMerge.bind(source)
+    source.previewMerge = async (...args) => (previews++, previewMerge(...args))
+    const gm = await loaded(source)
+    await gm.chooseMergeBranch('main')
+    expect(previews).toBe(0)
     expect(gm.mergeDialog.value).toBeNull()
     expect(gm.mergePreview.value).toBeNull()
   })
@@ -214,6 +228,38 @@ describe('a clean merge', () => {
     expect(gm.toasts.value).toEqual([])
   })
 
+  it('keeps the dialog open while its merge runs, however it is asked to close', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    await picked(gm, 'bugfix/sku-null-check')
+    held.hold('merge')
+    const merging = gm.startMerge()
+    await settle()
+    gm.closeMergeDialog()
+    expect(gm.mergeDialog.value).toMatchObject({ branch: 'bugfix/sku-null-check' })
+    await held.callsTo('merge')[0]!.release()
+    await merging
+    expect(gm.mergeDialog.value).toBeNull()
+  })
+
+  it('raises a failure for the user to dismiss, naming the repository, when another was opened while the merge ran', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    await picked(gm, 'bugfix/sku-null-check')
+    held.hold('merge')
+    const merging = gm.startMerge()
+    await settle()
+    // Opening another repository closes the dialog, so there is no dialog left to show the reason in.
+    await gm.selectRepository('pricing')
+    await held.callsTo('merge')[0]!.fail(new Error('your changes would be overwritten'))
+    await merging
+
+    expect(gm.repository.value?.id).toBe('pricing')
+    expect(gm.mergeDialog.value).toBeNull()
+    expect(gm.status.value).toBe('Failed: your changes would be overwritten')
+    expect(raised(gm)).toEqual([{ kind: 'failure', message: 'Failed: your changes would be overwritten', ...HERE }])
+  })
+
   it('names the running operation, so the button can say so, and waits for a refresh first', async () => {
     const held = heldSource()
     const gm = await loaded(held.source)
@@ -257,6 +303,24 @@ describe('a merge with conflicts', () => {
     const gm = await resolving(source)
     expect(gm.mergeSession.value).toBeNull()
     expect(gm.mergeDialog.value?.problem).toBe('a branch has moved')
+  })
+
+  it('opens no resolver in another repository that was opened while the conflicts were being read', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    await picked(gm, 'main')
+    held.hold('getMergeConflicts')
+    const merging = gm.startMerge()
+    await settle()
+    await gm.selectRepository('pricing')
+    await held.callsTo('getMergeConflicts')[0]!.release()
+    await merging
+
+    expect(gm.repository.value?.id).toBe('pricing')
+    expect(gm.mergeSession.value).toBeNull()
+    expect(gm.status.value).toBe('Opened pricing-api')
+    // Nothing had been chosen yet, so there is nothing to keep for inventory-service either.
+    expect(storage.size).toBe(0)
   })
 
   it('keeps the status bar’s count current as conflicts are settled', async () => {
@@ -355,7 +419,32 @@ describe('a merge with conflicts', () => {
     gm.discardMerge()
     expect(gm.mergeDiscardPending.value).toBe(false)
     expect(gm.mergeSession.value).toBeNull()
+    expect(gm.mergeFile.value).toBeNull()
+    expect(gm.mergeConflictsLeft.value).toBe(0)
     expect(gm.status.value).toBe('Merge discarded; nothing changed')
+  })
+
+  it('ignores a go-ahead to discard that nobody was asked for', async () => {
+    const gm = await resolving()
+    gm.toggleMergeSide(firstConflict(gm), 'ours')
+    gm.confirmDiscardMerge()
+    expect(gm.mergeSession.value).not.toBeNull()
+    expect(gm.mergeConflictsLeft.value).toBe(2)
+  })
+
+  it('can’t be discarded while Complete is running', async () => {
+    const held = heldSource()
+    const gm = await resolving(held.source)
+    resolveAll(gm)
+    held.hold('merge')
+    const completing = gm.completeMerge()
+    await settle()
+    gm.discardMerge()
+    expect(gm.mergeDiscardPending.value).toBe(false)
+    expect(gm.mergeSession.value).not.toBeNull()
+    await held.callsTo('merge')[0]!.release()
+    await completing
+    expect(gm.status.value).toBe('Merged main into feature/stock-reservations (2 commits)')
   })
 
   it('asks before discarding a decision, and can be talked out of it', async () => {
@@ -463,6 +552,63 @@ describe('a merge left unfinished', () => {
     expect(after.mergeConflictsLeft.value).toBe(2)
     after.selectMergeFile('pom.xml')
     expect(conflictsIn(after.mergeFile.value!)[0]!.picks).toEqual(['ours'])
+  })
+
+  it('opens on the first file that still conflicts when the one that was on screen no longer does', async () => {
+    const { repositories, source } = sameRepositories()
+    const before = await resolving(source())
+    before.selectMergeFile('pom.xml')
+
+    // main gets a new commit that settles pom.xml's conflict, leaving application.yml's.
+    const inventory = repositories.find((repo) => repo.id === 'inventory')!
+    const main = inventory.localBranches.find((branch) => branch.name === 'main')!
+    inventory.commits.unshift({ hash: 'bb00005', message: 'More', author: 'A', date: new Date().toISOString(), refs: [], parents: [main.tipHash], files: [] })
+    main.tipHash = 'bb00005'
+    inventory.mergeConflicts = { ...inventory.mergeConflicts, main: inventory.mergeConflicts!['main']!.filter((file) => file.path !== 'pom.xml') }
+
+    const after = await loaded(source())
+    expect(after.mergeSession.value?.files.map((file) => file.path)).toEqual(['src/main/resources/application.yml'])
+    expect(after.mergeFile.value?.path).toBe('src/main/resources/application.yml')
+  })
+
+  it('is dropped, saying so, once the branch has been merged some other way', async () => {
+    const { repositories, source } = sameRepositories()
+    const before = await resolving(source())
+    before.toggleMergeSide(firstConflict(before), 'ours')
+
+    // The same merge is made outside the app: the checked-out branch now has every commit on main.
+    const inventory = repositories.find((repo) => repo.id === 'inventory')!
+    const feature = inventory.localBranches.find((branch) => branch.name === 'feature/stock-reservations')!
+    const main = inventory.localBranches.find((branch) => branch.name === 'main')!
+    inventory.commits.unshift({ hash: 'cc00001', message: 'Merge', author: 'A', date: new Date().toISOString(), refs: [], parents: [feature.tipHash, main.tipHash], files: [] })
+    feature.tipHash = 'cc00001'
+
+    const after = await loaded(source())
+    const nothingLeft = 'feature/stock-reservations already has every commit on main, so there is nothing left to merge'
+    expect(after.mergeSession.value).toBeNull()
+    expect(after.status.value).toBe(nothingLeft)
+    expect(raised(after)).toEqual([{ kind: 'notice', message: nothingLeft, ...HERE }])
+    expect(storage.has(KEY)).toBe(false)
+  })
+
+  it('is dropped, saying how to start again, once the branch moved and no longer conflicts', async () => {
+    const { repositories, source } = sameRepositories()
+    const before = await resolving(source())
+    before.toggleMergeSide(firstConflict(before), 'ours')
+
+    // main gets a new commit that settles every conflict.
+    const inventory = repositories.find((repo) => repo.id === 'inventory')!
+    const main = inventory.localBranches.find((branch) => branch.name === 'main')!
+    inventory.commits.unshift({ hash: 'bb00006', message: 'More', author: 'A', date: new Date().toISOString(), refs: [], parents: [main.tipHash], files: [] })
+    main.tipHash = 'bb00006'
+    inventory.mergeConflicts = { ...inventory.mergeConflicts, main: [] }
+
+    const after = await loaded(source())
+    const noConflicts = 'main no longer conflicts with feature/stock-reservations: start the merge again from Merge…'
+    expect(after.mergeSession.value).toBeNull()
+    expect(after.status.value).toBe(noConflicts)
+    expect(raised(after)).toEqual([{ kind: 'notice', message: noConflicts, ...HERE }])
+    expect(storage.has(KEY)).toBe(false)
   })
 
   it('waits, with its choices saved, while another branch is checked out, and returns with that branch', async () => {
@@ -652,6 +798,51 @@ describe('a merge left unfinished', () => {
     await completing
   })
 
+  it('stays open, choices intact, when Complete finds another branch has been checked out', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const source = new MockGitDataSource(repositories)
+    let merged = false
+    const merge = source.merge.bind(source)
+    source.merge = async (...args) => {
+      const result = await merge(...args)
+      merged = true
+      return result
+    }
+    const gm = await resolving(source)
+    resolveAll(gm)
+    // Checked out in a terminal while the resolver was open; the app hasn't looked again yet.
+    repositories.find((repo) => repo.id === 'inventory')!.currentBranch = 'bugfix/sku-null-check'
+    await gm.completeMerge()
+
+    const elsewhere = 'bugfix/sku-null-check is checked out now: check out feature/stock-reservations to finish this merge, or discard it'
+    expect(merged).toBe(false)
+    expect(gm.status.value).toBe(elsewhere)
+    expect(raised(gm)).toEqual([{ kind: 'warning', message: elsewhere, ...HERE }])
+    expect(gm.mergeSession.value?.request.into).toBe('feature/stock-reservations')
+    expect(gm.mergeConflictsLeft.value).toBe(0)
+    expect(storage.has(KEY)).toBe(true)
+  })
+
+  it('says why, keeping every choice, when Complete finds a branch moved and the merge can’t be worked out again', async () => {
+    const source = new MockGitDataSource()
+    const gm = await resolving(source)
+    resolveAll(gm)
+    // main moved, and was deleted before the app could look at it again.
+    source.merge = async () => {
+      throw new Error(MOVED_SINCE)
+    }
+    source.previewMerge = async () => {
+      throw new Error('Unknown branch: main')
+    }
+    await gm.completeMerge()
+
+    expect(gm.status.value).toBe('Failed: Unknown branch: main')
+    expect(raised(gm)).toEqual([{ kind: 'failure', message: 'Failed: Unknown branch: main', ...HERE }])
+    expect(gm.mergeSession.value).not.toBeNull()
+    expect(gm.mergeConflictsLeft.value).toBe(0)
+    expect(storage.has(KEY)).toBe(true)
+  })
+
   it('reworks the merge when Complete finds a branch moved, instead of leaving the user stuck', async () => {
     const repositories = structuredClone(sampleRepositories)
     const source = new MockGitDataSource(repositories)
@@ -733,6 +924,16 @@ describe('starting a merge while another is saved and waiting', () => {
     expect(gm.mergeDialog.value).toBeNull()
     expect(gm.status.value).toBe('Merged origin/feature/stock-reservations into main (1 commit)')
     expect(storage.get(KEY)).toBe(saved)
+  })
+
+  it('is not what Discard discards: with no merge on screen there is nothing to leave, and it stays saved', async () => {
+    const { gm, saved } = await withMergeWaiting()
+    const before = { status: gm.status.value, raised: raised(gm) }
+    gm.discardMerge()
+    expect(gm.mergeDiscardPending.value).toBe(false)
+    expect(storage.get(KEY)).toBe(saved)
+    expect(gm.status.value).toBe(before.status)
+    expect(raised(gm)).toEqual(before.raised)
   })
 
   it('ignores an answer nobody was asked for', async () => {

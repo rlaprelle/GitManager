@@ -22,6 +22,12 @@ describe('useNow', () => {
     scope.stop()
   })
 
+  it('keeps time for a caller that has no component or scope to stop it with', () => {
+    const now = useNow()
+    vi.advanceTimersByTime(60_000)
+    expect(now.value.getDate()).toBe(11)
+  })
+
   it('stops ticking when its owner goes away', () => {
     const scope = effectScope()
     const now = scope.run(() => useNow())!

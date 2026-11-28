@@ -1,3 +1,4 @@
+import { browserStorage } from './browserStorage'
 import type { MergeSession } from './mergeFlow'
 
 const KEY_PREFIX = 'gm.mergeDraft.'
@@ -52,14 +53,6 @@ function attempt(work: () => void): boolean {
     return true
   } catch {
     return false
-  }
-}
-
-function browserStorage(): DraftStorage | null {
-  try {
-    return globalThis.localStorage ?? null
-  } catch {
-    return null
   }
 }
 

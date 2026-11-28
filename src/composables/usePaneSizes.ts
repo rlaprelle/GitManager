@@ -1,5 +1,6 @@
 import { type DeepReadonly, type Ref, computed, readonly, ref } from 'vue'
 import { NO_PANE_SIZES, type Pane, type PaneSizes, parsePaneSizes, serializePaneSizes } from '@/lib/paneLayout'
+import { browserStorage } from './browserStorage'
 
 export const PANE_SIZES_KEY = 'gm.paneSizes'
 
@@ -42,14 +43,6 @@ export function usePaneSizes(storage: PaneStorage | null = browserStorage()): {
     paneVars,
     setPaneSize: (pane, size) => update(pane, size),
     resetPaneSize: (pane) => update(pane, null),
-  }
-}
-
-function browserStorage(): PaneStorage | null {
-  try {
-    return globalThis.localStorage ?? null
-  } catch {
-    return null
   }
 }
 
