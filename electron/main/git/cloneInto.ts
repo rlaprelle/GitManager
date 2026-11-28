@@ -25,17 +25,23 @@ export interface ClonePlan {
   createsFolder: boolean
 }
 
+/** Lists what is in a folder, by name. */
+export type ListFolder = (folder: string) => Promise<string[]>
+
 /**
  * Checks a clone request before git runs, so git never sees a URL it could read as an option or a
  * command, or a name that would land outside `parent`, and never clones over files already there.
+ *
+ * `listFolder` is a parameter so a test can make looking at the destination fail in a way no test
+ * machine can be relied on to produce (no permission).
  */
-export async function planClone(parent: string, request: CloneRequest): Promise<ClonePlan> {
+export async function planClone(parent: string, request: CloneRequest, listFolder: ListFolder = readdir): Promise<ClonePlan> {
   const url = request.url.trim()
   const problem = cloneUrlProblem(url) ?? folderNameProblem(request.name)
   if (problem) throw new GitError(problem)
   if (!(await isFolder(parent))) throw new GitError(`${parent} doesn’t exist any more; choose another folder`)
   const destination = join(parent, request.name)
-  const entries = await readdir(destination).catch((error: NodeJS.ErrnoException) => {
+  const entries = await listFolder(destination).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
     if (error.code === 'ENOTDIR') return ['(a file)']
     throw error

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitError, runGit, runGitBytes } from '../runGit'
@@ -29,11 +29,15 @@ describe('runGit stopping a command', () => {
 })
 
 describe('runGit when git can’t start', () => {
-  /** A PATH with no git on it, as on a machine where git isn't installed. */
-  const NO_GIT_HERE = { PATH: join(tmpdir(), 'no-git-here') }
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
 
   it('says git isn’t installed, or isn’t on the PATH', async () => {
-    const failure = await runGit(tmpdir(), ['--version'], { env: NO_GIT_HERE }).catch((error: unknown) => error)
+    // The process's own PATH, not an override beside it: Windows spells the variable Path, and an
+    // override named PATH would leave two keys for Node to choose between.
+    vi.stubEnv('PATH', join(tmpdir(), 'no-git-here'))
+    const failure = await runGit(tmpdir(), ['--version']).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(GitError)
     expect((failure as GitError).message).toBe('Git is not installed, or not on the PATH')
   })

@@ -1,18 +1,11 @@
 // @vitest-environment node
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLONE_CANCELLED } from '../../../../src/lib/clone'
 import { type ClonePlan, cloneInto, planClone, removeLeftovers } from '../cloneInto'
 import { GitError } from '../runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
-
-// The real file system, except that one test makes looking into a folder fail in a way no test
-// machine can be relied on to produce (no permission).
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, readdir: vi.fn(actual.readdir) }
-})
 
 // Cloning for real, with progress, is in the data-source contract (GitCliDataSource.spec). These are
 // the checks before git runs, and what a clone leaves behind when it doesn't finish.
@@ -80,8 +73,10 @@ describe('planClone', () => {
 
   it('passes on a failure to look at the destination that it has no better words for', async () => {
     const noPermission = Object.assign(new Error('EACCES: permission denied, scandir'), { code: 'EACCES' })
-    vi.mocked(readdir).mockRejectedValueOnce(noPermission)
-    await expect(planClone(parent, { url: URL, name: 'tools' })).rejects.toBe(noPermission)
+    const refusedToLook = async () => {
+      throw noPermission
+    }
+    await expect(planClone(parent, { url: URL, name: 'tools' }, refusedToLook)).rejects.toBe(noPermission)
   })
 })
 
@@ -105,6 +100,8 @@ describe('cloneInto', () => {
   describe('cancelled while git waits for the server', () => {
     /** Written by the stand-in ssh once git has started it. */
     let started: string
+    /** The ssh command these tests replace, put back after each so that no later test inherits the stand-in. */
+    let sshCommandBefore: string | undefined
 
     beforeEach(async () => {
       // A stand-in ssh that connects to nothing and waits, as a slow server would. It ends by itself
@@ -112,7 +109,14 @@ describe('cloneInto', () => {
       started = join(parent, 'ssh-started').replaceAll('\\', '/')
       const waitingSsh = join(fixtures.root, `waiting-ssh-${parents}.sh`).replaceAll('\\', '/')
       await writeFile(waitingSsh, `#!/bin/sh\necho started > '${started}'\nsleep 20\n`)
-      vi.stubEnv('GIT_SSH_COMMAND', `sh '${waitingSsh}'`)
+      sshCommandBefore = process.env['GIT_SSH_COMMAND']
+      process.env['GIT_SSH_COMMAND'] = `sh '${waitingSsh}'`
+    })
+
+    // Only this variable: the file's git settings (GIT_CONFIG_*) stay as beforeAll set them.
+    afterEach(() => {
+      if (sshCommandBefore === undefined) delete process.env['GIT_SSH_COMMAND']
+      else process.env['GIT_SSH_COMMAND'] = sshCommandBefore
     })
 
     const gitHasStartedSsh = () =>
