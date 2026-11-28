@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { type App as VueApp, createApp } from 'vue'
 // Fonts ship with the app (the desktop build must work offline); one variable file covers every weight.
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
@@ -21,10 +21,19 @@ export interface AppOptions {
   canChooseFiles?: boolean
 }
 
-export function mountApp(options: AppOptions): void {
-  createApp(App, { ...options }).mount('#app')
+/** The element both pages (index.html and desktop.html) give the app. */
+const APP_ELEMENT = '#app'
+
+/** Shows the app on the page. The mounted app is returned so that whoever mounted it can take it down again (tests do). */
+export function mountApp(options: AppOptions): VueApp {
+  const app = createApp(App, { ...options })
+  app.mount(APP_ELEMENT)
+  return app
 }
 
-export function mountGitRequired(status: Exclude<GitStatus, { state: 'ready' }>): void {
-  createApp(GitRequired, { status }).mount('#app')
+/** Shows, instead of the app, what is wrong with the installed git. */
+export function mountGitRequired(status: Exclude<GitStatus, { state: 'ready' }>): VueApp {
+  const app = createApp(GitRequired, { status })
+  app.mount(APP_ELEMENT)
+  return app
 }
