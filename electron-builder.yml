@@ -3,7 +3,7 @@
 # Unsigned for now: SmartScreen shows "Windows protected your PC" on downloaded
 # copies until we pay for a code-signing certificate.
 
-# Must match APP_USER_MODEL_ID in electron/main/index.ts.
+# Must match APP_USER_MODEL_ID in electron/main/startApp.ts (its spec reads this file and checks).
 appId: com.echel.gitmanager
 productName: Git Manager
 directories:

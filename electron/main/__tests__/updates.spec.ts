@@ -1,19 +1,7 @@
 // @vitest-environment node
-import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { UPDATE_CHECK_INTERVAL_MS, type UpdaterLike, startUpdateChecks } from '../updates'
-
-/** Stands in for electron-updater's autoUpdater: checks are counted, events are emitted by the test. */
-function fakeUpdater(check: () => Promise<unknown> = async () => null) {
-  const emitter = new EventEmitter()
-  const updater = Object.assign(emitter, {
-    autoDownload: false,
-    autoInstallOnAppQuit: false,
-    checkForUpdates: vi.fn(check),
-    quitAndInstall: vi.fn(),
-  })
-  return updater as typeof updater & UpdaterLike
-}
+import { UPDATE_CHECK_INTERVAL_MS, startUpdateChecks } from '../updates'
+import { fakeUpdater } from './fakeElectron'
 
 describe('startUpdateChecks', () => {
   it('downloads updates by itself and installs them on quit if the user never restarts', () => {
