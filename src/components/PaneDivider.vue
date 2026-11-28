@@ -35,15 +35,18 @@ interface Measure {
   containerSize: number
 }
 
-function controlledPane(): Element | null {
+/** The pane this divider resizes and the parent holding them both; null when there is no pane on that side. */
+function measuredElements(): { pane: Element; container: Element } | null {
   const element = divider.value
-  return (props.controls === 'previous' ? element?.previousElementSibling : element?.nextElementSibling) ?? null
+  const pane = props.controls === 'previous' ? element?.previousElementSibling : element?.nextElementSibling
+  const container = element?.parentElement
+  return pane && container ? { pane, container } : null
 }
 
 function measure(): Measure | null {
-  const pane = controlledPane()
-  const container = divider.value?.parentElement
-  if (!pane || !container) return null
+  const elements = measuredElements()
+  if (!elements) return null
+  const { pane, container } = elements
   const box = pane.getBoundingClientRect()
   return {
     paneSize: vertical.value ? box.width : box.height,
@@ -99,14 +102,14 @@ function moveByKey(event: KeyboardEvent) {
 
 let observer: ResizeObserver | null = null
 
+// Either of them changing size changes what the separator reports.
 onMounted(() => {
   updateAria()
-  if (typeof ResizeObserver === 'undefined') return
+  const elements = measuredElements()
+  if (typeof ResizeObserver === 'undefined' || !elements) return
   observer = new ResizeObserver(updateAria)
-  const pane = controlledPane()
-  const container = divider.value?.parentElement
-  if (pane) observer.observe(pane)
-  if (container) observer.observe(container)
+  observer.observe(elements.pane)
+  observer.observe(elements.container)
 })
 
 onBeforeUnmount(() => observer?.disconnect())

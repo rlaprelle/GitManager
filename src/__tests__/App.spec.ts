@@ -168,6 +168,27 @@ describe('App', () => {
     expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('main')
   })
 
+  it('words the question for a single commit left behind', async () => {
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true
+    })
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.open = false
+    })
+    const source = new MockGitDataSource()
+    source.checkout = async () => ({ kind: 'confirm', commitsLeft: 1 })
+    const wrapper = await mountApp(source)
+
+    await branchRow(wrapper, 'main').trigger('click')
+    await buttonByText(wrapper, 'Checkout').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('dialog h2').text()).toBe('Leave 1 commit behind?')
+    const question = wrapper.get('dialog').text().replace(/\s+/g, ' ')
+    expect(question).toContain('HEAD is detached, and 1 commit on it isn’t on any branch.')
+    expect(question).toContain('only git’s reflog will still have it, and only for a while.')
+    expect(question).toContain('To keep it, create a branch first.')
+  })
+
   it('fetch, pull and push report in the status bar, and what they changed shows', async () => {
     const wrapper = await mountApp()
     await buttonByText(wrapper, 'Fetch').trigger('click')
@@ -276,6 +297,31 @@ describe('App', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', cancelable: true }))
     await flushPromises()
     expect(statusText(wrapper)).toBe('Refreshed inventory-service')
+    wrapper.unmount()
+  })
+
+  it('refreshes on F5 only: any other key is left to do what it does', async () => {
+    const source = new MockGitDataSource()
+    let listed = 0
+    const listRepositories = source.listRepositories.bind(source)
+    source.listRepositories = () => {
+      listed++
+      return listRepositories()
+    }
+    const wrapper = await mountApp(source)
+    const otherKey = new KeyboardEvent('keydown', { key: 'F6', cancelable: true })
+    window.dispatchEvent(otherKey)
+    await flushPromises()
+    expect(listed).toBe(1)
+    expect(otherKey.defaultPrevented).toBe(false)
+    expect(statusText(wrapper)).toBe('Ready')
+
+    // F5 itself is taken from the browser, which would reload the page and lose the app's state.
+    const f5 = new KeyboardEvent('keydown', { key: 'F5', cancelable: true })
+    window.dispatchEvent(f5)
+    await flushPromises()
+    expect(listed).toBe(2)
+    expect(f5.defaultPrevented).toBe(true)
     wrapper.unmount()
   })
 

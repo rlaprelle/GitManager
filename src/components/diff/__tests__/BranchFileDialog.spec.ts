@@ -37,6 +37,13 @@ describe('BranchFileDialog', () => {
     expect(wrapper.emitted('pick')).toEqual([['src/test/java/StockTest.java']])
   })
 
+  it('picks nothing on Enter when no file matches', async () => {
+    const wrapper = mountDialog()
+    await wrapper.get('input[type="search"]').setValue('nothing-like-this')
+    await wrapper.get('input[type="search"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('pick')).toBeUndefined()
+  })
+
   it('says when it is loading or nothing matches', async () => {
     expect(mountDialog({ loading: true }).text()).toContain('Loading files…')
     const wrapper = mountDialog()

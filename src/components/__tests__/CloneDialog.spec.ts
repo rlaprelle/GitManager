@@ -67,6 +67,23 @@ describe('CloneDialog', () => {
     expect(badName.emitted('clone')).toBeUndefined()
   })
 
+  it('says nothing about an empty URL the user only passed through, and keeps judging one it has judged', async () => {
+    const wrapper = mountDialog()
+    await urlInput(wrapper).trigger('blur')
+    expect(urlInput(wrapper).attributes('aria-invalid')).toBe('false')
+    expect(wrapper.text()).not.toContain('Enter the repository’s URL')
+
+    await urlInput(wrapper).setValue('--upload-pack=calc')
+    await urlInput(wrapper).trigger('blur')
+    expect(wrapper.text()).toContain('isn’t a repository URL')
+
+    // Emptied again: the field has been judged once, so it now says what is missing.
+    await urlInput(wrapper).setValue('')
+    await urlInput(wrapper).trigger('blur')
+    expect(urlInput(wrapper).attributes('aria-invalid')).toBe('true')
+    expect(wrapper.text()).toContain('Enter the repository’s URL')
+  })
+
   it('asks for a folder with Browse…', async () => {
     const wrapper = mountDialog()
     await button(wrapper, 'Browse…').trigger('click')
