@@ -17,7 +17,7 @@ npm run dev:app        # electron-vite dev: Electron window, renderer from Vite 
 npm run build:app      # vue-tsc -b && electron-vite build → out/
 npm run test:e2e:app   # electron-vite build, then Playwright against out/ (playwright.electron.config.ts)
 npm run dist           # build:app, then electron-builder NSIS installer → release/ (never publishes)
-npm version 0.2.3 --no-git-tag-version     # release, step 1 (on dev); then merge to main and Actions → Release → Run workflow
+npm version 0.2.3 --no-git-tag-version     # release, step 1 (on a branch off dev, PR into dev); then PR dev → main and Actions → Release → Run workflow
 npm run icon           # node scripts/build-icon.ts: build/icon*.svg → build/icon.ico (committed)
 ```
 
@@ -181,7 +181,8 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 ## Git workflow
 
 - `main` = stable; `dev` = integration. Remote: `git@github.com:rlaprelle/GitManager.git` (SSH).
-- Work on `claude/<feature>` in a worktree off `dev`; merge locally into `dev`. PRs go `dev` → `main`. Never push or open a PR unless asked.
+- **`dev` and `main` take changes only by pull request**, admins included (`.github/branch-protection/<branch>.json`, applied as README's "Maintaining the repository" says). A local merge into either can never be pushed. Merge commits only: squash and rebase are off, so `main` stays an ancestor of `dev`.
+- Work on `claude/<feature>` in a worktree off `dev`, and stop with the branch committed. When asked: push it and open a PR into `dev`. PRs go `dev` → `main`. Never push or open a PR unless asked.
 
 ## Documentation Files
 
