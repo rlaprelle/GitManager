@@ -3,7 +3,7 @@
 
 export type Bump = 'major' | 'minor' | 'patch'
 
-const BUMPS: readonly number[] = ['major', 'minor', 'patch']
+const BUMPS: readonly string[] = ['major', 'minor', 'patch']
 const RELEASE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/
 
 type Version = readonly [number, number, number]
