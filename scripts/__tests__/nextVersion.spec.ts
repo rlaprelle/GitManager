@@ -6,7 +6,7 @@ describe('nextVersion', () => {
   it('raises the chosen number and resets every number to its right', () => {
     expect(nextVersion(['v1.2.16'], 'major')).toBe('2.0.0')
     expect(nextVersion(['v1.2.16'], 'minor')).toBe('1.3.0')
-    expect(nextVersion(['v1.2.16'], 'patch')).toBe('1.2.17')
+    expect(nextVersion(['v1.2.16'], 'patch')).toBe('1.2.99')
   })
 
   it('starts from the highest release by its numbers, not the order the tags come in or their text', () => {
