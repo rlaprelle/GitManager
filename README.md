@@ -103,7 +103,7 @@ Because the installer is unsigned, an update is trusted by the SHA-512 checksum 
 
 ### Maintaining the repository
 
-`dev` and `main` accept changes only through pull requests. GitHub refuses a direct push to either, from everyone, admins included, and refuses force-pushes and deleting them. A pull request needs no approvals, so you can merge your own.
+`dev` and `main` accept changes only through pull requests. GitHub refuses a direct push to either, from everyone, admins included, and refuses force-pushes and deleting them. A pull request needs no approvals, so you can merge your own, but it can't merge until **Unit tests under coverage** passes: the unit tests under coverage (`.github/workflows/unit-tests.yml`, on Windows), the same bar a release must clear. A pull request whose check never appears is usually waiting for a job that was renamed: the check's name is in both rule files.
 
 Each branch's rule is a file, `.github/branch-protection/dev.json` and `main.json`, kept separate so the branches can get different rules later. The file is the source: change it in a pull request, then apply it (in PowerShell):
 

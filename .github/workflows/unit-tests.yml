@@ -1,0 +1,38 @@
+# Runs the unit tests under coverage on every pull request into dev or main.
+#
+# The same bar as a release (release.yml): a failing test, or statements, branches, functions or
+# lines below the thresholds in vitest.config.ts, fails the run. Windows only: the unit suite checks
+# Windows behaviour and is only all green there.
+#
+# The job's name is the required check in .github/branch-protection/*.json: rename it there too, or
+# every pull request waits for a check that never reports.
+name: Unit tests
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run for the older one.
+concurrency:
+  group: unit-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: Unit tests under coverage
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run test:coverage

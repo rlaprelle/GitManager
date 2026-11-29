@@ -40,3 +40,18 @@ the repository's admin included. Maintainers can read how it is set up and chang
   stray commit on `main`).
 - Merging this work's pull request into `dev` shows pull requests still get through.
 - Not covered: GitManager's own Push reporting the refusal.
+
+## Addendum: unit tests on pull requests (issue #25)
+
+Built on the same branch, so one pull request resolves #24, #25 and #26.
+
+- `.github/workflows/unit-tests.yml`: on `pull_request` into `dev` or `main`, `windows-latest`
+  (the unit suite is only all green on Windows), `npm ci` then `npm run test:coverage`. Coverage
+  rather than the issue's `npm test`, so a pull request meets the bar a release must (99%).
+  A newer push cancels the older run. No typecheck (not asked; the release still runs it).
+- Required: the job name "Unit tests under coverage" goes into `required_status_checks.contexts`
+  in both protection files, `strict: false` (branch needn't be up to date). It binds admins too.
+- Order: the check is required on GitHub only after it has passed on this work's own pull request.
+  Then one deliberately failing commit shows the run fail and the merge blocked, and is reverted
+  (not force-pushed away).
+- Not covered: `main`'s required check is read back, not seen blocking a pull request.

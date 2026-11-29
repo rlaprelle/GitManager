@@ -47,6 +47,22 @@
 - [x] **Step 4:** `git push origin HEAD:dev` → expected: rejected, `protected branch hook declined` / "Changes must be made through a pull request". `git ls-remote origin dev` still `0428c09`.
 - [x] **Step 5:** Flip this plan's boxes; commit.
 
-### Task 3: Pull request (only when the user asks)
+### Task 3: Unit tests on pull requests (issue #25)
 
-- [ ] **Step 1:** Push the branch, open a PR into `dev` naming what is and isn't verified; merging it shows pull requests still get through.
+**Files:**
+- Create: `.github/workflows/unit-tests.yml` (job `coverage`, name `Unit tests under coverage`)
+- Modify: both protection files (`required_status_checks: { "strict": false, "contexts": ["Unit tests under coverage"] }`), README maintainers' section, CLAUDE.md (coverage line, file map)
+
+- [x] **Step 1:** Write the workflow: `pull_request` on `[dev, main]`, `windows-latest`, 20 min, `contents: read`, concurrency per PR number with cancel, checkout@v7, setup-node@v7 (Node 24, npm cache), `npm ci`, `npm run test:coverage`.
+- [x] **Step 2:** Add the required check to both protection files (don't apply yet).
+- [x] **Step 3:** Docs: README says a PR must pass the check and a stuck check means a renamed job; CLAUDE.md drops "nothing checks a pull request" and lists the workflow.
+- [x] **Step 4:** `npm run test:coverage` locally → exit 0, all four measures ≥ 99%.
+- [x] **Step 5:** Commit.
+
+### Task 4: Pull request and the required check (only when the user asks)
+
+- [ ] **Step 1:** Push the branch, open a PR into `dev` naming what is and isn't verified.
+- [ ] **Step 2:** Watch "Unit tests under coverage" pass on the PR.
+- [ ] **Step 3:** Re-apply both protection files (README's commands); read back `required_status_checks.contexts`.
+- [ ] **Step 4:** Push a commit that breaks one test → the run fails, the PR's merge is blocked. Revert it with a new commit → the run passes.
+- [ ] **Step 5:** The user merges; that shows pull requests still get through.
