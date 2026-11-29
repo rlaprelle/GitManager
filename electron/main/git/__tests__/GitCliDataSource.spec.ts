@@ -35,6 +35,11 @@ beforeAll(async () => {
   // settings (hooks, aliases, checkout defaults) can't change what they see.
   vi.stubEnv('GIT_CONFIG_GLOBAL', join(fixtures.root, 'empty.gitconfig'))
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+  // Likewise the shell's ssh settings: GIT_SSH_COMMAND would win over a test's stand-in core.sshCommand,
+  // and a Linux desktop's own SSH_ASKPASS(_REQUIRE) would reach the stand-in ssh as if the app had set it.
+  vi.stubEnv('GIT_SSH_COMMAND', undefined)
+  vi.stubEnv('SSH_ASKPASS', undefined)
+  vi.stubEnv('SSH_ASKPASS_REQUIRE', undefined)
   renamed = await createScratchRepository(fixtures, 'renamed')
   await commitInFixture(fixtures, renamed, 'GUIDE.md', '# Guide\n\nHow to use it.\n', 'Write the guide')
   await commitInFixture(fixtures, renamed, 'notes.txt', NOTES.join('\n') + '\n', 'Take notes')
@@ -149,15 +154,18 @@ interface HangingClone {
 
 /**
  * Starts a clone over a stand-in ssh that hangs as a slow server would, cancels it once ssh is running,
- * and hands the clone to `check`. The stand-in stops by itself afterwards, wherever cancelling left it running.
+ * and hands the clone to `check`. The stand-in stops by itself afterwards, wherever cancelling left it running:
+ * it beats only while its keep-running file exists, which goes when this returns or when the fixtures are
+ * removed, so it can't outlive the test run even if afterAll deletes the folder before its next beat.
  */
 async function cancellingAHangingClone(check: (hanging: HangingClone) => Promise<void>): Promise<void> {
   const { parent } = await cloneSetup()
   const id = ++hangingClones
   const heartbeat = join(fixtures.root, `hanging-ssh-${id}-heartbeat`).replaceAll('\\', '/')
-  const stop = join(fixtures.root, `hanging-ssh-${id}-stop`).replaceAll('\\', '/')
+  const keepRunning = join(fixtures.root, `hanging-ssh-${id}-keep-running`).replaceAll('\\', '/')
   const hangingSsh = join(fixtures.root, `hanging-ssh-${id}.sh`).replaceAll('\\', '/')
-  await writeFile(hangingSsh, `#!/bin/sh\ni=0\nwhile [ ! -e '${stop}' ]; do i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1; done\n`)
+  await writeFile(keepRunning, '')
+  await writeFile(hangingSsh, `#!/bin/sh\ni=0\nwhile [ -e '${keepRunning}' ]; do i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1; done\n`)
   const beat = () => readFile(heartbeat, 'utf8').catch(() => '')
   const previous = process.env['GIT_SSH_COMMAND']
   process.env['GIT_SSH_COMMAND'] = `sh '${hangingSsh}'`
@@ -170,7 +178,7 @@ async function cancellingAHangingClone(check: (hanging: HangingClone) => Promise
     await source.cancelClone()
     await check({ clone, parent, beat })
   } finally {
-    await writeFile(stop, '')
+    await rm(keepRunning, { force: true })
     if (previous === undefined) delete process.env['GIT_SSH_COMMAND']
     else process.env['GIT_SSH_COMMAND'] = previous
   }

@@ -157,6 +157,10 @@ describe('running git for the network', () => {
     // As in a shell (or a parent app) that tells Git Credential Manager to stay hidden: the app
     // starts with it when run from there, and must not pass it on to fetch, pull or push.
     vi.stubEnv('GCM_INTERACTIVE', 'never')
+    // A Linux desktop may export its own sign-in window (ksshaskpass, gnome-ssh-askpass); git passes
+    // what it inherits on, so these must be unset for what git sees to be the app's doing alone.
+    vi.stubEnv('SSH_ASKPASS', undefined)
+    vi.stubEnv('SSH_ASKPASS_REQUIRE', undefined)
     repo = await createScratchRepository(fixtures, 'network')
   })
 
