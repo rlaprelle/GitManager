@@ -70,6 +70,7 @@ electron/main/pickers.ts         native folder and file pickers over the app win
 electron/main/ipc.ts             handler per channel: type checks, IpcResult envelopes (testable without Electron)
 electron/main/repositoryStore.ts repositories.json in userData
 electron/main/updates.ts         auto-update (packaged only): check at start + every 4 h, download, offer restart
+.github/branch-protection/*.json each branch's protection (dev, main): PUT body for gh api, applied by hand (README)
 .github/workflows/release.yml    Run workflow (main only) → version free? → all suites (unit under coverage: below 99% fails) → build → draft release, no tag until published
 electron/main/git/               GitCliDataSource, runGit, parsers, git version check; __tests__/fixtures.ts
 electron/main/git/processTree.ts stopProcessTree: taskkill /T on Windows, kill elsewhere (platform is a parameter, so both are tested anywhere)

@@ -1,7 +1,7 @@
 # Cuts a release from main when someone presses "Run workflow" (Actions → Release).
 #
-# The version is package.json's: bump it on dev (`npm version 0.2.3 --no-git-tag-version`), merge to
-# main, then run this. Every test suite must pass before anything is made, and the unit tests must
+# The version is package.json's: bump it on a branch off dev (`npm version 0.2.3 --no-git-tag-version`),
+# merge that into dev and dev into main by pull request, then run this. Every test suite must pass before anything is made, and the unit tests must
 # still cover 99% of the code. A run that fails leaves nothing behind: no tag, no release.
 #
 # A run ends with a *draft* release aimed at the commit it tested, with the installer and latest.yml.
@@ -48,7 +48,7 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tag = "v$version"
           if (git ls-remote --tags origin "refs/tags/$tag") {
-            throw "$tag is already tagged. Bump package.json's version on dev, merge to main, and run again."
+            throw "$tag is already tagged. Bump package.json's version through a pull request into dev, then dev into main, and run again."
           }
           # Drafts included: an earlier run's draft that nobody published yet takes the version too.
           $releaseTags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
