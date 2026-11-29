@@ -9,3 +9,5 @@ playwright-report/
 .playwright-mcp/
 out/
 release/
+# Design and plan snapshots from past work: kept locally, never committed (CLAUDE.md)
+docs/superpowers/

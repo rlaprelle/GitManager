@@ -35,6 +35,11 @@ beforeAll(async () => {
   // settings (hooks, aliases, checkout defaults) can't change what they see.
   vi.stubEnv('GIT_CONFIG_GLOBAL', join(fixtures.root, 'empty.gitconfig'))
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+  // Likewise the shell's ssh settings: GIT_SSH_COMMAND would win over a test's stand-in core.sshCommand,
+  // and a Linux desktop's own SSH_ASKPASS(_REQUIRE) would reach the stand-in ssh as if the app had set it.
+  vi.stubEnv('GIT_SSH_COMMAND', undefined)
+  vi.stubEnv('SSH_ASKPASS', undefined)
+  vi.stubEnv('SSH_ASKPASS_REQUIRE', undefined)
   renamed = await createScratchRepository(fixtures, 'renamed')
   await commitInFixture(fixtures, renamed, 'GUIDE.md', '# Guide\n\nHow to use it.\n', 'Write the guide')
   await commitInFixture(fixtures, renamed, 'notes.txt', NOTES.join('\n') + '\n', 'Take notes')
@@ -138,6 +143,47 @@ async function cloneSetup(): Promise<{ parent: string; url: string }> {
   return { parent, url: pathToFileURL(originOf(fixtures, name)).href }
 }
 
+let hangingClones = 0
+
+interface HangingClone {
+  clone: Promise<unknown>
+  parent: string
+  /** The stand-in ssh's latest heartbeat: it changes for as long as the ssh runs. */
+  beat: () => Promise<string>
+}
+
+/**
+ * Starts a clone over a stand-in ssh that hangs as a slow server would, cancels it once ssh is running,
+ * and hands the clone to `check`. The stand-in stops by itself afterwards, wherever cancelling left it running:
+ * it beats only while its keep-running file exists, which goes when this returns or when the fixtures are
+ * removed, so it can't outlive the test run even if afterAll deletes the folder before its next beat.
+ */
+async function cancellingAHangingClone(check: (hanging: HangingClone) => Promise<void>): Promise<void> {
+  const { parent } = await cloneSetup()
+  const id = ++hangingClones
+  const heartbeat = join(fixtures.root, `hanging-ssh-${id}-heartbeat`).replaceAll('\\', '/')
+  const keepRunning = join(fixtures.root, `hanging-ssh-${id}-keep-running`).replaceAll('\\', '/')
+  const hangingSsh = join(fixtures.root, `hanging-ssh-${id}.sh`).replaceAll('\\', '/')
+  await writeFile(keepRunning, '')
+  await writeFile(hangingSsh, `#!/bin/sh\ni=0\nwhile [ -e '${keepRunning}' ]; do i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1; done\n`)
+  const beat = () => readFile(heartbeat, 'utf8').catch(() => '')
+  const previous = process.env['GIT_SSH_COMMAND']
+  process.env['GIT_SSH_COMMAND'] = `sh '${hangingSsh}'`
+  try {
+    const source = choosing(parent)
+    await source.chooseCloneFolder()
+    const clone = source.cloneRepository({ url: 'ssh://git@example.invalid/team/repo.git', name: 'hanging' })
+    clone.catch(() => {})
+    await vi.waitFor(async () => expect(await beat()).not.toBe(''), { timeout: 30_000, interval: 100 })
+    await source.cancelClone()
+    await check({ clone, parent, beat })
+  } finally {
+    await rm(keepRunning, { force: true })
+    if (previous === undefined) delete process.env['GIT_SSH_COMMAND']
+    else process.env['GIT_SSH_COMMAND'] = previous
+  }
+}
+
 describe('GitCliDataSource comparing files from anywhere', () => {
   it('compares a file picked anywhere on disk with one in a repository', async () => {
     const outside = join(fixtures.root, 'picked-outside.yml')
@@ -196,31 +242,23 @@ describe('GitCliDataSource cloning', () => {
     expect(await readdir(parent)).toEqual([])
   })
 
-  it('cancelling stops git and the ssh it started, and removes the folder the clone made', async () => {
-    const { parent } = await cloneSetup()
-    // A stand-in ssh that hangs as a slow server would, counting a heartbeat so the test can tell it stopped.
-    const heartbeat = join(fixtures.root, 'hanging-ssh-heartbeat').replaceAll('\\', '/')
-    const hangingSsh = join(fixtures.root, 'hanging-ssh.sh').replaceAll('\\', '/')
-    await writeFile(hangingSsh, `#!/bin/sh\ni=0\nwhile true; do i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1; done\n`)
-    const beat = () => readFile(heartbeat, 'utf8').catch(() => '')
-    const previous = process.env['GIT_SSH_COMMAND']
-    process.env['GIT_SSH_COMMAND'] = `sh '${hangingSsh}'`
-    try {
-      const source = choosing(parent)
-      await source.chooseCloneFolder()
-      const clone = source.cloneRepository({ url: 'ssh://git@example.invalid/team/repo.git', name: 'hanging' })
-      await vi.waitFor(async () => expect(await beat()).not.toBe(''), { timeout: 30_000, interval: 100 })
-      await source.cancelClone()
+  it('cancelling stops git and removes the folder the clone made', async () => {
+    await cancellingAHangingClone(async ({ clone, parent }) => {
       await expect(clone).rejects.toThrow('Clone cancelled')
       expect(await readdir(parent)).toEqual([])
+    })
+  })
+
+  // Windows only: there, stopProcessTree ends the whole tree with taskkill /T. Elsewhere it kills git
+  // alone (processTree.spec checks which it does on each platform), and the ssh git started beats on.
+  it.skipIf(process.platform !== 'win32')('cancelling on Windows stops the ssh git started too', async () => {
+    await cancellingAHangingClone(async ({ clone, beat }) => {
+      await expect(clone).rejects.toThrow('Clone cancelled')
       // Killing git alone would leave its ssh beating on.
       const afterCancel = await beat()
       await new Promise((resolve) => setTimeout(resolve, 1000))
       expect(await beat()).toBe(afterCancel)
-    } finally {
-      if (previous === undefined) delete process.env['GIT_SSH_COMMAND']
-      else process.env['GIT_SSH_COMMAND'] = previous
-    }
+    })
   })
 
   it('asks the folder picker with its own title, and keeps the last folder picked', async () => {
@@ -389,8 +427,14 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     await expect(source.getCommitFiles('sample', '--output=C:/evil.txt')).rejects.toThrow('Not a commit hash')
     const left = working('sample', 'config/left.yml')
     await expect(source.compareFiles(working('sample', '../outside.txt'), left)).rejects.toThrow('outside the repository')
-    await expect(source.compareFiles(working('sample', 'C:/Windows/win.ini'), left)).rejects.toThrow('outside the repository')
+    await expect(source.compareFiles(working('sample', join(fixtures.root, 'outside.txt')), left)).rejects.toThrow('outside the repository')
     await expect(source.compareFiles(working('sample', '.'), left)).rejects.toThrow('outside the repository')
+  })
+
+  // Windows only: elsewhere 'C:' is an ordinary folder name, so 'C:/Windows/win.ini' is a path inside the repository.
+  it.skipIf(process.platform !== 'win32')('refuses a path with a drive letter on Windows', async () => {
+    const left = working('sample', 'config/left.yml')
+    await expect(sample().compareFiles(working('sample', 'C:/Windows/win.ini'), left)).rejects.toThrow('outside the repository')
   })
 
   it('refuses a path that is empty, or holds a NUL, before git sees it', async () => {
@@ -846,7 +890,8 @@ describe('GitCliDataSource talking to a remote', () => {
 
   it('passes on the remote’s reason when a hook there refuses the push', async () => {
     const { source, folder, name } = await checkoutRepository()
-    await writeFile(join(originOf(fixtures, name), 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n')
+    // Executable, or git off Windows skips the hook (with only a hint) and the push goes through.
+    await writeFile(join(originOf(fixtures, name), 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     await commitInFixture(fixtures, folder, 'mine.txt', 'mine\n', 'Mine')
     await expect(source.push('repo', 'main')).rejects.toThrow('the remote refused the push: pre-receive hook declined')
   })
@@ -880,7 +925,11 @@ describe('GitCliDataSource talking to a remote', () => {
     await expect(fixtureGit(originOf(fixtures, name), 'rev-parse', '--verify', '--quiet', 'second')).rejects.toThrow()
   })
 
-  it('lets ssh ask for sign-in during fetch, pull and push, and nothing else', async () => {
+  /**
+   * Runs fetch, pull and push against a stand-in ssh, then a read, and answers what ssh was started with
+   * each time ("require=<SSH_ASKPASS_REQUIRE> gcm=<GCM_INTERACTIVE>").
+   */
+  async function sshEnvironmentsDuringNetworkOperations(): Promise<string[]> {
     const { source, folder } = await checkoutRepository()
     // A stand-in ssh that records what it was started with, then fails as an unreachable server would.
     const record = join(folder, '..', `${basename(folder)}-ssh.log`).replaceAll('\\', '/')
@@ -899,7 +948,20 @@ describe('GitCliDataSource talking to a remote', () => {
       started = (await sshStarts()).length
     }
     await source.getBranches('repo')
-    expect(await sshStarts()).toEqual(Array(started).fill('require=force gcm='))
+    expect(await sshStarts()).toHaveLength(started)
+    return sshStarts()
+  }
+
+  // Windows only: Git for Windows has a sign-in window (git-askpass.exe) beside it, which ssh is told to use.
+  it.skipIf(process.platform !== 'win32')('lets ssh ask for sign-in during fetch, pull and push, and nothing else', async () => {
+    const started = await sshEnvironmentsDuringNetworkOperations()
+    expect(started).toEqual(Array(started.length).fill('require=force gcm='))
+  })
+
+  // Off Windows git has no sign-in window beside it; forcing SSH_ASKPASS there would leave ssh nothing to ask with.
+  it.skipIf(process.platform === 'win32')('lets fetch, pull and push sign in off Windows, without forcing a sign-in window on ssh', async () => {
+    const started = await sshEnvironmentsDuringNetworkOperations()
+    expect(started).toEqual(Array(started.length).fill('require= gcm='))
   })
 
   it('says when there is no remote to publish to', async () => {
