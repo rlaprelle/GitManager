@@ -73,8 +73,8 @@
 
 ### Task 4: Pull request and the required check (only when the user asks)
 
-- [ ] **Step 1:** Push the branch, open a PR into `dev` naming what is and isn't verified.
-- [ ] **Step 2:** Watch "Unit tests under coverage" pass on the PR.
-- [ ] **Step 3:** Re-apply both protection files (README's commands); read back `required_status_checks.contexts`.
-- [ ] **Step 4:** Push a commit that breaks one test → the run fails, the PR's merge is blocked. Revert it with a new commit → the run passes.
+- [x] **Step 1:** Push the branch, open a PR into `dev` naming what is and isn't verified.
+- [x] **Step 2:** Watch "Unit tests under coverage" pass on the PR.
+- [x] **Step 3:** Re-apply both protection files (README's commands); read back `required_status_checks.contexts`.
+- [x] **Step 4:** Push a commit that breaks one test → the run fails, the PR's merge is blocked. Revert it with a new commit → the run passes.
 - [ ] **Step 5:** The user merges; that shows pull requests still get through.
