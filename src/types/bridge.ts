@@ -27,6 +27,7 @@ export type GitBridge = Pick<
   | 'chooseCloneFolder'
   | 'cancelClone'
   | 'checkout'
+  | 'createBranch'
   | 'fetch'
   | 'pull'
   | 'push'

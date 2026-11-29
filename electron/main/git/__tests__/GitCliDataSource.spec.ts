@@ -626,6 +626,100 @@ describe('GitCliDataSource checking out branches', () => {
   })
 })
 
+describe('GitCliDataSource creating branches', () => {
+  const headOf = async (folder: string) => (await fixtureGit(folder, 'rev-parse', '--abbrev-ref', 'HEAD')).trim()
+  const tipOf = async (folder: string, ref: string) => (await fixtureGit(folder, 'rev-parse', ref)).trim()
+  const localNames = async (source: GitCliDataSource) => (await source.getBranches('repo')).local.map((branch) => branch.name)
+  const upstreamOf = (folder: string, branch: string) =>
+    fixtureGit(folder, 'rev-parse', '--abbrev-ref', `${branch}@{upstream}`).then(
+      (upstream) => upstream.trim(),
+      () => null,
+    )
+
+  it('makes a branch from a remote branch track nothing, even when the user’s git would set it up to', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'config', 'branch.autoSetupMerge', 'always')
+    await source.createBranch('repo', { name: 'quiet', start: { kind: 'remote', name: 'origin/feature/remote' }, checkout: false })
+    await source.createBranch('repo', { name: 'switched', start: { kind: 'remote', name: 'origin/feature/remote' }, checkout: true })
+    expect(await upstreamOf(folder, 'quiet')).toBeNull()
+    expect(await upstreamOf(folder, 'switched')).toBeNull()
+    expect(await headOf(folder)).toBe('switched')
+  })
+
+  it('switches, and says how many uncommitted changes came along', async () => {
+    const { source, folder } = await checkoutRepository()
+    await writeFile(join(folder, 'README.md'), 'edited, not committed\n')
+    await writeFile(join(folder, 'scratch.txt'), 'untracked\n')
+    const result = await source.createBranch('repo', { name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
+    expect(result.message).toBe('Switched to a new branch topic, from main; 2 uncommitted changes came along')
+    expect(await headOf(folder)).toBe('topic')
+  })
+
+  it('refuses, creating nothing, when the switch would overwrite uncommitted changes', async () => {
+    const { source, folder } = await checkoutRepository()
+    await commitInFixture(fixtures, folder, 'shared.txt', 'on main\n', 'Add shared on main')
+    await writeFile(join(folder, 'shared.txt'), 'edited\n')
+    const start = { kind: 'local', name: 'feature/local' } as const
+
+    await expect(source.createBranch('repo', { name: 'topic', start, checkout: true })).rejects.toThrow(
+      'your changes to shared.txt would be overwritten by switching to topic. Commit or stash them first.',
+    )
+    expect(await localNames(source)).not.toContain('topic')
+    expect(await headOf(folder)).toBe('main')
+  })
+
+  it('starts from the branch the user picked, when a local branch is named like a remote one', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'update-ref', 'refs/heads/origin/feature/remote', 'main')
+    await source.createBranch('repo', { name: 'from-local', start: { kind: 'local', name: 'origin/feature/remote' }, checkout: false })
+    await source.createBranch('repo', { name: 'from-remote', start: { kind: 'remote', name: 'origin/feature/remote' }, checkout: false })
+    expect(await tipOf(folder, 'refs/heads/from-local')).toBe(await tipOf(folder, 'refs/heads/main'))
+    expect(await tipOf(folder, 'refs/heads/from-remote')).toBe(await tipOf(folder, 'refs/remotes/origin/feature/remote'))
+  })
+
+  it('takes a commit by its short hash', async () => {
+    const { source, folder } = await checkoutRepository()
+    const first = (await fixtureGit(folder, 'rev-list', '--max-parents=0', 'HEAD')).trim()
+    await source.createBranch('repo', { name: 'old', start: { kind: 'commit', hash: first.slice(0, 7) }, checkout: false })
+    expect(await tipOf(folder, 'refs/heads/old')).toBe(first)
+  })
+
+  describe('from a detached HEAD whose commits are on no branch', () => {
+    async function detachedRepository() {
+      const repository = await checkoutRepository()
+      await gitInFixture(fixtures, repository.folder, 'switch', '--quiet', '--detach', 'main')
+      await commitInFixture(fixtures, repository.folder, 'a.txt', 'a\n', 'Detached one')
+      await commitInFixture(fixtures, repository.folder, 'b.txt', 'b\n', 'Detached two')
+      return { ...repository, head: await tipOf(repository.folder, 'HEAD') }
+    }
+
+    it('refuses to switch to a branch elsewhere, which would leave them behind', async () => {
+      const { source, folder, head } = await detachedRepository()
+      await expect(
+        source.createBranch('repo', { name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true }),
+      ).rejects.toThrow(
+        'switching to topic would leave 2 commits on no branch: start it at HEAD’s commit to keep them, or create it without checking it out',
+      )
+      expect(await localNames(source)).not.toContain('topic')
+      expect(await tipOf(folder, 'HEAD')).toBe(head)
+    })
+
+    it('keeps them on a branch started at HEAD’s commit, and switches to it', async () => {
+      const { source, folder, head } = await detachedRepository()
+      await source.createBranch('repo', { name: 'rescued', start: { kind: 'commit', hash: head }, checkout: true })
+      expect(await headOf(folder)).toBe('rescued')
+      expect(await tipOf(folder, 'refs/heads/rescued')).toBe(head)
+    })
+
+    it('creates a branch elsewhere without switching, leaving HEAD where it is', async () => {
+      const { source, folder, head } = await detachedRepository()
+      await source.createBranch('repo', { name: 'topic', start: { kind: 'local', name: 'main' }, checkout: false })
+      expect(await localNames(source)).toContain('topic')
+      expect(await tipOf(folder, 'HEAD')).toBe(head)
+    })
+  })
+})
+
 describe('GitCliDataSource and renamed files', () => {
   const source = () => sourceFor({ id: 'renamed', path: renamed })
   const hashOf = async (revision: string) => (await fixtureGit(renamed, 'rev-parse', revision)).trim()

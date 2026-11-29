@@ -1,6 +1,8 @@
 import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 import { localNameOf, switchedMessage } from '../../../src/lib/checkout'
+import { pluralize } from '../../../src/lib/format'
+import { branchNameProblem, createdBranchMessage } from '../../../src/lib/newBranch'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { layoutLanes, primaryBranchTip } from '../../../src/lib/laneLayout'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
@@ -9,6 +11,7 @@ import { fetchedMessage, publishedMessage, pulledMessage, pushedMessage, remoteC
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
   AddRepositoryResult,
+  BranchStart,
   Branches,
   CheckoutOptions,
   CheckoutResult,
@@ -17,6 +20,7 @@ import type {
   CloneRequest,
   CompareSide,
   ConflictFile,
+  CreateBranchRequest,
   FileChange,
   HistoryPage,
   Hunk,
@@ -292,6 +296,31 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   /**
+   * `git branch --no-track`, or `git switch --no-track -c` to check it out. The name is checked by
+   * branchNameProblem and the start is a branch git listed or a commit git knows, so nothing from the
+   * renderer reaches git as an option. A switch from a detached HEAD is refused when it would leave
+   * commits on no branch, unless the new branch starts where it keeps them.
+   */
+  async createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
+    const folder = await this.folderOf(repoId)
+    const branches = await this.branchesAt(folder)
+    const problem = branchNameProblem(request.name, branches)
+    if (problem) throw new GitError(problem)
+    const start = await startRefOf(folder, branches, request.start)
+    if (!request.checkout) {
+      await git(folder, ['branch', '--no-track', '--', request.name, start])
+      return { message: createdBranchMessage(request.name, request.start, false) }
+    }
+    const commitsLeft = await commitsOnlyOnDetachedHead(folder, start)
+    if (commitsLeft > 0) throw new GitError(leavesCommitsRefusal(request.name, commitsLeft))
+    await git(folder, ['switch', '--quiet', '--no-track', '-c', request.name, start]).catch(
+      explainRefusal((error) => checkoutRefusal(error.stderr, request.name)),
+    )
+    const changes = countStatusEntries(await git(folder, STATUS))
+    return { message: createdBranchMessage(request.name, request.start, true, changes) }
+  }
+
+  /**
    * `git fetch --all --prune`: every remote, dropping branches deleted there. The message comes
    * from comparing the remote branches before and after, not from git's (translated) output.
    */
@@ -491,11 +520,39 @@ function hasBranchNamed(branches: { name: string }[], name: string): boolean {
   return branches.some((branch) => branch.name === name)
 }
 
-/** Commits that switching away from a detached HEAD would leave on no branch, remote branch or tag. */
-async function commitsOnlyOnDetachedHead(folder: string): Promise<number> {
+/**
+ * Commits that switching away from a detached HEAD would leave on no branch, remote branch or tag;
+ * `keptBy` (the start of a branch being created) keeps those it reaches.
+ */
+async function commitsOnlyOnDetachedHead(folder: string, ...keptBy: string[]): Promise<number> {
   if ((await checkedOutBranch(folder)) !== null || !(await hasCommits(folder))) return 0
-  const count = await git(folder, ['rev-list', '--count', 'HEAD', '--not', '--branches', '--remotes', '--tags'])
+  const count = await git(folder, ['rev-list', '--count', 'HEAD', '--not', '--branches', '--remotes', '--tags', ...keptBy])
   return Number(count.trim())
+}
+
+/** Why a new branch wasn't switched to from a detached HEAD; follows "Failed: ". */
+function leavesCommitsRefusal(branch: string, commitsLeft: number): string {
+  const commits = pluralize(commitsLeft, 'commit', 'commits')
+  return `switching to ${branch} would leave ${commits} on no branch: start it at HEAD’s commit to keep them, or create it without checking it out`
+}
+
+/**
+ * What git is given as a new branch's start: a listed branch by its full ref (a local branch may be
+ * named like a remote one), or a commit's full hash.
+ */
+async function startRefOf(folder: string, branches: Branches, start: BranchStart): Promise<string> {
+  if (start.kind === 'commit') return commitNamed(folder, start.hash)
+  const listed = start.kind === 'local' ? branches.local : branches.remote
+  if (!hasBranchNamed(listed, start.name)) throw new GitError(`Unknown branch: ${start.name}`)
+  return start.kind === 'local' ? localBranchRef(start.name) : `${REMOTE_BRANCH_PREFIX}${start.name}`
+}
+
+/** The full hash of a commit the repository has; anything else is refused before git could read it as an option. */
+async function commitNamed(folder: string, hash: string): Promise<string> {
+  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
+  const found = await git(folder, ['rev-parse', '--quiet', '--verify', `${hash}^{commit}`], [1])
+  if (found.trim() === '') throw new GitError(`Unknown commit: ${hash}`)
+  return found.trim()
 }
 
 function checkedPath(path: string): string {

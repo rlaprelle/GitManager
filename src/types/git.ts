@@ -176,6 +176,19 @@ export type CheckoutResult =
   | { kind: 'switched'; branch: string; message: string }
   | { kind: 'confirm'; commitsLeft: number }
 
+/**
+ * Where a new branch starts: a local or remote branch the repository lists (separate kinds, because a
+ * local branch may itself be named 'origin/x'), or a commit by its full hash.
+ */
+export type BranchStart = { kind: 'local'; name: string } | { kind: 'remote'; name: string } | { kind: 'commit'; hash: string }
+
+/** A branch to create: its name, where it starts, and whether to switch to it straight away. */
+export interface CreateBranchRequest {
+  name: string
+  start: BranchStart
+  checkout: boolean
+}
+
 /** What adding a repository did: the repository (null when nothing was added) and what to tell the user. */
 export interface AddRepositoryResult {
   repository: Repository | null

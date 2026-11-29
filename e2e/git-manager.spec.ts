@@ -60,6 +60,85 @@ test('Checkout on a remote branch creates its local branch and switches to it', 
   await expect(sidebar(page).getByRole('button', { name: /^release\/2\.4\s*HEAD/ })).toBeVisible()
 })
 
+test.describe('creating a branch', () => {
+  const newBranchDialog = (page: Page) => page.getByRole('dialog', { name: 'New branch' })
+
+  async function openNewBranchDialog(page: Page) {
+    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2')
+    await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+    await expect(newBranchDialog(page)).toBeVisible()
+  }
+
+  test('creates a branch from the checked-out one and switches to it', async ({ page }) => {
+    await openNewBranchDialog(page)
+    const dialog = newBranchDialog(page)
+    await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
+    await expect(dialog.getByLabel('Branch to start from').locator('option:checked')).toHaveText('feature/stock-reservations')
+    await expect(dialog.getByRole('checkbox', { name: 'Check out the new branch' })).toBeChecked()
+
+    await dialog.getByLabel('Branch name').fill('feature/new-search')
+    await dialog.getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog).toBeHidden()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
+    await expect(status(page)).toHaveText(
+      'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
+    )
+    await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: /HEAD → feature\/new-search/ })).toBeVisible()
+  })
+
+  test('creates a branch at an older commit without switching, and selects it there', async ({ page }) => {
+    await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+    await expect(diffViewer(page)).toContainText('Changes in 6b2f0e1')
+    await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+    const dialog = newBranchDialog(page)
+    await dialog.getByRole('radio', { name: 'Commit' }).check()
+    await expect(dialog.getByLabel('Commit to start from').locator('option:checked')).toHaveText('6b2f0e1 · Bump Spring Boot to 3.3.4')
+    await dialog.getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+    await dialog.getByLabel('Branch name').fill('spike/boot')
+    await dialog.getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(status(page)).toHaveText('Created spike/boot from 6b2f0e1')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
+    await expect(sidebar(page).getByRole('button', { name: 'spike/boot', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
+  })
+
+  test('picking a remote branch from the dropdown starts the branch there', async ({ page }) => {
+    await openNewBranchDialog(page)
+    const dialog = newBranchDialog(page)
+    await dialog.getByRole('radio', { name: 'Commit' }).check()
+    // Choosing from the branch dropdown chooses "Branch" too.
+    await dialog.getByLabel('Branch to start from').selectOption({ label: 'origin/release/2.4' })
+    await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
+    await dialog.getByLabel('Branch name').fill('hotfix/2.4.1')
+    await dialog.getByRole('button', { name: 'Create branch' }).click()
+    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4; 3 uncommitted changes came along')
+    await expect(diffViewer(page)).toContainText('Changes in e5d9a72')
+  })
+
+  test('refuses a name already taken, here or on the remote, and Esc closes the dialog', async ({ page }) => {
+    await openNewBranchDialog(page)
+    const dialog = newBranchDialog(page)
+    const create = dialog.getByRole('button', { name: 'Create branch' })
+    await expect(create).toBeDisabled()
+
+    await dialog.getByLabel('Branch name').fill('Main')
+    await expect(dialog).toContainText('A local branch main already exists')
+    await expect(create).toBeDisabled()
+    await dialog.getByLabel('Branch name').fill('release/2.4')
+    await expect(dialog).toContainText('origin/release/2.4 already exists: check it out to work on it')
+    await dialog.getByLabel('Branch name').fill('two words')
+    await expect(dialog).toContainText('"two words" can’t be a branch name')
+    await expect(create).toBeDisabled()
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(status(page)).toHaveText('Ready')
+  })
+})
+
 test('each branch shows its tip’s short hash, which follows the branch when a push moves it', async ({ page }) => {
   const local = sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ })
   const remote = sidebar(page).getByRole('button', { name: 'origin/feature/stock-reservations', exact: true })

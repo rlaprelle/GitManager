@@ -45,13 +45,13 @@ const click = async (name: string) => {
 
 async function chooseBranch(branch: string) {
   await click('Merge…')
-  await wrapper.get('dialog select').setValue(branch)
+  await wrapper.get('dialog[aria-labelledby="merge-title"] select').setValue(branch)
   await flushPromises()
 }
 
 async function openResolver() {
   await chooseBranch('main')
-  await wrapper.get('dialog form').trigger('submit')
+  await wrapper.get('dialog[aria-labelledby="merge-title"] form').trigger('submit')
   await flushPromises()
 }
 
@@ -67,7 +67,7 @@ describe('App merging', () => {
     await mountApp()
     await chooseBranch('bugfix/sku-null-check')
     expect(wrapper.get('[data-testid="merge-conflicts"]').text()).toBe('No conflicts.')
-    await wrapper.get('dialog form').trigger('submit')
+    await wrapper.get('dialog[aria-labelledby="merge-title"] form').trigger('submit')
     await flushPromises()
     expect(status()).toBe('Merged bugfix/sku-null-check into feature/stock-reservations (1 commit)')
     expect(wrapper.text()).toContain("Merge branch 'bugfix/sku-null-check' into feature/stock-reservations")
@@ -173,7 +173,7 @@ describe('App merging', () => {
     }
     expect((asking().element as HTMLDialogElement).open).toBe(false)
 
-    await wrapper.get('dialog form').trigger('submit')
+    await wrapper.get('dialog[aria-labelledby="merge-title"] form').trigger('submit')
     await flushPromises()
     expect((asking().element as HTMLDialogElement).open).toBe(true)
     expect(asking().text()).toContain('The choices you made merging main into feature/stock-reservations will be dropped.')
@@ -183,7 +183,7 @@ describe('App merging', () => {
     expect(wrapper.find('#merge-title').exists()).toBe(true)
     expect(resolver().exists()).toBe(false)
 
-    await wrapper.get('dialog form').trigger('submit')
+    await wrapper.get('dialog[aria-labelledby="merge-title"] form').trigger('submit')
     await flushPromises()
     await answer('Replace it')
     expect(resolver().get('h2').text()).toBe('Merging feature/stock-reservations into main')
@@ -227,7 +227,7 @@ describe('App merging', () => {
       'origin/main is the name of a local branch and of a remote one. This merges the local branch. To merge the remote one, rename or delete the local branch first.',
     )
 
-    await wrapper.get('dialog select').setValue('main')
+    await wrapper.get('dialog[aria-labelledby="merge-title"] select').setValue('main')
     await flushPromises()
     expect(wrapper.find('[data-testid="merge-shared-name"]').exists()).toBe(false)
   })

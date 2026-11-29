@@ -19,6 +19,7 @@ export const IpcChannel = {
   GetReadyUpdate: 'update:ready-version',
   InstallUpdate: 'update:install',
   Checkout: 'git:checkout',
+  CreateBranch: 'git:create-branch',
   Fetch: 'git:fetch',
   Pull: 'git:pull',
   Push: 'git:push',

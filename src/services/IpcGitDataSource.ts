@@ -1,6 +1,7 @@
 import type { GitBridge } from '@/types/bridge'
 import type {
   AddRepositoryResult,
+  BranchStart,
   Branches,
   CheckoutOptions,
   CheckoutResult,
@@ -9,6 +10,7 @@ import type {
   CloneRequest,
   CompareSide,
   ConflictFile,
+  CreateBranchRequest,
   FileChange,
   HistoryPage,
   Hunk,
@@ -101,6 +103,11 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.checkout(repoId, plainTarget, plainOptions)
   }
 
+  /** A plain copy: the composable may hold the request in a ref. */
+  createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
+    return this.git.createBranch(repoId, { name: request.name, start: plainStart(request.start), checkout: request.checkout })
+  }
+
   fetch(repoId: string): Promise<OperationResult> {
     return this.git.fetch(repoId)
   }
@@ -130,6 +137,10 @@ export class IpcGitDataSource implements GitDataSource {
     const plainResolutions = resolutions.map(({ path, text }) => ({ path, text }))
     return this.git.merge(repoId, plainMergeRequest(request), plainResolutions)
   }
+}
+
+function plainStart(start: BranchStart): BranchStart {
+  return start.kind === 'commit' ? { kind: 'commit', hash: start.hash } : { kind: start.kind, name: start.name }
 }
 
 function plainMergeRequest({ branch, into, ours, theirs }: MergeRequest): MergeRequest {
