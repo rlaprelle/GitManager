@@ -1,8 +1,9 @@
 # Runs the unit tests under coverage on every pull request into dev or main.
 #
 # The same bar as a release (release.yml): a failing test, or statements, branches, functions or
-# lines below the thresholds in vitest.config.ts, fails the run. Windows only: the unit suite checks
-# Windows behaviour and is only all green there.
+# lines below the thresholds in vitest.config.ts, fails the run. On Windows, though the suite passes
+# on Linux too: the app is Windows-only, its Windows-only tests are skipped elsewhere, and processTree.ts's
+# taskkill line is covered only there, so the Windows run is the one that counts.
 #
 # The job's name is the required check in .github/branch-protection/*.json: rename it there too, or
 # every pull request waits for a check that never reports.
