@@ -1,8 +1,10 @@
 # Cuts a release from main when someone presses "Run workflow" (Actions → Release).
 #
-# The version is package.json's: bump it on dev (`npm version 0.2.3 --no-git-tag-version`), merge to
-# main, then run this. Every test suite must pass before anything is made, and the unit tests must
-# still cover 99% of the code. A run that fails leaves nothing behind: no tag, no release.
+# The version is worked out, never edited by hand: pick patch, minor or major, and the run raises the
+# newest published release's (its tag) by that step: 1.2.16 → 1.2.17, 1.3.0 or 2.0.0. It goes into
+# package.json on the runner only; the repository's says 0.0.0-dev. Every test suite must pass before
+# anything is made, and the unit tests must still cover 99% of the code. A run that fails leaves
+# nothing behind: no tag, no release.
 #
 # A run ends with a *draft* release aimed at the commit it tested, with the installer and latest.yml.
 # The draft has no tag yet: GitHub creates v<version> when someone publishes the draft, so a tag only
@@ -11,6 +13,12 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Which number to raise: patch (1.2.16 → 1.2.17), minor (→ 1.3.0) or major (→ 2.0.0)'
+        required: true
+        type: choice
+        options: [patch, minor, major]
 
 # Making the release needs write access to the repository's contents; nothing else does.
 permissions:
@@ -41,25 +49,44 @@ jobs:
           node-version: 24
           cache: npm
 
-      - name: The version isn't taken yet
+      - name: Work out the version, and check it isn't taken yet
         id: version
         shell: pwsh
+        env:
+          BUMP: ${{ inputs.bump }}
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          # The tags are the published releases the next version is worked out from (the checkout
+          # brings none).
+          git fetch --tags --force origin
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't fetch the tags" }
+          # Listed on their own first: in a pipeline $LASTEXITCODE is only node's, and node given
+          # nothing would answer 0.0.1 as if nothing had been released.
+          $tags = @(git tag --list "v*")
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't list the tags" }
+          $version = ($tags -join "`n") | node scripts/next-version.ts $env:BUMP
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't work out the version" }
           $tag = "v$version"
           if (git ls-remote --tags origin "refs/tags/$tag") {
-            throw "$tag is already tagged. Bump package.json's version on dev, merge to main, and run again."
+            throw "$tag is already tagged, though it should be the next version. Check the tags on GitHub."
           }
           # Drafts included: an earlier run's draft that nobody published yet takes the version too.
           $releaseTags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
           if ($LASTEXITCODE -ne 0) { throw "Couldn't list the releases" }
           if ($releaseTags -contains $tag) {
-            throw "A release for $tag already exists (maybe an unpublished draft). Publish or delete it, or bump the version."
+            throw "A release for $tag already exists (an unpublished draft). Publish or delete it, then run again."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - run: npm ci
+
+      # Here only: the tests below check this version (e2e-electron compares the app's own to
+      # package.json's), and the installer and latest.yml are named from it. Nothing is committed.
+      - name: Give this run's package.json the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: pwsh
+        run: npm version $env:VERSION --no-git-tag-version
 
       - run: npx playwright install chromium
 

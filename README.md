@@ -83,23 +83,50 @@ npm run icon           # regenerate build/icon.ico after editing build/icon.svg 
 
 ### Cutting a release
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. The version is `package.json`'s.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. You never edit the version: the workflow works it out from the newest published release.
 
-1. On `dev`, bump the version without tagging. In PowerShell:
+1. Get what you want released into `main` (a pull request from `dev`, as usual).
+2. On GitHub, open **Actions → Release → Run workflow**, on `main`, and pick which number to raise:
 
-   ```powershell
-   npm version 0.2.3 --no-git-tag-version
-   ```
+   | Pick | From 1.2.16 |
+   |------|-------------|
+   | `patch` | 1.2.17 |
+   | `minor` | 1.3.0 |
+   | `major` | 2.0.0 |
 
-   Then commit, and merge `dev` into `main` as usual.
-2. On GitHub, open **Actions → Release → Run workflow**, on `main`.
+   The workflow refuses a version that already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, the unit tests under coverage (below 99% fails the run), builds the installer with that version, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
+3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag (say `v1.2.17`), so a tag always means a published release, and the next run counts from it. Installed apps see the release only once it's published.
 
-   The workflow refuses a version that's already tagged or already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, the unit tests under coverage (below 99% fails the run), builds the installer, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
-3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag `v0.2.3`, so a tag always means a published release. Installed apps see the release only once it's published.
-
-Don't create releases or push `v*` tags by hand. The workflow would refuse that version afterwards, and the release would have no installer.
+`package.json` in the repository says `0.0.0-dev`, which is what development runs and a local `npm run dist` installer show; only a released build has a real version. Don't create releases or push `v*` tags by hand: the next run would count from that tag, and that release would have no installer.
 
 Because the installer is unsigned, an update is trusted by the SHA-512 checksum in `latest.yml`, downloaded over HTTPS from GitHub; there is no signature to check. Anyone who can publish a release here can therefore ship code to every installed copy.
+
+### Maintaining the repository
+
+`dev` and `main` accept changes only through pull requests. GitHub refuses a direct push to either, from everyone, admins included, and refuses force-pushes and deleting them. A pull request needs no approvals, so you can merge your own, but it can't merge until two checks pass, the same bar a release must clear:
+
+- **Unit tests under coverage** (`.github/workflows/unit-tests.yml`): the unit tests, failing below 99% coverage.
+- **Typecheck** (`.github/workflows/typecheck.yml`): `npm run typecheck`, since the unit tests strip types without checking them.
+
+Both run on Windows. A pull request whose check never appears is usually waiting for a job that was renamed: the checks' names are in both rule files.
+
+Each branch's rule is a file, `.github/branch-protection/dev.json` and `main.json`, kept separate so the branches can get different rules later. The file is the source: change it in a pull request, then apply it (in PowerShell):
+
+```powershell
+gh api --method PUT repos/rlaprelle/GitManager/branches/dev/protection --input .github/branch-protection/dev.json
+```
+
+```powershell
+gh api --method PUT repos/rlaprelle/GitManager/branches/main/protection --input .github/branch-protection/main.json
+```
+
+Pull requests merge with a merge commit only; squash and rebase are switched off. Squashing or rebasing a `dev` → `main` pull request would give `main` commits `dev` doesn't have, and the next one would list everything again. The setting:
+
+```powershell
+gh api --method PATCH repos/rlaprelle/GitManager -F allow_merge_commit=true -F allow_squash_merge=false -F allow_rebase_merge=false
+```
+
+If you ever must push directly, an admin can untick **Do not allow bypassing the above settings** under Settings → Branches; re-apply the file afterwards.
 
 For how the code is organised, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

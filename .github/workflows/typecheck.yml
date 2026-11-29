@@ -1,0 +1,37 @@
+# Type-checks every pull request into dev or main (vue-tsc across the app, Electron code, tests,
+# scripts and config). The unit tests can't catch a type error: Vitest strips types without checking
+# them. The release type-checks too, so this only moves the failure to the pull request.
+#
+# The job's name is a required check in .github/branch-protection/*.json: rename it there too, or
+# every pull request waits for a check that never reports.
+name: Typecheck
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run for the older one.
+concurrency:
+  group: typecheck-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    name: Typecheck
+    # Windows, like everything else here: the code it checks is built and tested there.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck
