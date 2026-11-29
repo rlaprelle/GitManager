@@ -195,4 +195,6 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 | `CLAUDE.md` | Commands, structure, rules, conventions, constraints, quirks | Coding agents | Narrative walkthrough, product marketing |
 | `docs/ARCHITECTURE.md` | Layers, data model, `GitDataSource` contract, state rules, rendering, theming, test layers | Both humans and agents | Product framing, dev setup instructions |
 
-New info routing: product behaviour/UX framing → README; how it's built → ARCHITECTURE; agent-facing rules/quirks → here. When a command changes, update README and this file together.
+New info routing: product behaviour/UX framing → README; how it's built → ARCHITECTURE; agent-facing rules/quirks → here.
+
+**`docs/superpowers/` is a snapshot, not a living record** (git-ignored, so it exists only on the machine that wrote it). Each design or plan there records a decision as it stood when it was made: later work may have changed or replaced it, and nobody updates it afterwards. Never treat it as describing the code today, and never cite it as a rule; what holds now is in the three files above. Write new designs and plans there as the brainstorming and planning skills say, and carry anything that should last into README, ARCHITECTURE or this file. When a command changes, update README and this file together.
