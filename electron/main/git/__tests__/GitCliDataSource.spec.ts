@@ -375,6 +375,15 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     ])
   })
 
+  it('refuses to compare a path in the repository that isn’t a file: one that isn’t there, or a folder', async () => {
+    const source = sample()
+    const left = working('sample', 'config/left.yml')
+    // The message names the whole path on disk, whose form differs by platform; its end is what the user typed.
+    await expect(source.compareFiles(working('sample', 'config/no-such-file.yml'), left)).rejects.toThrow(/no-such-file\.yml isn’t a file$/)
+    await expect(source.compareFiles(left, working('sample', 'config/no-such-file.yml'))).rejects.toThrow(/no-such-file\.yml isn’t a file$/)
+    await expect(source.compareFiles(working('sample', 'config'), left)).rejects.toThrow(/config isn’t a file$/)
+  })
+
   it('refuses arguments that could reach git as options or leave the repository', async () => {
     const source = sample()
     await expect(source.getCommitFiles('sample', '--output=C:/evil.txt')).rejects.toThrow('Not a commit hash')
