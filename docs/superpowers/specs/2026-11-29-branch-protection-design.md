@@ -55,3 +55,22 @@ Built on the same branch, so one pull request resolves #24, #25 and #26.
   Then one deliberately failing commit shows the run fail and the merge blocked, and is reverted
   (not force-pushed away).
 - Not covered: `main`'s required check is read back, not seen blocking a pull request.
+
+## Addendum: versions worked out by the release (issue #30, reshaped)
+
+The user's goal: never edit a version by hand; a release is a patch, minor or major build
+(1.2.16 → 1.2.17, 1.3.0, 2.0.0). Not "bump on merge to main", as the issue first said.
+
+- Approaches: **chosen**, the release works the version out and commits nothing; a release that
+  opens bump pull requests (two PRs per release, and Actions' own token can't start the required
+  check, so it needs a stored personal token); the workflow pushing the bump (needs the exemption
+  the protection just removed). Dropped.
+- `release.yml`: required `bump` choice (patch | minor | major, no default). Fetch tags (only
+  published releases have them), `git tag --list "v*" | node scripts/next-version.ts <bump>`, the
+  existing taken-version checks, then `npm version <x> --no-git-tag-version` on the runner before
+  the tests, so e2e-electron and the installer see the real version.
+- `scripts/nextVersion.ts` (tested): highest `vX.Y.Z` by number, other tags ignored, none → 0.0.0.
+  `scripts/next-version.ts` is the entry. (My call: a tested script, not inline PowerShell.)
+- The repository's `package.json` says `0.0.0-dev`.
+- Not covered: the workflow wiring runs only from `main`, so the first real proof is the first
+  release after merging; it ends at a draft, untagged until published.

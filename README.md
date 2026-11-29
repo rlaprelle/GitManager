@@ -83,21 +83,21 @@ npm run icon           # regenerate build/icon.ico after editing build/icon.svg 
 
 ### Cutting a release
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. The version is `package.json`'s.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. You never edit the version: the workflow works it out from the newest published release.
 
-1. On a branch off `dev`, bump the version without tagging. In PowerShell:
+1. Get what you want released into `main` (a pull request from `dev`, as usual).
+2. On GitHub, open **Actions → Release → Run workflow**, on `main`, and pick which number to raise:
 
-   ```powershell
-   npm version 0.2.3 --no-git-tag-version
-   ```
+   | Pick | From 1.2.16 |
+   |------|-------------|
+   | `patch` | 1.2.17 |
+   | `minor` | 1.3.0 |
+   | `major` | 2.0.0 |
 
-   Then commit, merge it into `dev` by pull request, and open the pull request from `dev` into `main` as usual.
-2. On GitHub, open **Actions → Release → Run workflow**, on `main`.
+   The workflow refuses a version that already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, the unit tests under coverage (below 99% fails the run), builds the installer with that version, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
+3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag (say `v1.2.17`), so a tag always means a published release, and the next run counts from it. Installed apps see the release only once it's published.
 
-   The workflow refuses a version that's already tagged or already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, the unit tests under coverage (below 99% fails the run), builds the installer, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
-3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag `v0.2.3`, so a tag always means a published release. Installed apps see the release only once it's published.
-
-Don't create releases or push `v*` tags by hand. The workflow would refuse that version afterwards, and the release would have no installer.
+`package.json` in the repository says `0.0.0-dev`, which is what development runs and a local `npm run dist` installer show; only a released build has a real version. Don't create releases or push `v*` tags by hand: the next run would count from that tag, and that release would have no installer.
 
 Because the installer is unsigned, an update is trusted by the SHA-512 checksum in `latest.yml`, downloaded over HTTPS from GitHub; there is no signature to check. Anyone who can publish a release here can therefore ship code to every installed copy.
 

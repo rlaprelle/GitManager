@@ -59,6 +59,18 @@
 - [x] **Step 4:** `npm run test:coverage` locally → exit 0, all four measures ≥ 99%.
 - [x] **Step 5:** Commit.
 
+### Task 3b: Versions worked out by the release (issue #30)
+
+**Files:**
+- Create: `scripts/nextVersion.ts` (`nextVersion(tags: readonly string[], bump: Bump): string`, `releaseVersion(choice: string | undefined, tagList: string): string`), `scripts/next-version.ts` (entry), their specs
+- Modify: `.github/workflows/release.yml`, `package.json` + `package-lock.json` (`0.0.0-dev`), README "Cutting a release", CLAUDE.md (commands, file map, auto-update quirk)
+
+- [x] **Step 1:** Specs: 1.2.16 → 2.0.0 / 1.3.0 / 1.2.17; `v1.10.0` beats `v1.9.0`; non-release tags ignored; no tags → 0.0.0; CRLF tag lists; bad or missing choice refused. Watched both fail.
+- [x] **Step 2:** Implement; specs pass; real `node scripts/next-version.ts` on this repo's tags gives 0.3.1 for patch.
+- [x] **Step 3:** Workflow: `bump` input, `fetch-tags`, next version → taken checks → `npm version` after `npm ci`.
+- [x] **Step 4:** `npm version 0.0.0-dev --no-git-tag-version`; docs.
+- [x] **Step 5:** typecheck, `npm test`, coverage, both e2e suites green.
+
 ### Task 4: Pull request and the required check (only when the user asks)
 
 - [ ] **Step 1:** Push the branch, open a PR into `dev` naming what is and isn't verified.
