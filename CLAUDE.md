@@ -70,8 +70,9 @@ electron/main/pickers.ts         native folder and file pickers over the app win
 electron/main/ipc.ts             handler per channel: type checks, IpcResult envelopes (testable without Electron)
 electron/main/repositoryStore.ts repositories.json in userData
 electron/main/updates.ts         auto-update (packaged only): check at start + every 4 h, download, offer restart
-.github/branch-protection/*.json each branch's protection (dev, main): PUT body for gh api, applied by hand (README); requires the check "Unit tests under coverage"
-.github/workflows/unit-tests.yml every PR into dev/main: npm run test:coverage on Windows; its job name is the required check (rename → update both protection files)
+.github/branch-protection/*.json each branch's protection (dev, main): PUT body for gh api, applied by hand (README); requires the checks "Unit tests under coverage" and "Typecheck"
+.github/workflows/unit-tests.yml every PR into dev/main: npm run test:coverage on Windows; its job name is a required check (rename → update both protection files)
+.github/workflows/typecheck.yml  every PR into dev/main: npm run typecheck on Windows; its job name is a required check, likewise
 .github/workflows/release.yml    Run workflow (main only, bump: patch|minor|major) → next version from the tags (scripts/nextVersion.ts) → free? → package.json on the runner → all suites (unit under coverage: below 99% fails) → build → draft release, no tag until published
 electron/main/git/               GitCliDataSource, runGit, parsers, git version check; __tests__/fixtures.ts
 electron/main/git/processTree.ts stopProcessTree: taskkill /T on Windows, kill elsewhere (platform is a parameter, so both are tested anywhere)
