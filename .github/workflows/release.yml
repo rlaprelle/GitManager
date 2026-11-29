@@ -42,9 +42,6 @@ jobs:
         run: throw "Run this from main, not $env:GITHUB_REF_NAME"
 
       - uses: actions/checkout@v7
-        with:
-          # The tags are the published releases the next version is worked out from.
-          fetch-tags: true
 
       - uses: actions/setup-node@v7
         with:
@@ -58,9 +55,15 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: |
+          # The tags are the published releases the next version is worked out from (the checkout
+          # brings none).
           git fetch --tags --force origin
           if ($LASTEXITCODE -ne 0) { throw "Couldn't fetch the tags" }
-          $version = git tag --list "v*" | node scripts/next-version.ts $env:BUMP
+          # Listed on their own first: in a pipeline $LASTEXITCODE is only node's, and node given
+          # nothing would answer 0.0.1 as if nothing had been released.
+          $tags = @(git tag --list "v*")
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't list the tags" }
+          $version = ($tags -join "`n") | node scripts/next-version.ts $env:BUMP
           if ($LASTEXITCODE -ne 0) { throw "Couldn't work out the version" }
           $tag = "v$version"
           if (git ls-remote --tags origin "refs/tags/$tag") {
@@ -80,7 +83,10 @@ jobs:
       # Here only: the tests below check this version (e2e-electron compares the app's own to
       # package.json's), and the installer and latest.yml are named from it. Nothing is committed.
       - name: Give this run's package.json the version
-        run: npm version ${{ steps.version.outputs.version }} --no-git-tag-version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: pwsh
+        run: npm version $env:VERSION --no-git-tag-version
 
       - run: npx playwright install chromium
 
