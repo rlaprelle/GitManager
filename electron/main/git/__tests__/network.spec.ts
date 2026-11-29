@@ -171,16 +171,24 @@ describe('running git for the network', () => {
     return Object.fromEntries(printed.split('\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]))
   }
 
-  it('finds Git for Windows’ sign-in window beside the installed git', async () => {
-    const { env } = await networkAccessFor(repo)
-    expect(env.SSH_ASKPASS).toMatch(/git-askpass\.exe$/)
-    expect((await stat(env.SSH_ASKPASS!)).isFile()).toBe(true)
+  // Windows only: git-askpass.exe ships with Git for Windows; other gits have no sign-in window beside them.
+  it.skipIf(process.platform !== 'win32')('finds Git for Windows’ sign-in window beside the installed git, and has ssh use it', async () => {
+    const network = await networkAccessFor(repo)
+    expect(network.env.SSH_ASKPASS).toMatch(/git-askpass\.exe$/)
+    expect((await stat(network.env.SSH_ASKPASS!)).isFile()).toBe(true)
+    expect((await environmentSeenByGit({ network })).SSH_ASKPASS_REQUIRE).toBe('force')
   })
 
-  it('hands git the sign-in setup and the stall limit, and keeps terminal prompts off', async () => {
+  it.skipIf(process.platform === 'win32')('sets no sign-in window off Windows, where git has none beside it', async () => {
     const network = await networkAccessFor(repo)
     const seen = await environmentSeenByGit({ network })
-    expect(seen.SSH_ASKPASS_REQUIRE).toBe('force')
+    expect(seen).not.toHaveProperty('SSH_ASKPASS')
+    expect(seen).not.toHaveProperty('SSH_ASKPASS_REQUIRE')
+  })
+
+  it('hands git the stall limit, and keeps terminal prompts off', async () => {
+    const network = await networkAccessFor(repo)
+    const seen = await environmentSeenByGit({ network })
     expect(seen.GIT_SSH_COMMAND).toBe(SSH_WITH_TIMEOUTS)
     expect(seen.GIT_TERMINAL_PROMPT).toBe('0')
     expect(seen).not.toHaveProperty('GCM_INTERACTIVE')

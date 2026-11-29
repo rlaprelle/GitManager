@@ -187,7 +187,9 @@ export function describeGitDataSourceContract(
       const { repository, message } = await source.cloneRepository({ url, name: 'cloned' }, (progress) => heard.push(progress))
       expect(message).toBe('Cloned cloned')
       expect(repository).toMatchObject({ name: 'cloned', currentBranch: 'main', changedFileCount: 0, problem: null })
-      expect(repository!.path.toLowerCase()).toBe(`${folder}\\cloned`.toLowerCase())
+      // The sample data is a Windows machine's; real git uses the platform's separator.
+      const slashed = (path: string) => path.replaceAll('\\', '/').toLowerCase()
+      expect(slashed(repository!.path)).toBe(slashed(`${folder}/cloned`))
       expect(await listedNames(source)).toContain('cloned')
       expect((await source.getHistory(repository!.id, 5)).commits.length).toBeGreaterThan(0)
       expect(heard.length).toBeGreaterThan(0)
