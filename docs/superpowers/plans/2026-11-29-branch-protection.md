@@ -33,19 +33,19 @@
 - Create: `.github/branch-protection/main.json`, `.github/branch-protection/dev.json`
 - Modify: `README.md` (release steps ~84-100; new "Maintaining the repository" section after them), `CLAUDE.md` (Git workflow section)
 
-- [ ] **Step 1:** Write both JSON files with exactly the Global Constraints values (bodies identical).
-- [ ] **Step 2:** Validate: `Get-Content .github/branch-protection/*.json -Raw | ForEach-Object { $_ | ConvertFrom-Json } | Out-Null` — no error.
-- [ ] **Step 3:** README: release step 1 commits the bump on a branch off `dev` and merges it by pull request; add "Maintaining the repository": what each rule does, the files are the source, the apply commands (Task 2 Steps 1–2), merge commits only and why, emergency switch-off.
-- [ ] **Step 4:** CLAUDE.md git workflow: `dev` and `main` accept changes only by pull request (rules in `.github/branch-protection/`); work ends at a committed branch; push + PR into `dev` only when asked.
-- [ ] **Step 5:** Commit spec, plan, files and docs.
+- [x] **Step 1:** Write both JSON files with exactly the Global Constraints values (bodies identical).
+- [x] **Step 2:** Validate: `Get-Content .github/branch-protection/*.json -Raw | ForEach-Object { $_ | ConvertFrom-Json } | Out-Null` — no error.
+- [x] **Step 3:** README: release step 1 commits the bump on a branch off `dev` and merges it by pull request; add "Maintaining the repository": what each rule does, the files are the source, the apply commands (Task 2 Steps 1–2), merge commits only and why, emergency switch-off.
+- [x] **Step 4:** CLAUDE.md git workflow: `dev` and `main` accept changes only by pull request (rules in `.github/branch-protection/`); work ends at a committed branch; push + PR into `dev` only when asked.
+- [x] **Step 5:** Commit spec, plan, files and docs.
 
 ### Task 2: Apply on GitHub and prove it
 
-- [ ] **Step 1:** `gh api --method PUT repos/rlaprelle/GitManager/branches/dev/protection --input .github/branch-protection/dev.json`, then the same for `main`. Expected: 200.
-- [ ] **Step 2:** `gh api --method PATCH repos/rlaprelle/GitManager -F allow_merge_commit=true -F allow_squash_merge=false -F allow_rebase_merge=false`.
-- [ ] **Step 3:** Read back both protections and the repo's merge flags; every Global Constraints value matches.
-- [ ] **Step 4:** `git push origin HEAD:dev` → expected: rejected, `protected branch hook declined` / "Changes must be made through a pull request". `git ls-remote origin dev` still `0428c09`.
-- [ ] **Step 5:** Flip this plan's boxes; commit.
+- [x] **Step 1:** `gh api --method PUT repos/rlaprelle/GitManager/branches/dev/protection --input .github/branch-protection/dev.json`, then the same for `main`. Expected: 200.
+- [x] **Step 2:** `gh api --method PATCH repos/rlaprelle/GitManager -F allow_merge_commit=true -F allow_squash_merge=false -F allow_rebase_merge=false`.
+- [x] **Step 3:** Read back both protections and the repo's merge flags; every Global Constraints value matches.
+- [x] **Step 4:** `git push origin HEAD:dev` → expected: rejected, `protected branch hook declined` / "Changes must be made through a pull request". `git ls-remote origin dev` still `0428c09`.
+- [x] **Step 5:** Flip this plan's boxes; commit.
 
 ### Task 3: Pull request (only when the user asks)
 
