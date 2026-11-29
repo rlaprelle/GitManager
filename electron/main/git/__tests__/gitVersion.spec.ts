@@ -1,6 +1,8 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
-import { MINIMUM_GIT_VERSION, gitStatusFrom, parseGitVersion } from '../gitVersion'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MINIMUM_GIT_VERSION, checkGit, compareVersions, gitStatusFrom, parseGitVersion } from '../gitVersion'
 
 describe('parseGitVersion', () => {
   it('reads the version from Git for Windows and plain git output', () => {
@@ -30,5 +32,38 @@ describe('gitStatusFrom', () => {
   it('is missing when git did not run or said something unexpected', () => {
     expect(gitStatusFrom(null)).toEqual({ state: 'missing', minimum: '2.38' })
     expect(gitStatusFrom('unexpected')).toEqual({ state: 'missing', minimum: '2.38' })
+  })
+})
+
+describe('compareVersions', () => {
+  it('compares part by part as numbers, so 2.9 is older than 2.38', () => {
+    expect(compareVersions('2.9', '2.38')).toBeLessThan(0)
+    expect(compareVersions('2.38', '2.9')).toBeGreaterThan(0)
+    expect(compareVersions('3.0', '2.99')).toBeGreaterThan(0)
+    expect(compareVersions('2.38.1', '2.38.1')).toBe(0)
+  })
+
+  it('counts a part that isn’t given as 0, on either side', () => {
+    expect(compareVersions('2.38', '2.38.0')).toBe(0)
+    expect(compareVersions('2.38.0', '2.38')).toBe(0)
+    expect(compareVersions('2.38', '2.38.1')).toBeLessThan(0)
+    expect(compareVersions('2.38.1', '2.38')).toBeGreaterThan(0)
+  })
+})
+
+describe('checkGit', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('finds the git this machine has, which the app’s own tests need to be new enough', async () => {
+    const status = await checkGit()
+    expect(status.state).toBe('ready')
+    expect(status).toHaveProperty('version', expect.stringMatching(/^\d+\.\d+/))
+  })
+
+  it('says git is missing when none is on the PATH', async () => {
+    vi.stubEnv('PATH', join(tmpdir(), 'no-git-here'))
+    expect(await checkGit()).toEqual({ state: 'missing', minimum: MINIMUM_GIT_VERSION })
   })
 })

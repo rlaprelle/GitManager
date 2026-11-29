@@ -76,7 +76,7 @@ export function useMergeFlow(host: MergeFlowHost) {
   const { source, report, drafts } = host
 
   /** A message about a repository says which, in case the user has moved on by the time they read it. */
-  const about = (repo: Repository | undefined): ReportOptions => (repo ? { repository: repo.name } : {})
+  const about = (repo: Repository): ReportOptions => ({ repository: repo.name })
 
   const mergeDialog = ref<MergeDialogState | null>(null)
   const previewLoad = latestLoad<MergePreview | null>(null)
@@ -96,11 +96,11 @@ export function useMergeFlow(host: MergeFlowHost) {
    * Every change to the merge goes through here, so what's saved always matches the screen. When it
    * can't be saved the merge carries on, and the user is warned: closing the app would now lose it.
    */
-  function setSession(repoId: string, session: MergeSession): void {
+  function setSession(repo: Repository, session: MergeSession): void {
     mergeSession.value = session
     noLongerWaiting()
-    if (drafts.save(repoId, session) || toldNotSaved) return
-    toldNotSaved = about(host.repository.value)
+    if (drafts.save(repo.id, session) || toldNotSaved) return
+    toldNotSaved = about(repo)
     report.warn(MERGE_NOT_SAVED, toldNotSaved)
   }
 
@@ -175,28 +175,34 @@ export function useMergeFlow(host: MergeFlowHost) {
 
   // ---- the dialog ----
 
-  /** There is a branch to merge into, nothing else is running, and no merge is already being resolved. */
-  function dialogMayOpen(): boolean {
-    return Boolean(host.repository.value && host.currentBranch.value && !host.operationRunning.value && !mergeSession.value)
+  /**
+   * The repository the dialog may open for, or null: there is a branch to merge into, nothing else
+   * is running, and no merge is already being resolved.
+   */
+  function repositoryToMergeIn(): Repository | null {
+    const repo = host.repository.value
+    if (!repo || !host.currentBranch.value || host.operationRunning.value || mergeSession.value) return null
+    return repo
   }
 
   function openMergeDialog(): void {
-    if (!dialogMayOpen()) return
+    const repo = repositoryToMergeIn()
+    if (!repo) return
     previewLoad.clear()
-    mergeDialog.value = { fromPull: false, branch: null, problem: null, waiting: waitingMerge() }
+    mergeDialog.value = { fromPull: false, branch: null, problem: null, waiting: waitingMerge(repo) }
   }
 
   /** No merge is on screen when the dialog opens, so one that is saved is waiting for its branch. */
-  function waitingMerge(): WaitingMerge | null {
-    const repo = host.repository.value
-    const saved = repo ? drafts.load(repo.id) : null
+  function waitingMerge(repo: Repository): WaitingMerge | null {
+    const saved = drafts.load(repo.id)
     return saved ? { branch: saved.request.branch, into: saved.request.into } : null
   }
 
   /** Pull found both sides have new commits: offers to merge the upstream, already picked. */
   async function offerMerge(upstream: string): Promise<void> {
-    if (!dialogMayOpen()) return
-    mergeDialog.value = { fromPull: true, branch: null, problem: null, waiting: waitingMerge() }
+    const repo = repositoryToMergeIn()
+    if (!repo) return
+    mergeDialog.value = { fromPull: true, branch: null, problem: null, waiting: waitingMerge(repo) }
     await chooseMergeBranch(upstream)
   }
 
@@ -257,12 +263,19 @@ export function useMergeFlow(host: MergeFlowHost) {
         if (preview.conflicts.length > 0) await openResolver(repo, preview)
         else await finishCleanMerge(repo, preview)
       } catch (error) {
-        const reason = errorMessage(error)
-        // The dialog stays open with the reason, and that is where the user is looking.
-        report.failure(`Failed: ${reason}`, { alreadyShown: true })
-        setDialogProblem(reason)
+        reportFailedMerge(repo, errorMessage(error))
       }
     })
+  }
+
+  /**
+   * The dialog stays open with the reason, and that is where the user is looking. Opening another
+   * repository while the merge ran closed it, though: then they are told like any failed operation.
+   */
+  function reportFailedMerge(repo: Repository, reason: string): void {
+    const shownInDialog = mergeDialog.value !== null
+    report.failure(`Failed: ${reason}`, shownInDialog ? { alreadyShown: true } : about(repo))
+    setDialogProblem(reason)
   }
 
   async function finishCleanMerge(repo: Repository, preview: MergePreview): Promise<void> {
@@ -275,7 +288,7 @@ export function useMergeFlow(host: MergeFlowHost) {
   async function openResolver(repo: Repository, preview: MergePreview): Promise<void> {
     const files = await conflictFiles(repo, preview)
     if (!stillOpen(repo)) return
-    setSession(repo.id, sessionFor(preview, files, files[0]?.path ?? ''))
+    setSession(repo, sessionFor(preview, files, pathToShow(files)))
     endDialog()
     const conflicts = files.reduce((total, file) => total + conflictsLeftIn(file), 0)
     report.info(`${pluralize(conflicts, 'conflict', 'conflicts')} to resolve in ${pluralize(files.length, 'file', 'files')} · ${NOTHING_ON_DISK}`)
@@ -374,8 +387,7 @@ export function useMergeFlow(host: MergeFlowHost) {
     const onScreen = mergeSession.value
     const { files, changed } = carryChoices(earlier.files, await conflictFiles(repo, preview))
     if (!stillOpen(repo) || mergeDialog.value || mergeSession.value !== onScreen) return
-    const path = files.some((file) => file.path === earlier.path) ? earlier.path : (files[0]?.path ?? '')
-    setSession(repo.id, sessionFor(preview, files, path))
+    setSession(repo, sessionFor(preview, files, pathToShow(files, earlier.path)))
     report.notice(
       `A branch moved, so the merge was worked out again: ${pluralize(changed, 'file needs', 'files need')} another look · ${NOTHING_ON_DISK}`,
       about(repo),
@@ -387,7 +399,7 @@ export function useMergeFlow(host: MergeFlowHost) {
   function selectMergeFile(path: string): void {
     const session = mergeSession.value
     const repo = host.repository.value
-    if (repo && session?.files.some((file) => file.path === path)) setSession(repo.id, { ...session, path })
+    if (repo && session?.files.some((file) => file.path === path)) setSession(repo, { ...session, path })
   }
 
   /** Applies a change to the file on screen. */
@@ -396,7 +408,7 @@ export function useMergeFlow(host: MergeFlowHost) {
     const repo = host.repository.value
     // While Complete runs, what it sent is what counts: a change now would be lost or, worse, half-applied.
     if (!session || !repo || host.operationRunning.value) return
-    setSession(repo.id, { ...session, files: session.files.map((file) => (file.path === session.path ? change(file) : file)) })
+    setSession(repo, { ...session, files: session.files.map((file) => (file.path === session.path ? change(file) : file)) })
     const left = mergeConflictsLeft.value
     report.info(`${left > 0 ? `${pluralize(left, 'conflict', 'conflicts')} left` : 'All conflicts resolved'} · ${NOTHING_ON_DISK}`)
   }
@@ -457,10 +469,14 @@ export function useMergeFlow(host: MergeFlowHost) {
     }
   }
 
-  /** Leaves the merge. Asks first only if that would throw away a decision. */
+  /**
+   * Leaves the merge on screen. Asks first only if that would throw away a decision. With none on
+   * screen there is nothing to leave: a merge that is saved and waiting is not this one.
+   */
   function discardMerge(): void {
-    if (host.operationRunning.value) return
-    const decided = mergeSession.value?.files.some((file) => conflictsIn(file).some(isResolved)) ?? false
+    const session = mergeSession.value
+    if (!session || host.operationRunning.value) return
+    const decided = session.files.some((file) => conflictsIn(file).some(isResolved))
     if (decided) mergeDiscardPending.value = true
     else dropSession()
   }
@@ -523,6 +539,12 @@ export function useMergeFlow(host: MergeFlowHost) {
     resumeSavedMerge,
     forgetSavedMerge,
   }
+}
+
+/** The file the resolver shows: the one that was on screen if it is still among them, otherwise the first. */
+function pathToShow(files: MergeFile[], onScreen?: string): string {
+  const shown = files.find((file) => file.path === onScreen) ?? files[0]
+  return shown?.path ?? ''
 }
 
 /** Only what identifies the merge (a preview has more fields, and may be a reactive proxy). */

@@ -30,6 +30,17 @@ describe('useUpdateNotice', () => {
     await vi.waitFor(() => expect(notice.readyVersion.value).toBe('0.2.1'))
   })
 
+  it('shrugs off a failed look for an earlier update, and still hears of the next one', async () => {
+    const { updates, announce } = fakeUpdates()
+    vi.mocked(updates.readyVersion).mockRejectedValueOnce(new Error('the main process didn’t answer'))
+    const notice = useUpdateNotice(updates)
+    await vi.waitFor(() => expect(updates.readyVersion).toHaveBeenCalledTimes(1))
+    expect(notice.readyVersion.value).toBeNull()
+    expect(notice.problem.value).toBeNull()
+    announce('0.2.2')
+    expect(notice.readyVersion.value).toBe('0.2.2')
+  })
+
   it('hears of an update when it downloads, and stops listening with its scope', () => {
     const { updates, announce, listeners } = fakeUpdates()
     const scope = effectScope()

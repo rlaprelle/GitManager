@@ -2,9 +2,9 @@ import type { LocalBranch } from '@/types/git'
 
 /** 'src/a/B.java' or 'C:\\a\\B.java' → { name: 'B.java', dir: 'src/a/' }. Directories always use '/'. */
 export function splitPath(path: string): { name: string; dir: string } {
-  const parts = path.split(/[\\/]/)
-  const name = parts.pop() ?? ''
-  return { name, dir: parts.length ? parts.join('/') + '/' : '' }
+  const nameStart = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1
+  const dir = path.slice(0, nameStart).replace(/\\/g, '/')
+  return { name: path.slice(nameStart), dir }
 }
 
 /** '↑2 ↓1', or '' when the branch is level with its upstream. */

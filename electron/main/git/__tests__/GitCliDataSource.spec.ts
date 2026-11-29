@@ -229,6 +229,29 @@ describe('GitCliDataSource cloning', () => {
     expect(await source.chooseCloneFolder()).toBe(fixtures.root)
     expect(titles).toEqual(['Choose the folder to clone into'])
   })
+
+  it('still clones into the folder picked before when the picker is cancelled the next time', async () => {
+    const { parent, url } = await cloneSetup()
+    const picks: (string | null)[] = [parent, null]
+    const source = new GitCliDataSource(memoryCatalog([]), async () => picks.shift() ?? null)
+    expect(await source.chooseCloneFolder()).toBe(parent)
+    expect(await source.chooseCloneFolder()).toBeNull()
+
+    expect((await source.cloneRepository({ url, name: 'kept' })).message).toBe('Cloned kept')
+    expect(await readdir(parent)).toEqual(['kept'])
+  })
+
+  it('runs one clone at a time, and can start another once the first has ended', async () => {
+    const { parent, url } = await cloneSetup()
+    const source = choosing(parent)
+    await source.chooseCloneFolder()
+    const first = source.cloneRepository({ url, name: 'first' })
+    await expect(source.cloneRepository({ url, name: 'second' })).rejects.toThrow('A clone is already running')
+    await first
+
+    expect((await source.cloneRepository({ url, name: 'second' })).message).toBe('Cloned second')
+    expect((await readdir(parent)).sort()).toEqual(['first', 'second'])
+  })
 })
 
 describe('GitCliDataSource reading the fixture repositories', () => {
@@ -352,6 +375,15 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     ])
   })
 
+  it('refuses to compare a path in the repository that isn’t a file: one that isn’t there, or a folder', async () => {
+    const source = sample()
+    const left = working('sample', 'config/left.yml')
+    // The message names the whole path on disk, whose form differs by platform; its end is what the user typed.
+    await expect(source.compareFiles(working('sample', 'config/no-such-file.yml'), left)).rejects.toThrow(/no-such-file\.yml isn’t a file$/)
+    await expect(source.compareFiles(left, working('sample', 'config/no-such-file.yml'))).rejects.toThrow(/no-such-file\.yml isn’t a file$/)
+    await expect(source.compareFiles(working('sample', 'config'), left)).rejects.toThrow(/config isn’t a file$/)
+  })
+
   it('refuses arguments that could reach git as options or leave the repository', async () => {
     const source = sample()
     await expect(source.getCommitFiles('sample', '--output=C:/evil.txt')).rejects.toThrow('Not a commit hash')
@@ -359,6 +391,16 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     await expect(source.compareFiles(working('sample', '../outside.txt'), left)).rejects.toThrow('outside the repository')
     await expect(source.compareFiles(working('sample', 'C:/Windows/win.ini'), left)).rejects.toThrow('outside the repository')
     await expect(source.compareFiles(working('sample', '.'), left)).rejects.toThrow('outside the repository')
+  })
+
+  it('refuses a path that is empty, or holds a NUL, before git sees it', async () => {
+    const source = sample()
+    const left = working('sample', 'config/left.yml')
+    const [newest] = (await source.getHistory('sample', 1)).commits
+    for (const notAPath of ['', '   ', 'config/\0left.yml']) {
+      await expect(source.compareFiles(working('sample', notAPath), left), JSON.stringify(notAPath)).rejects.toThrow('Not a file path')
+    }
+    await expect(source.getFileDiff('sample', newest!.hash, '')).rejects.toThrow('Not a file path')
   })
 
   it('takes a file path literally, never as git pathspec magic', async () => {
@@ -477,6 +519,15 @@ describe('GitCliDataSource checking out branches', () => {
       message: 'Switched to a new branch feature/remote, tracking origin/feature/remote',
     })
     expect((await fixtureGit(folder, 'rev-parse', '--abbrev-ref', 'feature/remote@{upstream}')).trim()).toBe('origin/feature/remote')
+  })
+
+  it('refuses a remote branch left behind by a remote the repository no longer has', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'update-ref', 'refs/remotes/elsewhere/topic', 'HEAD')
+    expect((await source.getBranches('repo')).remote.map((branch) => branch.name)).toContain('elsewhere/topic')
+
+    await expect(source.checkout('repo', { remote: 'elsewhere/topic' })).rejects.toThrow('elsewhere/topic belongs to no remote')
+    expect(await headOf(folder)).toBe('main')
   })
 
   it('refuses, naming the files, when changes would be overwritten', async () => {
@@ -700,6 +751,37 @@ describe('GitCliDataSource talking to a remote', () => {
     )
   })
 
+  it('pulls only into a branch that is checked out, never onto a detached HEAD', async () => {
+    const source = sourceFor(...allFixtures())
+    await expect(source.pull('detached', 'main')).rejects.toThrow('no branch is checked out')
+    const { source: onMain } = await checkoutRepository()
+    await expect(onMain.pull('repo', 'feature/local')).rejects.toThrow('feature/local isn’t checked out; main is')
+  })
+
+  it('pulls from an upstream that is another branch of the same repository, with no remote to fetch from', async () => {
+    const folder = await createScratchRepository(fixtures, 'local-upstream')
+    const source = sourceFor({ id: 'repo', path: folder })
+    const commitOn = async (branch: string, file: string) => {
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', branch)
+      await commitInFixture(fixtures, folder, file, `${file}\n`, `Add ${file}`)
+    }
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '--track', 'topic', 'main')
+    await commitOn('main', 'on-main.txt')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'topic')
+
+    expect(await source.pull('repo', 'topic')).toEqual({ message: 'Pulled 1 commit from main' })
+    expect(await tipOf(folder, 'topic')).toBe(await tipOf(folder, 'main'))
+
+    await commitOn('main', 'more-on-main.txt')
+    await commitOn('topic', 'on-topic.txt')
+    expect(await source.pull('repo', 'topic')).toEqual({
+      message: 'topic and main both have new commits, so Pull can’t just move topic forward',
+      mergeable: 'main',
+    })
+    // Nothing was fetched: the repository has still never fetched.
+    expect((await source.listRepositories())[0]!.lastFetch).toBeNull()
+  })
+
   it('pulls only into a branch with an upstream', async () => {
     const { source } = await checkoutRepository()
     await source.checkout('repo', { local: 'feature/local' })
@@ -778,6 +860,24 @@ describe('GitCliDataSource talking to a remote', () => {
     })
     expect(await tipOf(originOf(fixtures, name), 'feature/fresh')).toBe(await tipOf(folder, 'feature/fresh'))
     expect((await fixtureGit(folder, 'rev-parse', '--abbrev-ref', 'feature/fresh@{upstream}')).trim()).toBe('origin/feature/fresh')
+  })
+
+  it('publishes to the only remote when it isn’t called origin, and asks for an origin when there are several', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    const publishNew = async (branch: string) => {
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', branch, 'main')
+      await commitInFixture(fixtures, folder, `${branch}.txt`, `${branch}\n`, `Work on ${branch}`)
+      return source.push('repo', branch)
+    }
+    await gitInFixture(fixtures, folder, 'remote', 'rename', 'origin', 'upstream')
+    expect(await publishNew('first')).toEqual({ message: 'Published first to upstream; it now tracks upstream/first' })
+    expect(await tipOf(originOf(fixtures, name), 'first')).toBe(await tipOf(folder, 'first'))
+
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'backup', originOf(fixtures, name))
+    await expect(publishNew('second')).rejects.toThrow(
+      'second tracks no branch yet, and there’s no remote called origin to publish it to',
+    )
+    await expect(fixtureGit(originOf(fixtures, name), 'rev-parse', '--verify', '--quiet', 'second')).rejects.toThrow()
   })
 
   it('lets ssh ask for sign-in during fetch, pull and push, and nothing else', async () => {

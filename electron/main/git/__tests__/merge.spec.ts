@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GitCliDataSource } from '../GitCliDataSource'
@@ -261,6 +261,29 @@ describe('GitCliDataSource merging', () => {
     expect(await snapshot(folder)).toEqual(before)
   })
 
+  it('refuses resolutions for a fast-forward, which has nothing to resolve, and changes nothing', async () => {
+    const { folder, source } = await mergeRepository()
+    const before = await snapshot(folder)
+    const preview = await source.previewMerge('repo', 'feature/ahead')
+    await expect(source.merge('repo', preview, [{ path: 'session.ts', text: 'x\n' }])).rejects.toThrow('a fast-forward has nothing to resolve')
+    expect(await snapshot(folder)).toEqual(before)
+  })
+
+  it('passes on git’s own reason, changing nothing, when the last step fails for something other than files in the way', async () => {
+    const { folder, source } = await mergeRepository()
+    const preview = await source.previewMerge('repo', 'feature/login')
+    const before = await snapshot(folder)
+    // As while another git command runs in the repository: it holds the index, so the branch can't be moved.
+    const indexLock = join(folder, '.git', 'index.lock')
+    await writeFile(indexLock, '')
+    try {
+      await expect(source.merge('repo', preview, [{ path: 'session.ts', text: 'x\n' }])).rejects.toThrow(/Unable to create .*index\.lock/)
+    } finally {
+      await rm(indexLock)
+    }
+    expect(await snapshot(folder)).toEqual(before)
+  })
+
   it('refuses, changing nothing, when a branch moved after the preview', async () => {
     const { folder, source } = await mergeRepository()
     const preview = await source.previewMerge('repo', 'feature/login')
@@ -413,6 +436,37 @@ describe('GitCliDataSource merging files that aren’t simple edits', () => {
   ])('leaves %s to a terminal', async (_kind, base, ours, theirs) => {
     const { source } = await clash('file.dat', base, ours, theirs)
     expect(await source.previewMerge('repo', 'theirs')).toMatchObject({ conflicts: [], unresolvable: ['file.dat'] })
+  })
+
+  it('leaves a symbolic link that each branch points somewhere else to a terminal', async () => {
+    // With core.symlinks off (Windows, without the right to make links) git keeps a link as a small
+    // file holding its target, and still records it as a link: no real link is needed here.
+    const startWithLink = async (repo: string) => {
+      await gitInFixture(fixtures, repo, 'config', 'core.symlinks', 'false')
+      await put(repo, 'current', 'releases/1')
+      const target = (await gitInFixture(fixtures, repo, 'hash-object', '-w', '--', 'current')).trim()
+      await gitInFixture(fixtures, repo, 'update-index', '--add', '--cacheinfo', `120000,${target},current`)
+    }
+    const { source } = await diverged(
+      startWithLink,
+      (repo) => put(repo, 'current', 'releases/2'),
+      (repo) => put(repo, 'current', 'releases/3'),
+    )
+    expect(await source.previewMerge('repo', 'theirs')).toMatchObject({ conflicts: [], unresolvable: ['current'] })
+  })
+
+  it('names every file that still has conflicts, when one or several have no resolution', async () => {
+    const both = (content: string) => async (repo: string) => {
+      await put(repo, 'first.txt', content)
+      await put(repo, 'second.txt', content)
+    }
+    const { source } = await diverged(both('start\n'), both('ours\n'), both('theirs\n'))
+    const preview = await source.previewMerge('repo', 'theirs')
+    expect(preview.conflicts).toEqual(['first.txt', 'second.txt'])
+    await expect(source.merge('repo', preview, [])).rejects.toThrow('first.txt, second.txt still have conflicts to resolve')
+    await expect(source.merge('repo', preview, [{ path: 'first.txt', text: 'both\n' }])).rejects.toThrow(
+      'second.txt still has conflicts to resolve',
+    )
   })
 
   it('follows a rename: an edit on the other branch lands in the moved file, with no conflict', async () => {
@@ -627,5 +681,11 @@ describe('parseMergeTree', () => {
 
   it('refuses output that doesn’t start with a tree', () => {
     expect(() => parseMergeTree('fatal\0')).toThrow(/no merged tree/)
+  })
+
+  it('refuses a conflicted file’s entry it can’t read, saying which', () => {
+    expect(() => parseMergeTree([tree, 'not a stage of a file', ''].join('\0'))).toThrow(
+      'git merge-tree said something unexpected: not a stage of a file',
+    )
   })
 })

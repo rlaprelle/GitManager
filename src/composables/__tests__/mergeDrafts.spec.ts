@@ -37,6 +37,17 @@ describe('mergeDrafts', () => {
     expect(drafts.load('billing')).toBeNull()
   })
 
+  it('keeps merges in the browser’s localStorage unless it is given somewhere else', () => {
+    const drafts = mergeDrafts()
+    try {
+      expect(drafts.save('inventory', merging('feature/login'))).toBe(true)
+      expect(JSON.parse(localStorage.getItem(mergeDraftKey('inventory'))!).request.branch).toBe('feature/login')
+    } finally {
+      drafts.clear('inventory')
+    }
+    expect(localStorage.getItem(mergeDraftKey('inventory'))).toBeNull()
+  })
+
   it('forgets a merge once it is cleared', () => {
     const drafts = mergeDrafts(memory().storage)
     drafts.save('inventory', merging('feature/login'))

@@ -15,7 +15,8 @@ export function parseUnifiedDiff(text: string): Hunk[] {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
     const header = HUNK_HEADER.exec(line)
     if (header) {
-      current = { oldStart: Number(header[1]), newStart: Number(header[2]), context: header[3] ?? '', lines: [] }
+      // Every group of HUNK_HEADER takes part in a match; the context is '' when the header has none.
+      current = { oldStart: Number(header[1]), newStart: Number(header[2]), context: header[3]!, lines: [] }
       hunks.push(current)
     } else if (current && HUNK_LINE.test(line)) {
       current.lines.push(line)

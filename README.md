@@ -65,6 +65,7 @@ npm run dev:app        # opens an Electron window; edits to the UI reload live
 
 ```powershell
 npm test               # unit and component tests (Vitest)
+npm run test:coverage  # the same tests with coverage; fails below 99%, and writes a report to coverage/
 npm run test:e2e       # acceptance tests that drive the UI in a real browser (Playwright)
 npm run test:e2e:app   # builds the desktop app, then drives it with Playwright's Electron support
 npm run typecheck      # vue-tsc across app, Electron code, tests and config
@@ -93,7 +94,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`), started 
    Then commit, and merge `dev` into `main` as usual.
 2. On GitHub, open **Actions → Release → Run workflow**, on `main`.
 
-   The workflow refuses a version that's already tagged or already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, builds the installer, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
+   The workflow refuses a version that's already tagged or already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, the unit tests under coverage (below 99% fails the run), builds the installer, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
 3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag `v0.2.3`, so a tag always means a published release. Installed apps see the release only once it's published.
 
 Don't create releases or push `v*` tags by hand. The workflow would refuse that version afterwards, and the release would have no installer.

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -79,5 +79,23 @@ describe('RepositoryStore', () => {
     await expect(store.list()).rejects.toThrow('repositories.json')
     await expect(store.add('C:\\dev\\api')).rejects.toThrow('repositories.json')
     expect(await readFile(file, 'utf8')).toBe('{ not json')
+  })
+
+  it('refuses a file that holds something other than a list of repositories, and leaves it as it is', async () => {
+    for (const contents of ['{ "version": 1 }', '{ "repositories": "none" }', '[]']) {
+      await writeFile(file, contents)
+      const store = new RepositoryStore(file)
+      await expect(store.list(), contents).rejects.toThrow(`Can’t read repositories.json in ${folder}`)
+      await expect(store.add('C:\\dev\\api'), contents).rejects.toThrow('repositories.json')
+      expect(await readFile(file, 'utf8')).toBe(contents)
+    }
+  })
+
+  it('fails, rather than start an empty list, when the file is there but can’t be opened', async () => {
+    // A folder where the file should be: reading it fails, and not because nothing is there.
+    await mkdir(file)
+    const store = new RepositoryStore(file)
+    await expect(store.list()).rejects.toThrow()
+    await expect(store.add('C:\\dev\\api')).rejects.toThrow()
   })
 })

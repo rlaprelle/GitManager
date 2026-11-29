@@ -27,7 +27,8 @@ export async function checkGit(): Promise<GitStatus> {
   return gitStatusFrom(output)
 }
 
-function compareVersions(a: string, b: string): number {
+/** Negative when version `a` is older than `b`, positive when newer, 0 when the same; a part that isn't given counts as 0. */
+export function compareVersions(a: string, b: string): number {
   const partsA = a.split('.').map(Number)
   const partsB = b.split('.').map(Number)
   for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {

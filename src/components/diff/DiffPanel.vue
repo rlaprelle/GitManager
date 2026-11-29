@@ -53,17 +53,20 @@ const file = computed<FileChange | undefined>(
   () => props.files[Math.min(props.selectedFileIndex, props.files.length - 1)],
 )
 
+/** For the simple diff's column headings, which only show while there is a commit. */
+const commitHash = computed(() => (props.commit ? shortHash(props.commit.hash) : ''))
+
 const leftLabel = computed(() => {
   if (props.compareOpen) return props.compareLabels.left
   if (!file.value || file.value.status === 'A') return '(new file)'
   // A renamed file's earlier version had its old name.
   const before = file.value.oldPath ?? file.value.path
-  return `${splitPath(before).name} @ ${shortHash(props.commit?.hash ?? '')}^`
+  return `${splitPath(before).name} @ ${commitHash.value}^`
 })
 
 const rightLabel = computed(() => {
   if (props.compareOpen) return props.compareLabels.right
-  return file.value ? `${splitPath(file.value.path).name} @ ${shortHash(props.commit?.hash ?? '')}` : ''
+  return file.value ? `${splitPath(file.value.path).name} @ ${commitHash.value}` : ''
 })
 
 /** Desktop width only, overriding the list's own flex sizing; the diff column keeps PANE_LIMITS' 480 px. */

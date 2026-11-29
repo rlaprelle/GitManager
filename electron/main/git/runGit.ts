@@ -1,4 +1,5 @@
-import { type ChildProcess, execFile } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { stopProcessTree } from './processTree'
 
 /** A git command failed; the message is git's own explanation, without its "fatal:" prefix. */
 export class GitError extends Error {
@@ -81,19 +82,6 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {})
     if (options.signal?.aborted) stopProcessTree(child)
     else options.signal?.addEventListener('abort', () => stopProcessTree(child), { once: true })
   })
-}
-
-/**
- * Ends git and the processes it started. On Windows, killing git alone would leave git-remote-https
- * or ssh running, holding the half-made clone's folder open so it can't be deleted.
- */
-function stopProcessTree(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null) return
-  if (process.platform !== 'win32') {
-    child.kill()
-    return
-  }
-  execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
 }
 
 /** Runs git like runGit, resolving with stdout as bytes: file contents, which may be binary. */

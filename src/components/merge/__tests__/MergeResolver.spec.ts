@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type VueWrapper, mount } from '@vue/test-utils'
 import type { MergeSession } from '@/composables/mergeFlow'
 import { type MergeFile, editConflict, toMergeFile, toggleSide, useNeitherSide } from '@/lib/mergeChunks'
+import { ribbonPath } from '@/lib/mergeRibbon'
+import { stubResizeObserver } from '../../__tests__/resizeObserverStub'
 import MergeResolver from '../MergeResolver.vue'
 
 /** One one-sided change (chunk 0) and one conflict (chunk 2). */
@@ -9,6 +11,8 @@ const fileA = (): MergeFile => toMergeFile({ path: 'src/a.ts', base: 'a\nb\nc\nd
 const CONFLICT = 2
 /** Two conflicts: chunks 0 and 2. */
 const fileB = (): MergeFile => toMergeFile({ path: 'b.ts', base: '1\nkeep\n3\n', ours: 'one\nkeep\nthree\n', theirs: 'uno\nkeep\ntres\n' })
+/** No conflicts: only a change one side made. */
+const fileWithoutConflicts = (): MergeFile => toMergeFile({ path: 'calm.ts', base: 'a\nb\n', ours: 'A\nb\n', theirs: 'a\nb\n' })
 
 let wrapper: VueWrapper
 
@@ -27,7 +31,10 @@ function mountResolver(files: MergeFile[] = [fileA(), fileB()], more: { conflict
   return wrapper
 }
 
-afterEach(() => wrapper.unmount())
+afterEach(() => {
+  wrapper.unmount()
+  vi.unstubAllGlobals()
+})
 
 const button = (name: string) => {
   const found = wrapper.findAll('button').find((candidate) => (candidate.attributes('aria-label') ?? candidate.text()) === name)
@@ -312,6 +319,68 @@ describe('MergeResolver', () => {
       await button('Edit conflict 1 by hand').trigger('click')
       wrapper.get('textarea').element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }))
       expect(wrapper.emitted('toggle')).toBeUndefined()
+    })
+
+    it('leaves a hand-edited conflict alone on Alt+arrow, as its arrows do', () => {
+      mountResolver([editConflict(fileA(), CONFLICT, 'typed')], { conflictsLeft: 0 })
+      press({ key: 'ArrowRight', altKey: true })
+      press({ key: 'ArrowLeft', altKey: true })
+      expect(wrapper.emitted('toggle')).toBeUndefined()
+    })
+
+    it('has nothing for those keys to act on in a file without conflicts', async () => {
+      mountResolver([fileWithoutConflicts()], { conflictsLeft: 0 })
+      expect(wrapper.text()).not.toMatch(/Conflict \d+ of/)
+      press({ key: 'F7' })
+      press({ key: 'ArrowRight', altKey: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('toggle')).toBeUndefined()
+      expect(wrapper.text()).not.toMatch(/Conflict \d+ of/)
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('takes only its own shortcuts: every other key keeps what it does in the page', () => {
+      mountResolver()
+      const pressed = (init: KeyboardEventInit) => {
+        const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+        window.dispatchEvent(event)
+        return event
+      }
+      expect(pressed({ key: 'F7' }).defaultPrevented).toBe(true)
+      expect(pressed({ key: 'ArrowRight', altKey: true }).defaultPrevented).toBe(true)
+      // Plain arrows scroll, and Alt with another key belongs to the browser or the menu.
+      expect(pressed({ key: 'ArrowRight' }).defaultPrevented).toBe(false)
+      expect(pressed({ key: 'ArrowDown', altKey: true }).defaultPrevented).toBe(false)
+      expect(wrapper.emitted('toggle')).toEqual([[CONFLICT, 'ours']])
+    })
+  })
+
+  describe('ribbons', () => {
+    it('are drawn again when the panes change size, from what the lines then measure', () => {
+      const observers = stubResizeObserver()
+      mountResolver()
+      const grid = wrapper.get('[data-pane="result"]').element.parentElement
+      expect(observers.map((observer) => observer.observed)).toEqual([[grid]])
+      // The first ribbon: ours’ one-sided change on line 1, which is in the result.
+      const gutter = wrapper.get('[data-ribbon-side="ours"]')
+      const ribbon = () => gutter.get('path').attributes('d')
+      // jsdom lays nothing out, so everything measures 0 at first.
+      expect(ribbon()).toBe(ribbonPath('ours', [0, 0], [0, 0], 0))
+
+      // The window got narrower: ours’ line wraps onto a second row, in a gutter 40 px wide.
+      Object.defineProperty(gutter.element, 'offsetWidth', { value: 40 })
+      const oursLine = wrapper.get('[data-pane="ours"] [data-source="ours"]').element
+      oursLine.getBoundingClientRect = () => ({ top: 0, bottom: 40 }) as DOMRect
+      observers[0]!.resize()
+      expect(ribbon()).toBe(ribbonPath('ours', [0, 40], [0, 0], 40))
+    })
+
+    it('stop being redrawn once the resolver has closed', () => {
+      const observers = stubResizeObserver()
+      mountResolver()
+      expect(observers[0]!.disconnected).toBe(false)
+      wrapper.unmount()
+      expect(observers[0]!.disconnected).toBe(true)
     })
   })
 
