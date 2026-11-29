@@ -1,8 +1,8 @@
 # Cuts a release from main when someone presses "Run workflow" (Actions → Release).
 #
 # The version is package.json's: bump it on dev (`npm version 0.2.3 --no-git-tag-version`), merge to
-# main, then run this. Every test suite must pass before anything is made. A run that fails leaves
-# nothing behind: no tag, no release.
+# main, then run this. Every test suite must pass before anything is made, and the unit tests must
+# still cover 99% of the code. A run that fails leaves nothing behind: no tag, no release.
 #
 # A run ends with a *draft* release aimed at the commit it tested, with the installer and latest.yml.
 # The draft has no tag yet: GitHub creates v<version> when someone publishes the draft, so a tag only
@@ -65,7 +65,9 @@ jobs:
 
       - run: npm run typecheck
 
-      - run: npm test
+      # The unit suite under coverage: it fails on a failing test, and also when statements, branches,
+      # functions or lines fall below the thresholds in vitest.config.ts.
+      - run: npm run test:coverage
 
       - run: npm run test:e2e
 

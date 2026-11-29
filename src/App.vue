@@ -434,9 +434,8 @@ onUnmounted(() => {
       />
     </template>
 
-    <div v-else class="flex flex-auto items-center justify-center text-gm-muted" role="status">
-      {{ loading ? 'Loading repositories…' : status }}
-    </div>
+    <!-- Only the first read of the list ends up here: once it has answered, there is a repository or the first-run screen. -->
+    <div v-else class="flex flex-auto items-center justify-center text-gm-muted" role="status">Loading repositories…</div>
 
     <BranchFileDialog
       :open="branchFilePicker !== null"

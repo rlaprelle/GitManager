@@ -86,6 +86,7 @@ describe('IpcGitDataSource', () => {
     await source.fetch('inventory')
     await source.pull('inventory', 'release/2.4')
     await source.push('inventory', 'release/2.4')
+    await source.getUnfinishedOperation('inventory')
     expect(calls).toEqual([
       ['listRepositories'],
       ['getBranches', 'inventory'],
@@ -108,7 +109,27 @@ describe('IpcGitDataSource', () => {
       ['fetch', 'inventory'],
       ['pull', 'inventory', 'release/2.4'],
       ['push', 'inventory', 'release/2.4'],
+      ['getUnfinishedOperation', 'inventory'],
     ])
+  })
+
+  it('answers with what the bridge answered', async () => {
+    const { bridge } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    expect(await source.getUnfinishedOperation('inventory')).toBeNull()
+    expect((await source.listRepositories()).map((repo) => repo.id)).toContain('inventory')
+    await expect(source.getUnfinishedOperation('no-such-repo')).rejects.toThrow('Unknown repository: no-such-repo')
+  })
+
+  it('sends a picked file by its id alone, as a plain copy', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const picked = reactive({ kind: 'file' as const, fileId: 'picked-1' })
+    const working = { kind: 'repository' as const, repoId: 'inventory', branch: null, path: 'a.yml' }
+    // The mock behind this bridge has no picked files, so it refuses; what crossed the bridge is the point.
+    await expect(source.compareFiles(picked, working)).rejects.toThrow('no longer chosen')
+    expect(calls).toEqual([['compareFiles', { kind: 'file', fileId: 'picked-1' }, working]])
+    expect(() => structuredClone(calls[0])).not.toThrow()
   })
 
   it('hands a clone’s progress events to its caller, and stops listening when the clone ends', async () => {

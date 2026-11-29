@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commitDateLabel, lastFetchLabel, pluralWord, pluralize, renameLabel, shortHash, splitPath, syncLabel } from '../format'
+import { commitDateLabel, headLabel, lastFetchLabel, pluralWord, pluralize, renameLabel, shortHash, splitPath, syncLabel } from '../format'
 
 describe('splitPath', () => {
   it('splits a forward-slash path into file name and directory', () => {
@@ -13,6 +13,16 @@ describe('splitPath', () => {
   it('returns an empty directory for a bare file name', () => {
     expect(splitPath('pom.xml')).toEqual({ name: 'pom.xml', dir: '' })
   })
+
+  it('splits at the last separator of either kind, keeping a leading slash in the directory', () => {
+    expect(splitPath('src\\main/App.java')).toEqual({ name: 'App.java', dir: 'src/main/' })
+    expect(splitPath('/pom.xml')).toEqual({ name: 'pom.xml', dir: '/' })
+  })
+
+  it('gives a path that ends in a separator no file name', () => {
+    expect(splitPath('src/main/')).toEqual({ name: '', dir: 'src/main/' })
+    expect(splitPath('')).toEqual({ name: '', dir: '' })
+  })
 })
 
 describe('syncLabel', () => {
@@ -22,6 +32,13 @@ describe('syncLabel', () => {
 
   it('shows ahead and behind counts', () => {
     expect(syncLabel({ ahead: 2, behind: 1 })).toBe('↑2 ↓1')
+  })
+})
+
+describe('headLabel', () => {
+  it('names the checked-out branch, or says HEAD is detached when a commit is checked out directly', () => {
+    expect(headLabel('feature/stock-reservations')).toBe('feature/stock-reservations')
+    expect(headLabel(null)).toBe('detached HEAD')
   })
 })
 

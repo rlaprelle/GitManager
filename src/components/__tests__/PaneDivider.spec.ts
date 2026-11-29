@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { DividerControls, DividerOrientation } from '@/lib/paneLayout'
 import PaneDivider from '../PaneDivider.vue'
+import { stubResizeObserver } from './resizeObserverStub'
+
+afterEach(() => vi.unstubAllGlobals())
 
 interface Layout {
   orientation?: DividerOrientation
@@ -109,5 +112,54 @@ describe('PaneDivider', () => {
     const { divider, separator } = mountDivider()
     await separator.trigger('dblclick')
     expect(divider.emitted('reset')).toHaveLength(1)
+  })
+
+  it('reports the pane’s size and its largest to assistive technology, and keeps them current as the layout changes', async () => {
+    const observers = stubResizeObserver()
+    const { wrapper, separator } = mountDivider({ paneSize: 260.4, containerSize: 1200 })
+    expect(observers).toHaveLength(1)
+    const observer = observers[0]!
+    expect(observer.observed).toEqual([wrapper.get('.before').element, wrapper.get('.parent').element])
+
+    // mountDivider gives the panes their sizes after mounting, so they arrive as a resize does in a browser.
+    observer.resize()
+    await nextTick()
+    expect(separator.attributes('aria-valuenow')).toBe('260')
+    expect(separator.attributes('aria-valuemax')).toBe('480')
+  })
+
+  it('never reports a largest size below the pane’s minimum, however small the window', async () => {
+    const observers = stubResizeObserver()
+    const { separator } = mountDivider({ containerSize: 800 })
+    observers[0]!.resize()
+    await nextTick()
+    expect(separator.attributes('aria-valuemax')).toBe('180')
+  })
+
+  it('stops watching the layout once it is gone', () => {
+    const observers = stubResizeObserver()
+    const { wrapper } = mountDivider()
+    expect(observers[0]!.disconnected).toBe(false)
+    wrapper.unmount()
+    expect(observers[0]!.disconnected).toBe(true)
+  })
+
+  it('with no pane on the side it controls, reports no size and resizes nothing', async () => {
+    const observers = stubResizeObserver()
+    // On its own in its parent: there is no pane before it.
+    const lone = mount(PaneDivider, {
+      props: { orientation: 'vertical', controls: 'previous', min: 180, reserve: 720, label: 'Resize the sidebar' },
+      attachTo: document.body,
+    })
+    const separator = lone.get('[role="separator"]')
+    expect(separator.attributes('aria-valuenow')).toBeUndefined()
+    expect(separator.attributes('aria-valuemax')).toBeUndefined()
+    expect(observers).toHaveLength(0)
+
+    await separator.trigger('keydown', { key: 'ArrowRight' })
+    await pointer(separator, 'pointerdown', { button: 0, clientX: 500 })
+    await pointer(separator, 'pointermove', { clientX: 540 })
+    expect(lone.emitted('resize')).toBeUndefined()
+    lone.unmount()
   })
 })

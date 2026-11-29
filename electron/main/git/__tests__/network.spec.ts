@@ -1,11 +1,13 @@
 // @vitest-environment node
-import { stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   SSH_WITH_TIMEOUTS,
   STALL_SETTINGS,
   askpassBeside,
+  askpassFinder,
   hasOwnSshCommand,
   networkAccess,
   networkAccessFor,
@@ -69,6 +71,68 @@ describe('askpassBeside', () => {
     expect(askpassBeside('C:/Program Files/Git/mingw64/libexec/git-core\n')).toBe(
       join('C:/Program Files/Git/mingw64/bin/git-askpass.exe'),
     )
+  })
+})
+
+describe('askpassFinder', () => {
+  /** A folder laid out like an installed Git for Windows, and one like a git that has no sign-in window. */
+  let root: string
+  let gitForWindows: { execPath: string; askpass: string }
+  let plainGitExecPath: string
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'git-manager-askpass-'))
+    const mingw = join(root, 'Git', 'mingw64')
+    gitForWindows = { execPath: join(mingw, 'libexec', 'git-core'), askpass: join(mingw, 'bin', 'git-askpass.exe') }
+    await mkdir(gitForWindows.execPath, { recursive: true })
+    await mkdir(join(mingw, 'bin'))
+    await writeFile(gitForWindows.askpass, '')
+    plainGitExecPath = join(root, 'usr', 'lib', 'git-core')
+    await mkdir(plainGitExecPath, { recursive: true })
+  })
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('finds the sign-in window beside the git that answered', async () => {
+    const find = askpassFinder(async () => `${gitForWindows.execPath}\n`)
+    expect(await find('C:\\dev\\api')).toBe(gitForWindows.askpass)
+  })
+
+  it('asks git once, whichever repository is asked about, and remembers the answer', async () => {
+    const execPathOf = vi.fn(async () => gitForWindows.execPath)
+    const find = askpassFinder(execPathOf)
+    expect(await Promise.all([find('first'), find('second')])).toEqual([gitForWindows.askpass, gitForWindows.askpass])
+    expect(await find('third')).toBe(gitForWindows.askpass)
+    expect(execPathOf).toHaveBeenCalledTimes(1)
+    expect(execPathOf).toHaveBeenCalledWith('first')
+  })
+
+  it('answers null, once and for all, for a git that has no sign-in window beside it', async () => {
+    const execPathOf = vi.fn(async () => plainGitExecPath)
+    const find = askpassFinder(execPathOf)
+    expect(await find('repo')).toBeNull()
+    expect(await find('repo')).toBeNull()
+    expect(execPathOf).toHaveBeenCalledTimes(1)
+  })
+
+  it('doesn’t take a folder of that name for the sign-in window', async () => {
+    const execPath = join(root, 'Odd', 'mingw64', 'libexec', 'git-core')
+    await mkdir(execPath, { recursive: true })
+    await mkdir(join(root, 'Odd', 'mingw64', 'bin', 'git-askpass.exe'), { recursive: true })
+    expect(await askpassFinder(async () => execPath)('repo')).toBeNull()
+  })
+
+  it('answers null when git didn’t run, and asks again the next time', async () => {
+    const execPathOf = vi
+      .fn<(folder: string) => Promise<string>>()
+      .mockRejectedValueOnce(new Error('spawn git ENOENT'))
+      .mockResolvedValue(gitForWindows.execPath)
+    const find = askpassFinder(execPathOf)
+    expect(await find('repo')).toBeNull()
+    expect(await find('repo')).toBe(gitForWindows.askpass)
+    expect(execPathOf).toHaveBeenCalledTimes(2)
   })
 })
 

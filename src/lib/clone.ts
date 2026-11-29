@@ -6,7 +6,8 @@ import type { CloneProgress } from '@/types/git'
  */
 export function repositoryNameFromUrl(url: string): string {
   const path = url.trim().replace(/^[a-z]+:\/\/[^/]*/i, '')
-  const last = path.replace(/[/\\]+$/, '').split(/[/\\:]/).pop() ?? ''
+  // What follows the last separator, once any slashes at the very end are gone.
+  const last = path.replace(/[/\\]+$/, '').replace(/^.*[/\\:]/s, '')
   return last.replace(/\.git$/i, '')
 }
 

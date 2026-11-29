@@ -128,6 +128,13 @@ describe('line endings and final newlines', () => {
     expect(resultText(editConflict(file, only(file), 'one\ntwo'))).toBe('a\r\nb\r\none\r\ntwo')
   })
 
+  it('finds the file’s ending in a one-sided change too: the first ending in the file is the file’s', () => {
+    // Only the first line ends in CRLF, and it is a change ours alone made.
+    const file = toMergeFile({ path: 'f', base: 'x\r\nmid\nlast', ours: 'X\r\nmid\nours', theirs: 'x\r\nmid\ntheirs' })
+    expect(file.chunks.map((chunk) => chunk.kind)).toEqual(['one-side', 'same', 'conflict'])
+    expect(resultText(editConflict(file, only(file), 'one\ntwo'))).toBe('X\r\nmid\none\r\ntwo')
+  })
+
   it('gives typed lines the conflict’s own ending in a file that mixes endings', () => {
     const file = toMergeFile({ path: 'f', base: 'a\r\nb\n', ours: 'a\r\nO\n', theirs: 'a\r\nT\n' })
     expect(resultText(editConflict(file, only(file), 'one\ntwo'))).toBe('a\r\none\ntwo\n')
@@ -145,6 +152,14 @@ describe('mergeChunks', () => {
       { kind: 'same', lines: ['a'] },
       { kind: 'one-side', side: 'ours', base: ['b'], lines: ['X'], applied: true },
       { kind: 'same', lines: ['c'] },
+    ])
+  })
+
+  it('keeps the other branch’s change the same way, after ours has no changes left', () => {
+    expect(mergeChunks(lines('a b c d e'), lines('A b c d e'), lines('a b c d Y'))).toEqual([
+      { kind: 'one-side', side: 'ours', base: ['a'], lines: ['A'], applied: true },
+      { kind: 'same', lines: ['b', 'c', 'd'] },
+      { kind: 'one-side', side: 'theirs', base: ['e'], lines: ['Y'], applied: true },
     ])
   })
 
@@ -204,6 +219,7 @@ describe('resolving a file', () => {
   const file = (): MergeFile =>
     toMergeFile({ path: 'f.ts', base: 'a\nb\nc\nd\ne\n', ours: 'A\nb\nc\nX\ne\n', theirs: 'a\nb\nc\nY\nY2\ne\n' })
   const ONE_SIDED = 0
+  const SAME = 1
   const CONFLICT = 2
   const conflict = (f: MergeFile) => f.chunks[CONFLICT] as ConflictChunk
 
@@ -228,6 +244,21 @@ describe('resolving a file', () => {
 
   it('ignores the other side’s arrow on a one-sided change', () => {
     expect(toggleSide(file(), ONE_SIDED, 'theirs').chunks[ONE_SIDED]).toMatchObject({ applied: true })
+  })
+
+  it('has no arrow for lines both branches have the same: they stay as they are', () => {
+    expect(toggleSide(file(), SAME, 'ours').chunks).toEqual(file().chunks)
+    expect(toggleSide(file(), SAME, 'theirs').chunks).toEqual(file().chunks)
+  })
+
+  it.each<[string, (f: MergeFile, index: number) => MergeFile]>([
+    ['using neither side', (f, index) => useNeitherSide(f, index)],
+    ['an edit', (f, index) => editConflict(f, index, 'typed')],
+    ['reopening', (f, index) => reopenConflict(f, index)],
+  ])('settles only a conflict: %s leaves a one-sided change and shared lines as they were', (_name, change) => {
+    expect(change(file(), ONE_SIDED).chunks).toEqual(file().chunks)
+    expect(change(file(), SAME).chunks).toEqual(file().chunks)
+    expect(resultText(change(file(), ONE_SIDED))).toBe(resultText(file()))
   })
 
   it('can use neither side, which drops the lines and resolves the conflict', () => {
@@ -394,6 +425,32 @@ describe('carryChoices', () => {
 
   it('counts a file that is new to the merge', () => {
     expect(carryChoices([], [version('t\n')]).changed).toBe(1)
+  })
+
+  describe('in a file with a one-sided change and shared lines around its conflict', () => {
+    /** Ours changes the first line alone; both change the fourth. `first` and `third` are theirs' other lines. */
+    const around = (first = 'a', third = 'c') =>
+      toMergeFile({ path: 'f', base: 'a\nb\nc\nd\n', ours: 'A\nb\nc\nO\n', theirs: `${first}\nb\n${third}\nT\n` })
+    const CONFLICT = 3
+    const decided = () => ({ ...toggleSide(around(), CONFLICT, 'theirs'), marked: true })
+
+    it('keeps the choices when every chunk came out the same', () => {
+      expect(around().chunks.map((chunk) => chunk.kind)).toEqual(['one-side', 'same', 'conflict'])
+      expect(carryChoices([decided()], [around()])).toEqual({ files: [decided()], changed: 0 })
+    })
+
+    it('keeps a one-sided change that was taken back, since that is a choice too', () => {
+      const takenBack = toggleSide(decided(), 0, 'ours')
+      expect(carryChoices([takenBack], [around()])).toEqual({ files: [takenBack], changed: 0 })
+    })
+
+    it('starts over when the lines of a one-sided change moved on, though the conflict didn’t', () => {
+      expect(carryChoices([decided()], [around('a2')])).toEqual({ files: [around('a2')], changed: 1 })
+    })
+
+    it('starts over when the shared lines around the conflict changed', () => {
+      expect(carryChoices([decided()], [around('a', 'c2')])).toEqual({ files: [around('a', 'c2')], changed: 1 })
+    })
   })
 })
 

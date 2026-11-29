@@ -20,6 +20,7 @@ type PanelOverrides = Partial<{
   filesLoading: boolean
   diffLoading: boolean
   diffMessage: string | null
+  compareView: CompareView
 }>
 
 function mountPanel(overrides: PanelOverrides = {}) {
@@ -38,7 +39,7 @@ function mountPanel(overrides: PanelOverrides = {}) {
       compareOpen,
       diffMode: overrides.diffMode ?? (compareOpen ? 'simple' : 'git'),
       hunks: compareOpen ? sampleCompareDiff : diffLoading || filesLoading ? [] : commit.files[0]!.hunks,
-      compareView: compareView(),
+      compareView: overrides.compareView ?? compareView(),
       compareLabels: { left: 'application.yml', right: 'application-prod.yml' },
       diffMessage: overrides.diffMessage ?? null,
     },
@@ -128,6 +129,25 @@ describe('DiffPanel in commit mode', () => {
     expect(wrapper.get('[data-testid="left-label"]').text()).toBe('(new file)')
   })
 
+  it('has no file to name over the right column when the commit changed none', () => {
+    const wrapper = mount(DiffPanel, {
+      props: {
+        commit: expiryCommit,
+        files: [],
+        filesLoading: false,
+        diffLoading: false,
+        selectedFileIndex: 0,
+        compareOpen: false,
+        diffMode: 'simple' as DiffMode,
+        hunks: [],
+        compareView: compareView(),
+        compareLabels: { left: '', right: '' },
+      },
+    })
+    expect(wrapper.text()).toContain('0 files changed')
+    expect(wrapper.get('[data-testid="right-label"]').text()).toBe('')
+  })
+
   it.each(['git', 'simple'] as const)('shows the diff message instead of the %s diff', (diffMode) => {
     const wrapper = mountPanel({ diffMode, diffMessage: 'No text changes to show' })
     expect(wrapper.text()).toContain('No text changes to show')
@@ -143,6 +163,12 @@ describe('DiffPanel in commit mode', () => {
     expect(wrapper.emitted('selectFile')).toEqual([[1]])
     expect(wrapper.emitted('setDiffMode')).toEqual([['simple']])
     expect(wrapper.emitted('openCompare')).toHaveLength(1)
+  })
+
+  it('emits a switch back to the git diff', async () => {
+    const wrapper = mountPanel({ diffMode: 'simple' })
+    await buttonByText(wrapper, 'Git diff').trigger('click')
+    expect(wrapper.emitted('setDiffMode')).toEqual([['git']])
   })
 })
 
@@ -192,6 +218,13 @@ describe('DiffPanel in compare mode', () => {
     expect(browserBuild.emitted('browseBranchFiles')).toEqual([['right']])
   })
 
+  it('asks the host for a file when a working-tree side is browsed where there is a file picker', async () => {
+    const desktop = mountPanel({ compareOpen: true, compareView: compareView({ canChooseFiles: true }) })
+    await desktop.get('button[aria-label="Browse for the left file"]').trigger('click')
+    expect(desktop.emitted('chooseCompareFile')).toEqual([['left']])
+    expect(desktop.emitted('browseBranchFiles')).toBeUndefined()
+  })
+
   it('emits version and repository changes per side', async () => {
     const wrapper = mountPanel({ compareOpen: true })
     await wrapper.get('select[aria-label="Left file: version"]').setValue('origin/release/2.4')
@@ -223,6 +256,31 @@ describe('DiffPanel in compare mode', () => {
     await buttonByText(wrapper, 'Back to 9f3a1c2').trigger('click')
     expect(wrapper.emitted('comparePath')).toEqual([['left', 'C:\\other.yml']])
     expect(wrapper.emitted('swap')).toHaveLength(1)
+    expect(wrapper.emitted('closeCompare')).toHaveLength(1)
+  })
+})
+
+describe('DiffPanel in compare mode without a commit', () => {
+  it('still compares, and offers a plain Back, since there is no commit to go back to', async () => {
+    const wrapper = mount(DiffPanel, {
+      props: {
+        commit: undefined,
+        emptyMessage: 'No commits yet',
+        files: [],
+        filesLoading: false,
+        diffLoading: false,
+        selectedFileIndex: 0,
+        compareOpen: true,
+        diffMode: 'simple' as DiffMode,
+        hunks: sampleCompareDiff,
+        compareView: compareView(),
+        compareLabels: { left: 'application.yml', right: 'application-prod.yml' },
+      },
+    })
+    expect(wrapper.text()).not.toContain('No commits yet')
+    expect(wrapper.get('[data-testid="left-label"]').text()).toBe('application.yml')
+    const back = wrapper.findAll('button').find((candidate) => candidate.text() === 'Back')!
+    await back.trigger('click')
     expect(wrapper.emitted('closeCompare')).toHaveLength(1)
   })
 })

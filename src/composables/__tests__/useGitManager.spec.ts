@@ -39,6 +39,8 @@ describe('useGitManager', () => {
 
     it('has the repository’s branches, history and the commit’s files', () => {
       expect(gm.branches.value.local.map((branch) => branch.name)).toContain('main')
+      expect(gm.remoteBranchNames.value).toEqual(gm.branches.value.remote.map((branch) => branch.name))
+      expect(gm.remoteBranchNames.value).toContain('origin/main')
       expect(gm.commits.value).toHaveLength(10)
       expect(gm.historyHasMore.value).toBe(false)
       expect(gm.files.value.map((file) => file.status)).toEqual(['A', 'M'])
@@ -86,6 +88,26 @@ describe('useGitManager', () => {
     it('selecting a remote branch jumps to its tip commit', async () => {
       await gm.selectBranch('origin/release/2.4')
       expect(gm.commit.value?.hash).toBe('e5d9a72')
+    })
+
+    it('selecting a branch whose tip isn’t known shows the newest commit, and says the tip is unknown', async () => {
+      await gm.selectCommit(3)
+      await gm.selectBranch('feature/deleted-elsewhere')
+      expect(gm.selectedBranch.value).toBe('feature/deleted-elsewhere')
+      expect(gm.commit.value?.hash).toBe('9f3a1c2')
+      expect(gm.status.value).toBe('Selected feature/deleted-elsewhere (tip unknown)')
+    })
+
+    it('ignores a repository that isn’t on the list, and a commit that isn’t in the history', async () => {
+      await gm.selectCommit(1)
+      const viewing = gm.status.value
+      const selected = gm.commit.value?.hash
+
+      await gm.selectRepository('no-such-repository')
+      await gm.selectCommit(99)
+      expect(gm.repository.value?.name).toBe('inventory-service')
+      expect(gm.commit.value?.hash).toBe(selected)
+      expect(gm.status.value).toBe(viewing)
     })
 
     it('selecting a commit resets the file selection, closes compare and loads its first file', async () => {
@@ -246,6 +268,7 @@ describe('useGitManager', () => {
         ],
       ])
       expect(comparing.activeHunks.value).toEqual(sampleCompareDiff)
+      expect(comparing.diffMessage.value).toBeNull()
       expect(comparing.status.value).toBe('Comparing two files')
     })
 
@@ -262,6 +285,16 @@ describe('useGitManager', () => {
       gm.closeCompare()
       expect(gm.status.value).toBe('Viewing commit 9f3a1c2')
       expect(gm.activeHunks.value).toEqual(expiryJobDiff)
+    })
+
+    it('closing with no commit to return to just closes it', async () => {
+      const source = new MockGitDataSource()
+      source.getHistory = async () => ({ commits: [], hasMore: false })
+      const empty = await loadedManager(source)
+      await empty.openCompare()
+      empty.closeCompare()
+      expect(empty.compareOpen.value).toBe(false)
+      expect(empty.status.value).toBe('Comparing two files')
     })
 
     it('reports a failed comparison in the status bar', async () => {
@@ -440,6 +473,32 @@ describe('useGitManager', () => {
       await held.callsTo('getHistory')[0]!.release()
       await more
       expect(gm.loadingMoreHistory.value).toBe(false)
+    })
+
+    it('asks once for the next page, however often it is asked while that page loads', async () => {
+      const held = heldSource(new MockGitDataSource([longRepository('long', 450)]))
+      const gm = await loadedManager(held.source)
+      held.hold('getHistory')
+      const more = gm.showMoreHistory()
+      await settle()
+      await gm.showMoreHistory()
+      expect(held.callsTo('getHistory')).toHaveLength(1)
+      await held.callsTo('getHistory')[0]!.release()
+      await more
+      expect(gm.commits.value).toHaveLength(2 * HISTORY_LIMIT)
+    })
+
+    it('asks for nothing more once the whole history is shown', async () => {
+      const source = new MockGitDataSource([longRepository('short', 250)])
+      const limits: number[] = []
+      const getHistory = source.getHistory.bind(source)
+      source.getHistory = async (repoId, limit) => (limits.push(limit), getHistory(repoId, limit))
+      const gm = await loadedManager(source)
+      await gm.showMoreHistory()
+      expect(gm.historyHasMore.value).toBe(false)
+      await gm.showMoreHistory()
+      expect(limits).toEqual([HISTORY_LIMIT, 2 * HISTORY_LIMIT])
+      expect(gm.commits.value).toHaveLength(250)
     })
 
     it('keeps the longer history through a refresh, and starts again at one page for another repository', async () => {
@@ -716,6 +775,18 @@ describe('useGitManager', () => {
       expect(adding.status.value).toBe('Failed: C:\\temp isn’t inside a git repository')
     })
 
+    it('keeps a repository on the list when it couldn’t be removed, and says why, naming it', async () => {
+      const source = new MockGitDataSource()
+      source.removeRepository = async () => {
+        throw new Error('the repository list couldn’t be saved')
+      }
+      const failing = await loadedManager(source)
+      await failing.removeRepository('pricing')
+      expect(failing.repositories.value.map((repo) => repo.id)).toContain('pricing')
+      expect(failing.status.value).toBe('Failed: the repository list couldn’t be saved')
+      expect(failing.toasts.value.map((toast) => toast.context)).toEqual(['pricing-api'])
+    })
+
     it('removing another repository keeps the open one', async () => {
       await gm.removeRepository('pricing')
       expect(gm.repositories.value.map((repo) => repo.id)).not.toContain('pricing')
@@ -846,6 +917,12 @@ describe('useGitManager', () => {
       expect(asking.currentBranch.value).toBe('feature/stock-reservations')
     })
 
+    it('cancelling when nothing was asked says nothing', () => {
+      gm.cancelCheckout()
+      expect(gm.pendingCheckout.value).toBeNull()
+      expect(gm.status.value).toBe('Ready')
+    })
+
     it('drops the question when another repository is opened', async () => {
       const source = new MockGitDataSource()
       source.checkout = async () => ({ kind: 'confirm', commitsLeft: 1 })
@@ -937,6 +1014,7 @@ describe('useGitManager', () => {
       source.listRepositories = async () => (await listRepositories()).map((repo) => ({ ...repo, currentBranch: null }))
       const detached = await loadedManager(source)
       expect(detached.headLabel.value).toBe('detached HEAD')
+      expect(detached.headerSyncLabel.value).toBeNull()
       await detached.pull()
       expect(detached.status.value).toBe('Failed: no branch is checked out')
       await detached.push()
@@ -1019,6 +1097,50 @@ describe('useGitManager cloning', () => {
     await clone
   })
 
+  it('closes the dialog on request when no clone is running, and opens it again without the last failure', async () => {
+    const { gm } = await cloningManager()
+    await gm.cloneRepository({ url: 'https://example.com/pricing-api.git', name: 'pricing-api' })
+    expect(gm.cloneError.value).not.toBeNull()
+    gm.closeCloneDialog()
+    expect(gm.cloneDialogOpen.value).toBe(false)
+    gm.openCloneDialog()
+    expect(gm.cloneDialogOpen.value).toBe(true)
+    expect(gm.cloneError.value).toBeNull()
+  })
+
+  it('keeps the folder already picked when the folder picker is cancelled', async () => {
+    const { gm, source } = await cloningManager()
+    source.chooseCloneFolder = async () => null
+    await gm.chooseCloneFolder()
+    expect(gm.cloneFolder.value).toBe('C:\\dev')
+  })
+
+  it('starts no clone while another operation runs', async () => {
+    const held = heldSource(new MockGitDataSource(undefined, 0))
+    const gm = await loadedManager(held.source)
+    gm.openCloneDialog()
+    await gm.chooseCloneFolder()
+    held.hold('fetch')
+    const fetching = gm.fetchRemote()
+    await settle()
+    await gm.cloneRepository(request)
+    expect(gm.runningOperation.value).toBe('fetch')
+    expect(gm.cloneDialogOpen.value).toBe(true)
+    await held.callsTo('fetch')[0]!.release()
+    await fetching
+    expect(gm.repositories.value.map((repo) => repo.name)).not.toContain('tools')
+  })
+
+  it('asks the source to cancel nothing once no clone is running', async () => {
+    const { gm, source } = await cloningManager()
+    let cancels = 0
+    source.cancelClone = async () => void cancels++
+    await gm.cloneRepository(request)
+    await gm.cancelClone()
+    expect(cancels).toBe(0)
+    expect(gm.repository.value?.name).toBe('tools')
+  })
+
   it('clones from the first-run screen, with no repository open', async () => {
     const empty = new MockGitDataSource([], 0)
     const gm = await loadedManager(empty)
@@ -1083,6 +1205,26 @@ describe('useGitManager comparing files from branches, repositories and disk', (
     expect(gm.leftSide.value).toMatchObject({ branch: 'main', path: 'pom.xml' })
   })
 
+  it('closes the list of a branch’s files without picking, and ignores the list if it arrives after that', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    await gm.openCompare()
+    await gm.setCompareBranch('left', 'main')
+    const before = gm.leftSide.value
+    held.hold('listBranchFiles')
+    const opening = gm.openBranchFilePicker('left')
+    await settle()
+    expect(gm.branchFilePicker.value).toEqual({ which: 'left', branch: 'main', files: [], loading: true })
+
+    gm.closeBranchFilePicker()
+    await held.callsTo('listBranchFiles')[0]!.release()
+    await opening
+    expect(gm.branchFilePicker.value).toBeNull()
+    // A file "picked" from a list that is no longer open changes nothing.
+    await gm.pickBranchFile('pom.xml')
+    expect(gm.leftSide.value).toEqual(before)
+  })
+
   it('offers no branch list for a working-tree side', async () => {
     const gm = await comparing()
     await gm.openBranchFilePicker('left')
@@ -1100,6 +1242,35 @@ describe('useGitManager comparing files from branches, repositories and disk', (
     expect(gm.compareLabels.value.left).toBe('old.yml')
     await gm.setCompareBranch('left', 'main')
     expect(gm.leftSide.value).toEqual({ repoId: null, branch: 'main', path: '', fileId: null })
+  })
+
+  it('leaves a side as it was when the file picker is cancelled', async () => {
+    const gm = await comparing()
+    const before = gm.leftSide.value
+    await gm.chooseCompareFile('left')
+    expect(gm.leftSide.value).toEqual(before)
+  })
+
+  it('starts a side that held a file picked on disk without a path when a repository is chosen for it', async () => {
+    const source = new MockGitDataSource()
+    source.chooseCompareFile = async () => ({ fileId: 'picked-1', path: 'D:\\notes\\old.yml' })
+    const gm = await comparing(source)
+    await gm.chooseCompareFile('left')
+    await gm.setCompareRepository('left', 'pricing')
+    expect(gm.leftSide.value).toEqual({ repoId: 'pricing', branch: null, path: '', fileId: null })
+  })
+
+  it('asks for another repository’s branches once, however often that repository is chosen', async () => {
+    const source = new MockGitDataSource()
+    const asked: string[] = []
+    const getBranches = source.getBranches.bind(source)
+    source.getBranches = async (repoId) => (asked.push(repoId), getBranches(repoId))
+    const gm = await comparing(source)
+    await gm.setCompareRepository('left', 'pricing')
+    await gm.setCompareRepository('right', 'pricing')
+    expect(asked.filter((repoId) => repoId === 'pricing')).toHaveLength(1)
+    expect(gm.rightBranches.value).toEqual(gm.leftBranches.value)
+    expect(gm.rightBranches.value).toContain('origin/main')
   })
 
   it('drops a failed comparison’s message once a comparison works', async () => {
@@ -1180,6 +1351,33 @@ describe('useGitManager telling the user things', () => {
     const gm = await loadedManager(source)
     expect(gm.historyMessage.value).toBe('Couldn’t load history')
     expect(raised(gm)).toEqual([{ kind: 'failure', message: 'Couldn’t load history: disk error', context: 'inventory-service' }])
+  })
+
+  it('raises another repository’s branches that can’t be read, naming that repository, and offers none for it', async () => {
+    const source = new MockGitDataSource()
+    const getBranches = source.getBranches.bind(source)
+    source.getBranches = async (repoId) => (repoId === 'pricing' ? failing('Folder not found')() : getBranches(repoId))
+    const gm = await loadedManager(source)
+    await gm.openCompare()
+    await gm.setCompareRepository('right', 'pricing')
+    expect(raised(gm)).toEqual([{ kind: 'failure', message: 'Couldn’t load branches: Folder not found', context: 'pricing-api' }])
+    expect(gm.rightSide.value.repoId).toBe('pricing')
+    expect(gm.rightBranches.value).toEqual([])
+  })
+
+  it('raises a branch whose files can’t be listed, naming its repository, and closes the list', async () => {
+    const source = new MockGitDataSource()
+    const gm = await loadedManager(source)
+    await gm.openCompare()
+    await gm.setCompareRepository('left', 'pricing')
+    await gm.setCompareBranch('left', 'main')
+    source.listBranchFiles = failing('not a valid object name')
+    await gm.openBranchFilePicker('left')
+    expect(gm.branchFilePicker.value).toBeNull()
+    expect(gm.status.value).toBe('Couldn’t list the files on main: not a valid object name')
+    expect(raised(gm)).toEqual([
+      { kind: 'failure', message: 'Couldn’t list the files on main: not a valid object name', context: 'pricing-api' },
+    ])
   })
 
   it('raises a repository list that can’t be read, and a refresh that fails, about no repository in particular', async () => {

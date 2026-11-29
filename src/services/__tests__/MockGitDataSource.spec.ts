@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
+import type { SampleRepository } from '@/data/sampleTypes'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 
@@ -30,6 +31,13 @@ describeGitDataSourceContract(
     }
   },
 )
+
+/** A source on its own copy of the samples, with inventory-service (the first) changed "outside the app". */
+function sourceWithInventory(change: (inventory: SampleRepository) => void): MockGitDataSource {
+  const repositories = structuredClone(sampleRepositories)
+  change(repositories[0]!)
+  return new MockGitDataSource(repositories)
+}
 
 describe('MockGitDataSource clone', () => {
   it('stops a running clone when cancelled, listing nothing', async () => {
@@ -66,6 +74,13 @@ describe('MockGitDataSource checkout', () => {
     const other = await new MockGitDataSource().listRepositories()
     expect(other[0]!.currentBranch).toBe('feature/stock-reservations')
   })
+
+  it('refuses a remote branch that isn’t origin’s, the samples’ only remote, and changes nothing', async () => {
+    const source = sourceWithInventory((inventory) => inventory.remoteBranches.push({ name: 'upstream/topic', tipHash: 'c81f5a3' }))
+    await expect(source.checkout('inventory', { remote: 'upstream/topic' })).rejects.toThrow('upstream/topic belongs to no remote')
+    expect((await source.listRepositories())[0]!.currentBranch).toBe('feature/stock-reservations')
+    expect((await source.getBranches('inventory')).local.map((branch) => branch.name)).not.toContain('topic')
+  })
 })
 
 describe('MockGitDataSource fetch, pull and push', () => {
@@ -97,6 +112,37 @@ describe('MockGitDataSource fetch, pull and push', () => {
     })
   })
 
+  it('offers origin’s branch to merge, changing nothing, when both it and the local branch have new commits', async () => {
+    const source = sourceWithInventory((inventory) => (inventory.localBranches[0]!.behind = 3))
+    expect(await source.pull('inventory', 'feature/stock-reservations')).toEqual({
+      message:
+        'feature/stock-reservations and origin/feature/stock-reservations both have new commits, so Pull can’t just move feature/stock-reservations forward',
+      mergeable: 'origin/feature/stock-reservations',
+    })
+    expect((await source.getBranches('inventory')).local[0]).toMatchObject({ name: 'feature/stock-reservations', ahead: 2, behind: 3 })
+  })
+
+  it('pulls the commits a branch is behind by, which is then behind by nothing', async () => {
+    const source = sourceWithInventory((inventory) => (inventory.localBranches[1]!.behind = 2))
+    await source.checkout('inventory', { local: 'main' })
+    expect(await source.pull('inventory', 'main')).toEqual({ message: 'Pulled 2 commits from origin/main' })
+    expect((await source.getBranches('inventory')).local[1]).toMatchObject({ name: 'main', behind: 0 })
+  })
+
+  it('refuses to pull a branch that origin doesn’t have', async () => {
+    const source = sourceWithInventory((inventory) => {
+      inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/feature/stock-reservations')
+    })
+    await expect(source.pull('inventory', 'feature/stock-reservations')).rejects.toThrow(
+      'feature/stock-reservations has no upstream branch to pull from',
+    )
+  })
+
+  it('refuses to pull when no branch is checked out', async () => {
+    const detached = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    await expect(detached.pull('inventory', 'main')).rejects.toThrow('no branch is checked out')
+  })
+
   it('never changes the sample data', async () => {
     const lastFetch = sampleRepositories[0]!.lastFetch
     await new MockGitDataSource().push('inventory', 'feature/stock-reservations')
@@ -104,5 +150,33 @@ describe('MockGitDataSource fetch, pull and push', () => {
     expect(sampleRepositories[0]!.localBranches[0]).toMatchObject({ name: 'feature/stock-reservations', ahead: 2 })
     expect(sampleRepositories[0]!.commits[0]!.refs).toEqual(['feature/stock-reservations'])
     expect(sampleRepositories[0]!.lastFetch).toBe(lastFetch)
+  })
+})
+
+describe('MockGitDataSource merging', () => {
+  it('names the files that still have conflicts, one or several', async () => {
+    const source = new MockGitDataSource()
+    const preview = await source.previewMerge('inventory', 'main')
+    expect(preview.conflicts).toEqual(['src/main/resources/application.yml', 'pom.xml'])
+    await expect(source.merge('inventory', preview, [])).rejects.toThrow(
+      'src/main/resources/application.yml, pom.xml still have conflicts to resolve',
+    )
+    await expect(source.merge('inventory', preview, [{ path: 'pom.xml', text: '<project/>\n' }])).rejects.toThrow(
+      'src/main/resources/application.yml still has conflicts to resolve',
+    )
+  })
+
+  it('has no conflicted files to give for a merge that is clean', async () => {
+    const source = new MockGitDataSource()
+    const preview = await source.previewMerge('inventory', 'bugfix/sku-null-check')
+    expect(preview).toMatchObject({ outcome: 'merge-commit', conflicts: [] })
+    expect(await source.getMergeConflicts('inventory', preview)).toEqual([])
+  })
+
+  it('refuses to preview a merge when no branch is checked out to merge into', async () => {
+    const detached = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    await expect(detached.previewMerge('inventory', 'main')).rejects.toThrow(
+      'no branch is checked out: check out the branch to merge into first',
+    )
   })
 })

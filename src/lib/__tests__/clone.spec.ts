@@ -9,6 +9,11 @@ describe('repositoryNameFromUrl', () => {
     expect(repositoryNameFromUrl('file:///C:/repos/tools.git/')).toBe('tools')
   })
 
+  it('reads backslashes as separators too, as in a pasted Windows path', () => {
+    expect(repositoryNameFromUrl('C:\\repos\\tools.git\\')).toBe('tools')
+    expect(repositoryNameFromUrl('host:tools')).toBe('tools')
+  })
+
   it('is empty when the URL has no name in it yet', () => {
     expect(repositoryNameFromUrl('')).toBe('')
     expect(repositoryNameFromUrl('https://')).toBe('')

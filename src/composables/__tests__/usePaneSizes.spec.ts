@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { NO_PANE_SIZES } from '@/lib/paneLayout'
 import { PANE_SIZES_KEY, type PaneStorage, usePaneSizes } from '../usePaneSizes'
 
@@ -14,6 +14,14 @@ function memoryStorage(initial: Record<string, string> = {}): PaneStorage & { it
 }
 
 describe('usePaneSizes', () => {
+  afterEach(() => localStorage.clear())
+
+  it('keeps the sizes in the browser’s localStorage unless it is given somewhere else', () => {
+    usePaneSizes().setPaneSize('sidebar', 320)
+    expect(localStorage.getItem(PANE_SIZES_KEY)).toBe('{"sidebar":320}')
+    expect(usePaneSizes().sizes.value.sidebar).toBe(320)
+  })
+
   it('starts from the saved sizes', () => {
     const { sizes } = usePaneSizes(memoryStorage({ [PANE_SIZES_KEY]: '{"sidebar":320}' }))
     expect(sizes.value).toEqual({ ...NO_PANE_SIZES, sidebar: 320 })

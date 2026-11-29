@@ -56,4 +56,9 @@ describe('destinationOf', () => {
     expect(destinationOf({ local: 'main' })).toBe('main')
     expect(destinationOf({ remote: 'origin/feature/x' })).toBe('feature/x')
   })
+
+  it('is the remote branch’s whole name when there is no remote in it to drop', () => {
+    expect(destinationOf({ remote: 'main' })).toBe('main')
+    expect(destinationOf({ remote: 'origin/' })).toBe('origin/')
+  })
 })

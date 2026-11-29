@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   checkoutRefusal,
   countStatusEntries,
+  mergeOverwriteRefusal,
   parseBranches,
   parseCommitLog,
   parseNameStatus,
@@ -96,6 +97,20 @@ describe('parseNameStatus', () => {
   })
 })
 
+describe('parseNameStatus on output that was cut off', () => {
+  it('keeps the changes that are whole, and skips one whose path never came', () => {
+    expect(parseNameStatus(['M', 'README.md', 'A'].join(NUL))).toEqual([{ path: 'README.md', status: 'M' }])
+    expect(parseNameStatus(['M', 'README.md', 'A', ''].join(NUL))).toEqual([{ path: 'README.md', status: 'M' }])
+  })
+
+  it('skips a rename that has lost either of its two paths', () => {
+    const whole = [{ path: 'README.md', status: 'M' }]
+    expect(parseNameStatus(['M', 'README.md', 'R100'].join(NUL))).toEqual(whole)
+    expect(parseNameStatus(['M', 'README.md', 'R100', 'old.txt'].join(NUL))).toEqual(whole)
+    expect(parseNameStatus(['M', 'README.md', 'R100', 'old.txt', ''].join(NUL))).toEqual(whole)
+  })
+})
+
 describe('countStatusEntries', () => {
   it('counts one entry per NUL-terminated path', () => {
     expect(countStatusEntries([' M a.txt', '?? b.txt', 'A  c/d.txt', ''].join(NUL))).toBe(3)
@@ -175,6 +190,38 @@ describe('pullRefusal', () => {
 
   it('leaves any other error alone', () => {
     expect(pullRefusal('fatal: Not possible to fast-forward, aborting.\n', 'origin/main')).toBeNull()
+  })
+})
+
+describe('mergeOverwriteRefusal', () => {
+  // Git's words when `merge --ff-only` to a merge the app made would overwrite something.
+  const changed = ['error: Your local changes to the following files would be overwritten by merge:', '\tsession.ts', 'Aborting', ''].join('\n')
+  const untracked = [
+    'error: The following untracked working tree files would be overwritten by merge:',
+    '\tlogin.ts',
+    'Please move or remove them before you merge.',
+    '',
+  ].join('\n')
+
+  it('names changed and untracked files, and the branch being merged', () => {
+    expect(mergeOverwriteRefusal(changed, 'feature/login')).toBe(
+      'your changes to session.ts would be overwritten by merging feature/login. Commit or stash them first.',
+    )
+    expect(mergeOverwriteRefusal(untracked, 'feature/login')).toBe(
+      'untracked file login.ts would be overwritten by merging feature/login. Move or remove it first.',
+    )
+  })
+
+  it('names the files when git’s list of them is the last thing it wrote', () => {
+    const endsWithTheList = 'error: Your local changes to the following files would be overwritten by merge:\n\tsession.ts\n\tlogin.ts'
+    expect(mergeOverwriteRefusal(endsWithTheList, 'feature/login')).toBe(
+      'your changes to session.ts and login.ts would be overwritten by merging feature/login. Commit or stash them first.',
+    )
+  })
+
+  it('leaves any other error alone, a checkout’s refusal included', () => {
+    expect(mergeOverwriteRefusal("fatal: Unable to create 'C:/work/.git/index.lock': File exists.\n", 'feature/login')).toBeNull()
+    expect(mergeOverwriteRefusal(changed.replace('by merge:', 'by checkout:'), 'feature/login')).toBeNull()
   })
 })
 

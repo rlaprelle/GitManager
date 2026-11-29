@@ -49,6 +49,16 @@ describe('packIco', () => {
 })
 
 // Guards the committed file the installer embeds: regenerated with `npm run icon`.
+describe('readIcoDirectory', () => {
+  it('refuses bytes that aren’t an icon: a PNG, a cursor, or nothing at all', () => {
+    const cursor = packIco([{ size: 16, png: fakePng(10) }])
+    new DataView(cursor.buffer).setUint16(2, 2, true) // type 2 is a .cur
+    for (const notAnIcon of [fakePng(40), cursor, new Uint8Array(6).fill(0xff)]) {
+      expect(() => readIcoDirectory(notAnIcon)).toThrow('Not an .ico file')
+    }
+  })
+})
+
 describe('build/icon.ico', () => {
   const committedIco = () => new Uint8Array(readFileSync('build/icon.ico'))
 

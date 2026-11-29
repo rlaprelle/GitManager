@@ -1,0 +1,197 @@
+// @vitest-environment node
+import { EventEmitter } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
+import type { GitDataSource } from '../../../src/services/GitDataSource'
+import type { GitBridge } from '../../../src/types/bridge'
+import type { CloneProgress, CloneRequest, CompareSide, MergeRequest } from '../../../src/types/git'
+import { registerIpcHandlers } from '../../main/ipc'
+import type { UpdateChecks } from '../../main/updates'
+import { IpcEvent } from '../../shared/channels'
+import { type IpcRendererLike, createBridge } from '../bridge'
+
+type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
+
+const HASH = '9f3a1c2d4e5f60718293a4b5c6d7e8f901234567'
+const WORKING_FILE: CompareSide = { kind: 'repository', repoId: 'repo', branch: null, path: 'config/left.yml' }
+const PICKED_FILE: CompareSide = { kind: 'file', fileId: 'picked-1' }
+const MERGE: MergeRequest = { branch: 'feature', into: 'main', ours: HASH, theirs: HASH.replace('9', '8') }
+
+/**
+ * Every call the bridge passes straight to the data source, with arguments of the kinds the app
+ * sends. cloneRepository is not here: its progress callback can't cross IPC, so it has tests of its own.
+ */
+const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCloneProgress'>]: Parameters<GitBridge[Method]> } = {
+  listRepositories: [],
+  getBranches: ['repo'],
+  getHistory: ['repo', 50],
+  getCommitFiles: ['repo', HASH],
+  getFileDiff: ['repo', HASH, 'src/app.ts'],
+  compareFiles: [WORKING_FILE, PICKED_FILE],
+  chooseCompareFile: [],
+  listBranchFiles: ['repo', 'origin/main'],
+  addRepository: [],
+  removeRepository: ['repo'],
+  chooseCloneFolder: [],
+  cancelClone: [],
+  checkout: ['repo', { remote: 'origin/feature' }, { leaveCommits: true }],
+  fetch: ['repo'],
+  pull: ['repo', 'main'],
+  push: ['repo', 'main'],
+  getUnfinishedOperation: ['repo'],
+  previewMerge: ['repo', 'feature'],
+  getMergeConflicts: ['repo', MERGE],
+  merge: ['repo', MERGE, [{ path: 'notes.txt', text: 'both\n' }]],
+}
+
+type GitCall = keyof typeof GIT_CALLS
+const GIT_CALL_NAMES = Object.keys(GIT_CALLS) as GitCall[]
+
+/** A data source that only records what it is asked, and answers each call with something recognisable. */
+function recordingSource() {
+  const calls = Object.fromEntries(GIT_CALL_NAMES.map((name) => [name, vi.fn(async () => ({ answered: name }))])) as Record<
+    GitCall,
+    ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<unknown>>>
+  >
+  return { calls, source: calls as unknown as GitDataSource }
+}
+
+/**
+ * A bridge joined to the main process's real handlers the way Electron joins them: arguments,
+ * answers and events are copied on the way across, never shared.
+ */
+function connectedBridge(source: GitDataSource, updates: UpdateChecks | null = null) {
+  const handlers = new Map<string, Handler>()
+  registerIpcHandlers({ handle: (channel, listener) => void handlers.set(channel, listener) }, {
+    source,
+    appVersion: '1.2.3',
+    checkGit: async () => ({ state: 'too-old', version: '2.30.0', minimum: '2.38' }),
+    updates,
+  })
+  const events = new EventEmitter()
+  /** Main sends the window an event. */
+  const sendToWindow = (channel: string, ...args: unknown[]) => void events.emit(channel, { sender: 'main' }, ...structuredClone(args))
+  const window = { sender: { send: sendToWindow } }
+  const ipc: IpcRendererLike = {
+    invoke: async (channel, ...args) => structuredClone(await handlers.get(channel)!(window, ...structuredClone(args))),
+    on: (channel, listener) => events.on(channel, listener),
+    removeListener: (channel, listener) => events.removeListener(channel, listener),
+  }
+  return { bridge: createBridge(ipc), sendToWindow }
+}
+
+describe('the bridge, joined to the main process’s handlers', () => {
+  it('has a test for every git call it offers', () => {
+    const { bridge } = connectedBridge(recordingSource().source)
+    expect(Object.keys(bridge.git).sort()).toEqual([...GIT_CALL_NAMES, 'cloneRepository', 'onCloneProgress'].sort())
+  })
+
+  it.each(GIT_CALL_NAMES)('%s reaches the data source with the same arguments, and brings its answer back', async (name) => {
+    const { calls, source } = recordingSource()
+    const { bridge } = connectedBridge(source)
+    const call = bridge.git[name] as (...args: unknown[]) => Promise<unknown>
+
+    expect(await call(...GIT_CALLS[name])).toEqual({ answered: name })
+    expect(calls[name]).toHaveBeenCalledTimes(1)
+    expect(calls[name]).toHaveBeenCalledWith(...GIT_CALLS[name])
+    for (const other of GIT_CALL_NAMES.filter((candidate) => candidate !== name)) expect(calls[other], other).not.toHaveBeenCalled()
+  })
+
+  it('answers the app’s version and whether the installed git can be used', async () => {
+    const { bridge } = connectedBridge(recordingSource().source)
+    expect(await bridge.getAppVersion()).toBe('1.2.3')
+    expect(await bridge.getGitStatus()).toEqual({ state: 'too-old', version: '2.30.0', minimum: '2.38' })
+  })
+
+  it('rejects with git’s own message when a call fails, without Electron’s wrapper around it', async () => {
+    const { calls, source } = recordingSource()
+    calls.getBranches.mockRejectedValue(new Error('Unknown repository: repo'))
+    const { bridge } = connectedBridge(source)
+    const failure = await bridge.git.getBranches('repo').catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('Unknown repository: repo')
+  })
+
+  it('rejects a call whose arguments main refuses, and the data source never hears of it', async () => {
+    const { calls, source } = recordingSource()
+    const { bridge } = connectedBridge(source)
+    await expect(bridge.git.getHistory('repo', 0)).rejects.toThrow('Expected a count from 1 to 10000')
+    expect(calls.getHistory).not.toHaveBeenCalled()
+  })
+})
+
+describe('the bridge cloning', () => {
+  const REQUEST: CloneRequest = { url: 'https://host/tools.git', name: 'tools' }
+  const HALFWAY: CloneProgress = { phase: 'Receiving objects', percent: 50 }
+
+  /** A source whose clone reports one step of progress and then finishes. */
+  function cloningSource() {
+    const { source } = recordingSource()
+    const cloneRepository = vi.fn(async (_request: CloneRequest, onProgress?: (progress: CloneProgress) => void) => {
+      onProgress?.(HALFWAY)
+      return { repository: null, message: 'Cloned tools' }
+    })
+    source.cloneRepository = cloneRepository
+    return { source, cloneRepository }
+  }
+
+  it('sends the request to the data source and brings its answer back', async () => {
+    const { source, cloneRepository } = cloningSource()
+    const { bridge } = connectedBridge(source)
+    expect(await bridge.git.cloneRepository(REQUEST)).toEqual({ repository: null, message: 'Cloned tools' })
+    expect(cloneRepository.mock.calls[0]![0]).toEqual(REQUEST)
+  })
+
+  it('hears the clone’s progress while it listens, and nothing once it has stopped listening', async () => {
+    const { bridge } = connectedBridge(cloningSource().source)
+    const heard: CloneProgress[] = []
+    const stopListening = bridge.git.onCloneProgress((progress) => heard.push(progress))
+
+    await bridge.git.cloneRepository(REQUEST)
+    expect(heard).toEqual([HALFWAY])
+
+    stopListening()
+    await bridge.git.cloneRepository(REQUEST)
+    expect(heard).toEqual([HALFWAY])
+  })
+})
+
+describe('the bridge’s updates', () => {
+  it('says nothing is ready, and refuses to install, in a run that doesn’t update itself', async () => {
+    const { bridge } = connectedBridge(recordingSource().source)
+    expect(await bridge.updates.readyVersion()).toBeNull()
+    await expect(bridge.updates.install()).rejects.toThrow('Only the installed app updates itself')
+  })
+
+  it('answers the version that has downloaded, and restarts into it', async () => {
+    const install = vi.fn()
+    const { bridge } = connectedBridge(recordingSource().source, { readyVersion: () => '0.3.1', install })
+    expect(await bridge.updates.readyVersion()).toBe('0.3.1')
+    await bridge.updates.install()
+    expect(install).toHaveBeenCalledTimes(1)
+  })
+
+  it('hears of an update that downloads later, until it stops listening', () => {
+    const { bridge, sendToWindow } = connectedBridge(recordingSource().source)
+    const heard: string[] = []
+    const stopListening = bridge.updates.onReady((version) => heard.push(version))
+
+    sendToWindow(IpcEvent.UpdateReady, '0.3.1')
+    expect(heard).toEqual(['0.3.1'])
+
+    stopListening()
+    sendToWindow(IpcEvent.UpdateReady, '0.3.2')
+    expect(heard).toEqual(['0.3.1'])
+  })
+
+  it('keeps clone progress and update news apart', () => {
+    const { bridge, sendToWindow } = connectedBridge(recordingSource().source)
+    const updates: string[] = []
+    const progress: CloneProgress[] = []
+    bridge.updates.onReady((version) => updates.push(version))
+    bridge.git.onCloneProgress((step) => progress.push(step))
+
+    sendToWindow(IpcEvent.UpdateReady, '0.3.1')
+    expect(updates).toEqual(['0.3.1'])
+    expect(progress).toEqual([])
+  })
+})
