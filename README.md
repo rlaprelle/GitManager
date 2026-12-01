@@ -64,6 +64,8 @@ npm run dev:app        # opens an Electron window; edits to the UI reload live
 
 ## Development
 
+To contribute a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```powershell
 npm test               # unit and component tests (Vitest)
 npm run test:coverage  # the same tests with coverage; fails below 99%, and writes a report to coverage/
@@ -86,7 +88,7 @@ npm run icon           # regenerate build/icon.ico after editing build/icon.svg 
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. You never edit the version: the workflow works it out from the newest published release.
 
-1. Get what you want released into `main` (a pull request from `dev`, as usual).
+1. Get what you want released into `main`: a pull request from `dev` for a major or minor release, or a [hotfix](CONTRIBUTING.md#hotfixes) for a patch.
 2. On GitHub, open **Actions → Release → Run workflow**, on `main`, and pick which number to raise:
 
    | Pick | From 1.2.16 |
@@ -121,7 +123,7 @@ gh api --method PUT repos/rlaprelle/GitManager/branches/dev/protection --input .
 gh api --method PUT repos/rlaprelle/GitManager/branches/main/protection --input .github/branch-protection/main.json
 ```
 
-Pull requests merge with a merge commit only; squash and rebase are switched off. Squashing or rebasing a `dev` → `main` pull request would give `main` commits `dev` doesn't have, and the next one would list everything again. The setting:
+Pull requests merge with a merge commit only; squash and rebase are switched off. Squashing or rebasing a `dev` → `main` pull request would put copies on `main` instead of `dev`'s own commits, and the next one would list everything again. The setting:
 
 ```powershell
 gh api --method PATCH repos/rlaprelle/GitManager -F allow_merge_commit=true -F allow_squash_merge=false -F allow_rebase_merge=false

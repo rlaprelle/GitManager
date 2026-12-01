@@ -187,17 +187,18 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 ## Git workflow
 
 - `main` = stable; `dev` = integration. Remote: `git@github.com:rlaprelle/GitManager.git` (SSH).
-- **`dev` and `main` take changes only by pull request**, admins included (`.github/branch-protection/<branch>.json`, applied as README's "Maintaining the repository" says). A local merge into either can never be pushed. Merge commits only: squash and rebase are off, so `main` stays an ancestor of `dev`.
-- Work on `claude/<feature>` in a worktree off `dev`, and stop with the branch committed. When asked: push it and open a PR into `dev`. PRs go `dev` → `main`. Never push or open a PR unless asked.
+- **`dev` and `main` take changes only by pull request**, admins included (`.github/branch-protection/<branch>.json`, applied as README's "Maintaining the repository" says). A local merge into either can never be pushed. Merge commits only: squash and rebase are off, so `main` gets `dev`'s own commits (not copies), and each `dev` → `main` PR lists only what's new.
+- Work on `claude/<feature>` in a worktree off `dev`, and stop with the branch committed. When asked: push it and open a PR into `dev`. PRs go `dev` → `main`, except a hotfix (CONTRIBUTING.md): only when the user calls for one, branch off `origin/main`, PR into `main`, then PR `main` back into `dev` through a branch off `dev`. Never push or open a PR unless asked.
 
 ## Documentation Files
 
 | File | Purpose | Audience | Out of scope |
 |------|---------|----------|-------------|
 | `README.md` | Product description: what, who, concepts, design principles, how to run and test | Humans discovering the project | Architecture internals, data model, agent conventions |
+| `CONTRIBUTING.md` | The path of a change: branches, checks before a PR, review, releases and hotfixes | Human contributors, the maintainer | Code conventions (here), release mechanics (README) |
 | `CLAUDE.md` | Commands, structure, rules, conventions, constraints, quirks | Coding agents | Narrative walkthrough, product marketing |
 | `docs/ARCHITECTURE.md` | Layers, data model, `GitDataSource` contract, state rules, rendering, theming, test layers | Both humans and agents | Product framing, dev setup instructions |
 
-New info routing: product behaviour/UX framing → README; how it's built → ARCHITECTURE; agent-facing rules/quirks → here.
+New info routing: product behaviour/UX framing → README; how a change gets in → CONTRIBUTING; how it's built → ARCHITECTURE; agent-facing rules/quirks → here.
 
-**`docs/superpowers/` is a snapshot, not a living record** (git-ignored, so it exists only on the machine that wrote it). Each design or plan there records a decision as it stood when it was made: later work may have changed or replaced it, and nobody updates it afterwards. Never treat it as describing the code today, and never cite it as a rule; what holds now is in the three files above. Write new designs and plans there as the brainstorming and planning skills say, and carry anything that should last into README, ARCHITECTURE or this file. When a command changes, update README and this file together.
+**`docs/superpowers/` is a snapshot, not a living record** (git-ignored, so it exists only on the machine that wrote it). Each design or plan there records a decision as it stood when it was made: later work may have changed or replaced it, and nobody updates it afterwards. Never treat it as describing the code today, and never cite it as a rule; what holds now is in the four files above. Write new designs and plans there as the brainstorming and planning skills say, and carry anything that should last into README, CONTRIBUTING, ARCHITECTURE or this file. When a command changes, update README and this file together.
