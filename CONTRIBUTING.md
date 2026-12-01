@@ -71,7 +71,7 @@ git push -u origin feature/short-name
 
 When you open the pull request, **change the base branch from `main` to `dev`**; GitHub suggests `main`. Say what changed and why, how you tested it, and which issue it is for. Add a screenshot if it changes the screen. Open it as a draft if you want comments before it's finished.
 
-Merging into `dev` doesn't close the issue, even with "Fixes #12" in the description: GitHub does that only for pull requests into the default branch, `main`. The maintainer closes it.
+If it finishes an issue, put `Closes #12` in a **commit message**. The issue stays open when your pull request merges into `dev`, and closes when the commit reaches `main`. In the pull request's description alone the keyword does nothing, because GitHub ignores it there unless the pull request is into the default branch, `main`.
 
 ## Review and merge
 
@@ -86,7 +86,7 @@ By contributing, you agree that your work is released under the project's [MIT L
 
 This part is for the maintainer. README's [Cutting a release](README.md#cutting-a-release) has the steps.
 
-- **Major and minor releases** come from `dev`. When it's ready, open a pull request from `dev` into `main`, merge it, and run the Release workflow with `major` or `minor`.
+- **Major and minor releases** come from `dev`. When it's ready, open a pull request from `dev` into `main`, with `Closes #…` in its description for each issue it finishes (merging it closes them, including any whose commits don't say so). Merge it, and run the Release workflow with `major` or `minor`.
 - **Patch releases** are hotfixes, below.
 
 ### Hotfixes
