@@ -71,7 +71,7 @@ git push -u origin feature/short-name
 
 When you open the pull request, **change the base branch from `main` to `dev`**; GitHub suggests `main`. Say what changed and why, how you tested it, and which issue it is for. Add a screenshot if it changes the screen. Open it as a draft if you want comments before it's finished.
 
-If it finishes an issue, put `Closes #12` in a **commit message**. The issue stays open when your pull request merges into `dev`, and closes when the commit reaches `main`. In the pull request's description alone the keyword does nothing, because GitHub ignores it there unless the pull request is into the default branch, `main`.
+If it finishes an issue, put `Closes #12` in a **commit message**. The issue stays open when your pull request merges into `dev`, and closes when the commit reaches `main`. Mention the issue in the pull request's description too, so that the issue shows the pull request, but a `Closes #12` that is only there won't close it: GitHub acts on it there only when the pull request is into the default branch, `main`.
 
 ## Review and merge
 
@@ -91,9 +91,16 @@ This part is for the maintainer. README's [Cutting a release](README.md#cutting-
 
 ### Hotfixes
 
-A hotfix is for a bug in the released app that can't wait for the next release. It starts from `main`, so it ships without the unfinished release on `dev`. The maintainer decides what is one: if you think you've found such a bug, say so in an issue, and keep pull requests aimed at `dev` unless you're asked for a hotfix.
+A hotfix is for a bug in the released app that can't wait for the next release. It starts from `main`, so it ships without the unreleased work on `dev`. The maintainer decides what is one: if you think you've found such a bug, say so in an issue, and keep pull requests aimed at `dev` unless you're asked for a hotfix.
 
-In these steps `origin` is this repository, not a fork.
+In these steps `origin` is this repository. If you were asked for a hotfix from a fork, read `upstream` for `origin` in step 1, and aim the pull request at `main`; the maintainer does the rest.
+
+First check what is on `main` since the newest release. A patch ships all of it, so if there is anything, release it first or include it deliberately:
+
+```powershell
+git fetch --tags origin
+git log --oneline v1.2.16..origin/main   # with the newest release's tag; nothing listed means nothing unreleased
+```
 
 1. Branch from `main`, and fix only the bug, with a test that fails without the fix:
 
@@ -104,15 +111,16 @@ In these steps `origin` is this repository, not a fork.
 
 2. Run all four checks, open a pull request into `main`, and merge it.
 3. Run the Release workflow with `patch`, and publish the draft it makes.
-4. **Bring the fix back to `dev` straight away**, or the next release will lose it or conflict with it. Merge `main` into a branch off `dev`, which leaves somewhere to resolve conflicts, since neither protected branch can be pushed to:
+4. **Bring the fix back to `dev` straight away.** Until then `dev` still has the bug, and work done there can grow apart from the fix and conflict with it at the next release. Merge `main` into a branch off `dev`, which leaves somewhere to resolve conflicts, since neither protected branch can be pushed to:
 
    ```powershell
    git fetch origin
    git switch --no-track -c hotfix/short-name-to-dev origin/dev
    git merge origin/main
-   git push -u origin hotfix/short-name-to-dev
    ```
 
-   Then open a pull request from that branch into `dev`, and merge it.
+   Resolve any conflicts and run all four checks, since the fix now meets code it wasn't tested with. Then push the branch, open a pull request into `dev`, and merge it:
 
-If `main` already holds changes that haven't been released, a patch would ship those too. Release them first, or include them deliberately.
+   ```powershell
+   git push -u origin hotfix/short-name-to-dev
+   ```

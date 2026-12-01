@@ -123,7 +123,7 @@ gh api --method PUT repos/rlaprelle/GitManager/branches/dev/protection --input .
 gh api --method PUT repos/rlaprelle/GitManager/branches/main/protection --input .github/branch-protection/main.json
 ```
 
-Pull requests merge with a merge commit only; squash and rebase are switched off. Squashing or rebasing a `dev` → `main` pull request would give `main` commits `dev` doesn't have, and the next one would list everything again. The setting:
+Pull requests merge with a merge commit only; squash and rebase are switched off. Squashing or rebasing a `dev` → `main` pull request would put copies on `main` instead of `dev`'s own commits, and the next one would list everything again. The setting:
 
 ```powershell
 gh api --method PATCH repos/rlaprelle/GitManager -F allow_merge_commit=true -F allow_squash_merge=false -F allow_rebase_merge=false

@@ -187,7 +187,7 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 ## Git workflow
 
 - `main` = stable; `dev` = integration. Remote: `git@github.com:rlaprelle/GitManager.git` (SSH).
-- **`dev` and `main` take changes only by pull request**, admins included (`.github/branch-protection/<branch>.json`, applied as README's "Maintaining the repository" says). A local merge into either can never be pushed. Merge commits only: squash and rebase are off, so `main` stays an ancestor of `dev`.
+- **`dev` and `main` take changes only by pull request**, admins included (`.github/branch-protection/<branch>.json`, applied as README's "Maintaining the repository" says). A local merge into either can never be pushed. Merge commits only: squash and rebase are off, so `main` gets `dev`'s own commits (not copies), and each `dev` → `main` PR lists only what's new.
 - Work on `claude/<feature>` in a worktree off `dev`, and stop with the branch committed. When asked: push it and open a PR into `dev`. PRs go `dev` → `main`, except a hotfix (CONTRIBUTING.md): only when the user calls for one, branch off `origin/main`, PR into `main`, then PR `main` back into `dev` through a branch off `dev`. Never push or open a PR unless asked.
 
 ## Documentation Files
