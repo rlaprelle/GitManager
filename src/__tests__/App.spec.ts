@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
@@ -467,6 +467,65 @@ describe('App', () => {
       })
       await flushPromises()
       expect(wrapper.find('button[aria-label="Clone repository"]').exists()).toBe(false)
+    })
+  })
+
+  describe('deleting a branch', () => {
+    type Wrapper = Awaited<ReturnType<typeof mountApp>>
+    const deleteButton = (wrapper: Wrapper, name: string) => wrapper.get(`button[aria-label="Delete ${name}"]`)
+
+    async function selectAndDelete(wrapper: Wrapper, name: string) {
+      await branchRow(wrapper, name).trigger('click')
+      await deleteButton(wrapper, name).trigger('click')
+      await flushPromises()
+    }
+
+    const questionOf = (wrapper: Wrapper) => {
+      const dialog = wrapper.findAll('dialog').find((candidate) => candidate.find('h2').text().startsWith('Delete '))!
+      return { dialog, answer: (label: string) => dialog.findAll('button').find((button) => button.text() === label)!.trigger('click') }
+    }
+
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.setAttribute('open', '')
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute('open')
+      })
+    })
+
+    it('deletes a local branch from its row', async () => {
+      const wrapper = await mountApp()
+      await selectAndDelete(wrapper, 'bugfix/sku-null-check')
+      expect(statusText(wrapper)).toBe('Deleted bugfix/sku-null-check (was 2d6e914)')
+      expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
+      expect(branchRow(wrapper, 'feature/stock-reservations').attributes('aria-pressed')).toBe('true')
+    })
+
+    it('asks about a remote branch, and deletes its local copy with it when asked to', async () => {
+      const wrapper = await mountApp()
+      await selectAndDelete(wrapper, 'origin/bugfix/sku-null-check')
+      const { dialog, answer } = questionOf(wrapper)
+      expect(dialog.attributes('open')).toBeDefined()
+      await answer('Cancel')
+      expect(dialog.attributes('open')).toBeUndefined()
+      expect(branchRow(wrapper, 'origin/bugfix/sku-null-check')).toBeDefined()
+
+      await selectAndDelete(wrapper, 'origin/bugfix/sku-null-check')
+      await dialog.get('input[type="checkbox"]').setValue(true)
+      await answer('Delete both')
+      await flushPromises()
+      expect(branchRow(wrapper, 'origin/bugfix/sku-null-check')).toBeUndefined()
+      expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
+    })
+
+    it('offers Delete only on a host that deletes branches', async () => {
+      const wrapper = mount(App, {
+        props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },
+      })
+      await flushPromises()
+      await branchRow(wrapper, 'main').trigger('click')
+      expect(wrapper.find('button[aria-label^="Delete "]').exists()).toBe(false)
     })
   })
 

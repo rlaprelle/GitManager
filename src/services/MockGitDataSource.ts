@@ -2,6 +2,7 @@ import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositor
 import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { SampleCommit, SampleRepository } from '@/data/sampleTypes'
 import { localNameOf, switchedMessage } from '@/lib/checkout'
+import { checkedOutRefusal, defaultBranchRefusal, deletedMessage, movedSincePreview } from '@/lib/deleteBranch'
 import { branchNameProblem, createdBranchMessage } from '@/lib/newBranch'
 import { CLONE_CANCELLED, cloneUrlProblem, folderNameProblem } from '@/lib/clone'
 import { invertHunks } from '@/lib/diff'
@@ -27,16 +28,21 @@ import type {
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
+  DeleteBranchRequest,
+  DeletePreview,
   FileChange,
   HistoryPage,
   Hunk,
+  ListedBranch,
   LocalBranch,
+  LocalCopy,
   MergeOutcome,
   MergePreview,
   MergeRequest,
   MergeResolution,
   OperationResult,
   PickedFile,
+  RemoteBranch,
   Repository,
   UnfinishedOperation,
 } from '@/types/git'
@@ -61,8 +67,8 @@ const CLONE_STEPS: CloneProgress[] = [
 ]
 
 /**
- * In-memory stand-in for a git backend, serving the design's sample repos. Checkout and push
- * really change them; the sample remote has nothing new, so fetch and pull only report that.
+ * In-memory stand-in for a git backend, serving the design's sample repos. Checkout, push, and
+ * creating and deleting branches really change them; the sample remote has nothing new, so fetch and pull only report that.
  * Every result is a copy, so callers can't change the data through it.
  */
 export class MockGitDataSource implements GitDataSource {
@@ -254,6 +260,29 @@ export class MockGitDataSource implements GitDataSource {
     return branch.tipHash
   }
 
+  async previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview> {
+    const repo = this.repository(repoId)
+    const tipHash = deletableTip(repo, branch)
+    return {
+      branch: { kind: branch.kind, name: branch.name },
+      tipHash,
+      commitsLost: commitsOnlyOn(repo, branch).size,
+      localCopy: branch.kind === 'remote' ? localCopyOf(repo, branch) : null,
+    }
+  }
+
+  /** Takes the branch, its label, and the commits nothing else reaches out of the history, as real git's log would. */
+  async deleteBranch(repoId: string, { branch, tipHash }: DeleteBranchRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    if (deletableTip(repo, branch) !== tipHash) throw new Error(movedSincePreview(branch.name))
+    const lost = commitsOnlyOn(repo, branch)
+    repo.commits = repo.commits.filter((commit) => !lost.has(commit.hash))
+    for (const commit of repo.commits) commit.refs = commit.refs.filter((ref) => ref !== branch.name)
+    if (branch.kind === 'local') repo.localBranches = repo.localBranches.filter((candidate) => candidate.name !== branch.name)
+    else dropRemoteBranch(repo, branch.name)
+    return { message: deletedMessage(branch.name, tipHash) }
+  }
+
   /** The sample remote never has anything new. */
   async fetch(repoId: string): Promise<OperationResult> {
     this.repository(repoId).lastFetch = new Date().toISOString()
@@ -412,6 +441,47 @@ function reachableFrom(repo: SampleRepository, hash: string): Set<string> {
     waiting.push(...(parentsOf.get(next) ?? []))
   }
   return reached
+}
+
+/** The branches of a kind, as the sample stores them. */
+function listedBranches(repo: SampleRepository, kind: ListedBranch['kind']): RemoteBranch[] {
+  return kind === 'local' ? repo.localBranches : repo.remoteBranches
+}
+
+/** The tip of a branch that may be deleted; refuses the checked-out branch and the remote's default one. */
+function deletableTip(repo: SampleRepository, { kind, name }: ListedBranch): string {
+  const found = listedBranches(repo, kind).find((candidate) => candidate.name === name)
+  if (!found) throw new Error(`Unknown branch: ${name}`)
+  if (kind === 'local' && name === repo.currentBranch) throw new Error(checkedOutRefusal(name))
+  if (found.isDefault) throw new Error(defaultBranchRefusal(name))
+  return found.tipHash
+}
+
+/** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch. */
+function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<string> {
+  const everyBranch = (['local', 'remote'] as const).flatMap((kind) =>
+    listedBranches(repo, kind).map(({ name, tipHash }) => ({ kind, name, tipHash })),
+  )
+  const isDeleted = (candidate: ListedBranch) => deleted.some(({ kind, name }) => kind === candidate.kind && name === candidate.name)
+  const reachedBy = (tips: { tipHash: string }[]) => new Set(tips.flatMap(({ tipHash }) => [...reachableFrom(repo, tipHash)]))
+  const kept = reachedBy(everyBranch.filter((branch) => !isDeleted(branch)))
+  return new Set([...reachedBy(everyBranch.filter(isDeleted))].filter((hash) => !kept.has(hash)))
+}
+
+/** The samples don't store upstreams: a branch tracks origin's branch of its own name. */
+function localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | null {
+  const name = localNameOf(remote.name, SAMPLE_REMOTES)
+  const local = repo.localBranches.find((candidate) => candidate.name === name)
+  if (!local) return null
+  const commitsLost = commitsOnlyOn(repo, remote, { kind: 'local', name: local.name }).size
+  return { name: local.name, tipHash: local.tipHash, checkedOut: local.name === repo.currentBranch, commitsLost }
+}
+
+/** Takes a branch off the sample remote; its local copy then has nothing to be ahead of or behind. */
+function dropRemoteBranch(repo: SampleRepository, name: string): void {
+  repo.remoteBranches = repo.remoteBranches.filter((candidate) => candidate.name !== name)
+  const copy = repo.localBranches.find((candidate) => candidate.name === localNameOf(name, SAMPLE_REMOTES))
+  if (copy) Object.assign(copy, { ahead: 0, behind: 0 })
 }
 
 /** Exactly one resolution per conflicted file, as real git's source insists. */

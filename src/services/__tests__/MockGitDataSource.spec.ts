@@ -83,6 +83,43 @@ describe('MockGitDataSource checkout', () => {
   })
 })
 
+describe('MockGitDataSource deleting branches', () => {
+  const stock = { kind: 'local', name: 'feature/stock-reservations' } as const
+  const originStock = { kind: 'remote', name: 'origin/feature/stock-reservations' } as const
+
+  it('takes a branch’s unpushed commits out of the history with it', async () => {
+    const source = new MockGitDataSource()
+    await source.checkout('inventory', { local: 'main' })
+    const { commitsLost, tipHash } = await source.previewDelete('inventory', stock)
+    expect(commitsLost).toBe(2)
+    await source.deleteBranch('inventory', { branch: stock, tipHash })
+    const hashes = (await source.getHistory('inventory', 100)).commits.map((commit) => commit.hash)
+    expect(hashes).not.toContain('9f3a1c2')
+    expect(hashes).not.toContain('4e7b0d9')
+    expect(hashes).toContain('a07c3be')
+  })
+
+  it('counts what deleting both a remote branch and its local copy would lose', async () => {
+    const preview = await new MockGitDataSource().previewDelete('inventory', originStock)
+    expect(preview).toMatchObject({ commitsLost: 0, localCopy: { name: stock.name, checkedOut: true, commitsLost: 3 } })
+  })
+
+  it('leaves the local copy of a deleted remote branch ahead of nothing', async () => {
+    const source = new MockGitDataSource()
+    const { tipHash } = await source.previewDelete('inventory', originStock)
+    await source.deleteBranch('inventory', { branch: originStock, tipHash })
+    const { local } = await source.getBranches('inventory')
+    expect(local.find((branch) => branch.name === stock.name)).toMatchObject({ ahead: 0, behind: 0 })
+  })
+
+  it('refuses the sample remote’s default branch', async () => {
+    const source = new MockGitDataSource()
+    await expect(source.previewDelete('inventory', { kind: 'remote', name: 'origin/main' })).rejects.toThrow(
+      'origin/main is its remote’s default branch',
+    )
+  })
+})
+
 describe('MockGitDataSource fetch, pull and push', () => {
   const labelsOf = async (source: MockGitDataSource, hash: string) =>
     (await source.getHistory('inventory', 50)).commits.find((commit) => commit.hash === hash)!.refs

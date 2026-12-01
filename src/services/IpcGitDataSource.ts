@@ -11,9 +11,12 @@ import type {
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
+  DeleteBranchRequest,
+  DeletePreview,
   FileChange,
   HistoryPage,
   Hunk,
+  ListedBranch,
   MergePreview,
   MergeRequest,
   MergeResolution,
@@ -108,6 +111,15 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.createBranch(repoId, { name: request.name, start: plainStart(request.start), checkout: request.checkout })
   }
 
+  /** Plain copies here too: what is being deleted waits in a ref for the user's answer. */
+  previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview> {
+    return this.git.previewDelete(repoId, plainBranch(branch))
+  }
+
+  deleteBranch(repoId: string, { branch, tipHash }: DeleteBranchRequest): Promise<OperationResult> {
+    return this.git.deleteBranch(repoId, { branch: plainBranch(branch), tipHash })
+  }
+
   fetch(repoId: string): Promise<OperationResult> {
     return this.git.fetch(repoId)
   }
@@ -140,7 +152,11 @@ export class IpcGitDataSource implements GitDataSource {
 }
 
 function plainStart(start: BranchStart): BranchStart {
-  return start.kind === 'commit' ? { kind: 'commit', hash: start.hash } : { kind: start.kind, name: start.name }
+  return start.kind === 'commit' ? { kind: 'commit', hash: start.hash } : plainBranch(start)
+}
+
+function plainBranch({ kind, name }: ListedBranch): ListedBranch {
+  return { kind, name }
 }
 
 function plainMergeRequest({ branch, into, ours, theirs }: MergeRequest): MergeRequest {

@@ -21,7 +21,7 @@ export class GitError extends Error {
 export interface RunGitOptions {
   /** Exit codes that mean success for this command (`diff --no-index` exits 1 when files differ). */
   okExitCodes?: number[]
-  /** For commands that talk to a remote (fetch, pull, push); see `network.ts`. Others never sign in. */
+  /** For commands that talk to a remote (fetch, pull, push, clone, deleting a remote branch); see `network.ts`. Others never sign in. */
   network?: NetworkAccess
   /** Hears stderr as it arrives (clone's progress); the whole of it still comes with a failure. */
   onStderr?: (chunk: string) => void

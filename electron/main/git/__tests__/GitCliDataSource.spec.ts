@@ -720,6 +720,184 @@ describe('GitCliDataSource creating branches', () => {
   })
 })
 
+describe('GitCliDataSource deleting branches', () => {
+  const tipOf = async (folder: string, ref: string) => (await fixtureGit(folder, 'rev-parse', ref)).trim()
+  const refsIn = async (folder: string, prefix: string) =>
+    (await fixtureGit(folder, 'for-each-ref', '--format=%(refname)', prefix)).split('\n').filter(Boolean)
+  const remoteBranch = { kind: 'remote', name: 'origin/feature/remote' } as const
+  const local = (name: string) => ({ kind: 'local', name }) as const
+
+  /** Previews and deletes, as the app does when nothing needs asking. */
+  async function deleteAsPreviewed(source: GitCliDataSource, branch: { kind: 'local' | 'remote'; name: string }) {
+    const { tipHash } = await source.previewDelete('repo', branch)
+    return source.deleteBranch('repo', { branch, tipHash })
+  }
+
+  /** feature/local has two commits that were never pushed. */
+  async function withUnpushedCommits() {
+    const repository = await checkoutRepository()
+    await gitInFixture(fixtures, repository.folder, 'switch', '--quiet', 'feature/local')
+    await commitInFixture(fixtures, repository.folder, 'one.txt', '1\n', 'Unpushed one')
+    await commitInFixture(fixtures, repository.folder, 'two.txt', '2\n', 'Unpushed two')
+    return repository
+  }
+
+  describe('counting the commits that would be lost', () => {
+    it('counts those on no other branch, and none once another branch, a tag or a detached HEAD keeps them', async () => {
+      const { source, folder } = await withUnpushedCommits()
+      const lost = async () => (await source.previewDelete('repo', local('feature/local'))).commitsLost
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', '--detach', 'feature/local')
+      expect(await lost()).toBe(0)
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+      expect(await lost()).toBe(2)
+      await gitInFixture(fixtures, folder, 'tag', 'kept', 'feature/local')
+      expect(await lost()).toBe(0)
+      await gitInFixture(fixtures, folder, 'tag', '-d', 'kept')
+      await gitInFixture(fixtures, folder, 'branch', 'twin', 'feature/local')
+      expect(await lost()).toBe(0)
+    })
+
+    it('counts a remote branch’s own commits, and those of both when its local copy goes too', async () => {
+      const { source, folder } = await checkoutRepository()
+      expect((await source.previewDelete('repo', remoteBranch)).commitsLost).toBe(1)
+      await source.checkout('repo', { remote: remoteBranch.name })
+      await commitInFixture(fixtures, folder, 'more.txt', 'more\n', 'Unpushed')
+      const tip = await tipOf(folder, 'HEAD')
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+      expect(await source.previewDelete('repo', remoteBranch)).toEqual({
+        branch: remoteBranch,
+        tipHash: await tipOf(folder, 'refs/remotes/origin/feature/remote'),
+        commitsLost: 0,
+        localCopy: { name: 'feature/remote', tipHash: tip, checkedOut: false, commitsLost: 2 },
+      })
+    })
+
+    it('works where HEAD has no commits yet, so keeps none', async () => {
+      const { source, folder } = await withUnpushedCommits()
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', '--orphan', 'fresh')
+      expect((await source.previewDelete('repo', local('feature/local'))).commitsLost).toBe(2)
+    })
+
+    it('keeps a local branch and a remote one of the same name apart', async () => {
+      const { source, folder } = await checkoutRepository()
+      await gitInFixture(fixtures, folder, 'update-ref', 'refs/heads/origin/feature/remote', 'feature/local')
+      const tips = await Promise.all(['refs/heads/', 'refs/remotes/'].map((prefix) => tipOf(folder, `${prefix}origin/feature/remote`)))
+      const previews = await Promise.all([source.previewDelete('repo', local('origin/feature/remote')), source.previewDelete('repo', remoteBranch)])
+      expect(previews.map((preview) => preview.tipHash)).toEqual(tips)
+      expect(previews.map((preview) => preview.commitsLost)).toEqual([0, 1])
+      await deleteAsPreviewed(source, local('origin/feature/remote'))
+      expect(await refsIn(folder, 'refs/heads/origin')).toEqual([])
+      expect(await refsIn(folder, 'refs/remotes/origin/feature/remote')).toHaveLength(1)
+    })
+  })
+
+  describe('finding a remote branch’s local copy', () => {
+    const copyOf = async (source: GitCliDataSource) => (await source.previewDelete('repo', remoteBranch)).localCopy?.name ?? null
+
+    it('is the only branch that tracks it, whatever its name', async () => {
+      const { source, folder } = await checkoutRepository()
+      await gitInFixture(fixtures, folder, 'branch', '--track', 'mine', 'origin/feature/remote')
+      expect(await copyOf(source)).toBe('mine')
+    })
+
+    it('is the one of its name among several, and none of them without it', async () => {
+      const { source, folder } = await checkoutRepository()
+      await gitInFixture(fixtures, folder, 'branch', '--track', 'a-task', 'origin/feature/remote')
+      await gitInFixture(fixtures, folder, 'branch', '--track', 'b-task', 'origin/feature/remote')
+      expect(await copyOf(source)).toBeNull()
+      await gitInFixture(fixtures, folder, 'branch', '--track', 'feature/remote', 'origin/feature/remote')
+      expect(await copyOf(source)).toBe('feature/remote')
+    })
+
+    it('isn’t a branch that only shares its name', async () => {
+      const { source, folder } = await checkoutRepository()
+      await gitInFixture(fixtures, folder, 'branch', '--no-track', 'feature/remote', 'main')
+      expect(await copyOf(source)).toBeNull()
+    })
+  })
+
+  it('refuses a branch another worktree has checked out, saying where', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', join(fixtures.root, `${name}-worktree`), 'feature/local')
+    await expect(deleteAsPreviewed(source, local('feature/local'))).rejects.toThrow(/feature\/local.*-worktree/)
+    expect(await refsIn(folder, 'refs/heads/feature/local')).toHaveLength(1)
+  })
+
+  it('deletes a remote branch on the remote', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await deleteAsPreviewed(source, remoteBranch)
+    expect(await refsIn(originOf(fixtures, name), 'refs/heads/feature/remote')).toEqual([])
+    expect(await refsIn(folder, 'refs/remotes/origin/feature/remote')).toEqual([])
+  })
+
+  it('refuses a remote branch a colleague has pushed to since the last fetch, until it is fetched', async () => {
+    const { source, name } = await checkoutRepository()
+    const colleague = await cloneOriginInFixture(fixtures, name)
+    await gitInFixture(fixtures, colleague, 'switch', '--quiet', 'feature/remote')
+    await commitInFixture(fixtures, colleague, 'theirs.txt', 'theirs\n', 'Colleague’s work')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet')
+
+    await expect(deleteAsPreviewed(source, remoteBranch)).rejects.toThrow(
+      'origin/feature/remote has changed on the remote since the last fetch. Fetch, then try again.',
+    )
+    expect(await tipOf(originOf(fixtures, name), 'refs/heads/feature/remote')).toBe(await tipOf(colleague, 'HEAD'))
+    await source.fetch('repo')
+    expect((await source.previewDelete('repo', remoteBranch)).commitsLost).toBe(2)
+    await deleteAsPreviewed(source, remoteBranch)
+    expect(await refsIn(originOf(fixtures, name), 'refs/heads/feature/remote')).toEqual([])
+  })
+
+  it('says so when someone else has already deleted it', async () => {
+    const { source, name } = await checkoutRepository()
+    await gitInFixture(fixtures, originOf(fixtures, name), 'branch', '-D', 'feature/remote')
+    await expect(deleteAsPreviewed(source, remoteBranch)).rejects.toThrow('has changed on the remote since the last fetch')
+  })
+
+  describe('of a remote’s default branch', () => {
+    const refusal = 'origin/main is its remote’s default branch, which can’t be deleted here'
+    const originMain = { kind: 'remote', name: 'origin/main' } as const
+
+    it('refuses even to preview it, where the repository knows it', async () => {
+      const { source, folder } = await checkoutRepository()
+      await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', 'main')
+      expect((await source.getBranches('repo')).remote.find((branch) => branch.name === 'origin/main')?.isDefault).toBe(true)
+      await expect(source.previewDelete('repo', originMain)).rejects.toThrow(refusal)
+      // Others on the same remote can still go.
+      await deleteAsPreviewed(source, remoteBranch)
+    })
+
+    it('asks the server where the repository doesn’t, rather than leave it to the server’s own rules', async () => {
+      const { source, folder, name } = await checkoutRepository()
+      await gitInFixture(fixtures, originOf(fixtures, name), 'config', 'receive.denyDeleteCurrent', 'ignore')
+      // The fixture's origin was added by hand, so it has no HEAD here; newer git sets one on fetch.
+      await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', '--delete').catch(() => {})
+      await expect(deleteAsPreviewed(source, originMain)).rejects.toThrow(refusal)
+      expect(await refsIn(originOf(fixtures, name), 'refs/heads/main')).toHaveLength(1)
+    })
+  })
+
+  it('passes on the remote’s reason for refusing', async () => {
+    const { source, name } = await checkoutRepository()
+    await gitInFixture(fixtures, originOf(fixtures, name), 'config', 'receive.denyDeletes', 'true')
+    await expect(deleteAsPreviewed(source, remoteBranch)).rejects.toThrow(
+      'the remote refused to delete origin/feature/remote: deletion prohibited',
+    )
+  })
+
+  it('passes on git’s own words when the remote can’t be reached', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', 'main')
+    await gitInFixture(fixtures, folder, 'remote', 'set-url', 'origin', join(fixtures.root, 'no-such-remote.git'))
+    await expect(deleteAsPreviewed(source, remoteBranch)).rejects.toThrow('no-such-remote.git')
+  })
+
+  it('refuses a remote branch whose remote is gone', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'update-ref', 'refs/remotes/elsewhere/topic', 'main')
+    await expect(deleteAsPreviewed(source, { kind: 'remote', name: 'elsewhere/topic' })).rejects.toThrow('elsewhere/topic belongs to no remote')
+  })
+})
+
 describe('GitCliDataSource and renamed files', () => {
   const source = () => sourceFor({ id: 'renamed', path: renamed })
   const hashOf = async (revision: string) => (await fixtureGit(renamed, 'rev-parse', revision)).trim()

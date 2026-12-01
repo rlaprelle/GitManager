@@ -59,6 +59,8 @@ export interface LocalBranch {
 export interface RemoteBranch {
   name: string
   tipHash: string
+  /** Its remote's default branch, as far as this repository knows ('origin/HEAD' points at it): it can't be deleted. */
+  isDefault?: true
 }
 
 /** What the repository list shows. Branches and history are loaded when the repository is opened. */
@@ -176,17 +178,50 @@ export type CheckoutResult =
   | { kind: 'switched'; branch: string; message: string }
   | { kind: 'confirm'; commitsLeft: number }
 
-/**
- * Where a new branch starts: a local or remote branch the repository lists (separate kinds, because a
- * local branch may itself be named 'origin/x'), or a commit by its full hash.
- */
-export type BranchStart = { kind: 'local'; name: string } | { kind: 'remote'; name: string } | { kind: 'commit'; hash: string }
+/** A branch the repository lists. Its kind matters, because a local branch may itself be named 'origin/x'. */
+export interface ListedBranch {
+  kind: 'local' | 'remote'
+  name: string
+}
+
+/** Where a new branch starts: a branch the repository lists, or a commit by its full hash. */
+export type BranchStart = ListedBranch | { kind: 'commit'; hash: string }
 
 /** A branch to create: its name, where it starts, and whether to switch to it straight away. */
 export interface CreateBranchRequest {
   name: string
   start: BranchStart
   checkout: boolean
+}
+
+/** What deleting a branch would do. Nothing has changed yet. */
+export interface DeletePreview {
+  branch: ListedBranch
+  /** Full hash of the branch's tip; a later delete is refused if the branch has moved from it. */
+  tipHash: string
+  /** Commits that no other local branch, remote branch, tag or HEAD would reach. */
+  commitsLost: number
+  /** For a remote branch, the local branch the user may want to delete with it. */
+  localCopy: LocalCopy | null
+}
+
+/**
+ * The local branch that tracks a remote one: of several, the one of the same name; null when there are
+ * several and none has it (they are other work that started there, not copies).
+ */
+export interface LocalCopy {
+  name: string
+  tipHash: string
+  /** It can't be deleted while it's checked out. */
+  checkedOut: boolean
+  /** Like the preview's, if both branches are deleted. */
+  commitsLost: number
+}
+
+/** A branch to delete, and the tip its preview saw. */
+export interface DeleteBranchRequest {
+  branch: ListedBranch
+  tipHash: string
 }
 
 /** What adding a repository did: the repository (null when nothing was added) and what to tell the user. */

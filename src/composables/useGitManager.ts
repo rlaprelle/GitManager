@@ -20,6 +20,7 @@ import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath, syncLabel } from '@/lib/format'
+import { useDeleteFlow } from './deleteFlow'
 import { latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useMergeFlow } from './mergeFlow'
@@ -228,6 +229,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
     pendingCheckout.value = null
+    deleting.resetDelete()
     resetNewBranchDialog()
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
@@ -912,6 +914,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedBranch.value = null
     resetCommitView()
     for (const area of [branchesLoad, historyLoad, filesLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
+    deleting.resetDelete()
     resetNewBranchDialog()
     merging.resetMerge()
   }
@@ -931,8 +934,24 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     drafts: options.mergeDrafts ?? mergeDrafts(),
   })
 
+  // ---- deleting branches (see deleteFlow.ts) ----
+
+  const deleting = useDeleteFlow({
+    source,
+    report,
+    repository,
+    branches,
+    selectedBranch,
+    runOperation,
+    refreshFinished: () => refreshInFlight,
+    reload,
+    savedMergeOf: merging.savedMergeOf,
+    forgetSavedMerge: merging.forgetSavedMerge,
+  })
+
   return {
     ...merging,
+    ...deleting,
     toasts,
     dismissToast,
     unfinishedOperation: unfinishedLoad.value,

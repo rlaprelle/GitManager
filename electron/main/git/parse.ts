@@ -24,11 +24,21 @@ export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobr
 
 export function parseBranches(output: string): Branches {
   const branches: Branches = { local: [], remote: [] }
-  for (const line of output.split('\n')) addBranch(branches, line)
+  const lines = output.split('\n')
+  for (const line of lines) addBranch(branches, line)
+  for (const line of lines) markDefault(branches, line)
   return branches
 }
 
-/** Adds one BRANCH_FORMAT line's branch. Symbolic refs (origin/HEAD) point at a branch already listed. */
+/** A remote's HEAD (refs/remotes/origin/HEAD, a symbolic ref) names its default branch. */
+function markDefault(branches: Branches, line: string): void {
+  const [refname = '', , , symref = ''] = line.split(NUL)
+  if (!refname.startsWith(REMOTE_BRANCH_PREFIX) || !refname.endsWith('/HEAD')) return
+  const named = branches.remote.find((branch) => `${REMOTE_BRANCH_PREFIX}${branch.name}` === symref)
+  if (named) named.isDefault = true
+}
+
+/** Adds one BRANCH_FORMAT line's branch. Symbolic refs (origin/HEAD) aren't branches: see markDefault. */
 function addBranch(branches: Branches, line: string): void {
   const [refname = '', tipHash = '', track = '', symref = ''] = line.split(NUL)
   if (!refname || symref) return

@@ -28,6 +28,8 @@ export type GitBridge = Pick<
   | 'cancelClone'
   | 'checkout'
   | 'createBranch'
+  | 'previewDelete'
+  | 'deleteBranch'
   | 'fetch'
   | 'pull'
   | 'push'
