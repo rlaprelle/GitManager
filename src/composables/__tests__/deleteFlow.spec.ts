@@ -187,6 +187,16 @@ describe('deleting a remote branch', () => {
     expect(localNames(gm)).toContain(BUGFIX)
   })
 
+  it('keeps a checked-out local copy whatever it is asked, rather than fail half-way', async () => {
+    const gm = await loaded()
+    await gm.deleteBranch(remote(`origin/${FEATURE}`))
+    expect(gm.pendingDelete.value?.preview.localCopy?.checkedOut).toBe(true)
+    await gm.confirmDelete(true)
+    expect(gm.status.value).toBe(`Deleted origin/${FEATURE} (was a07c3be)`)
+    expect(gm.toasts.value).toEqual([])
+    expect(localNames(gm)).toContain(FEATURE)
+  })
+
   it('ignores the wish to delete a local copy there isn’t', async () => {
     const gm = await loaded()
     await gm.deleteBranch(remote('origin/release/2.4'))

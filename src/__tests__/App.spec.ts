@@ -519,6 +519,17 @@ describe('App', () => {
       expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
     })
 
+    it('says on the button that a delete is running', async () => {
+      const held = heldSource()
+      const wrapper = await mountApp(held.source)
+      held.hold('previewDelete')
+      await selectAndDelete(wrapper, 'bugfix/sku-null-check')
+      expect(wrapper.find('button[aria-label="Deleting bugfix/sku-null-check…"]').exists()).toBe(true)
+      await held.callsTo('previewDelete')[0]!.release()
+      await flushPromises()
+      expect(wrapper.find('button[aria-label^="Deleting "]').exists()).toBe(false)
+    })
+
     it('offers Delete only on a host that deletes branches', async () => {
       const wrapper = mount(App, {
         props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },

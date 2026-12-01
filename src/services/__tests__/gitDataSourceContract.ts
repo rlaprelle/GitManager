@@ -375,7 +375,11 @@ export function describeGitDataSourceContract(
       const localName = subject.remoteOnly.slice('origin/'.length)
       await subject.source.checkout(subject.repoId, { remote: subject.remoteOnly })
       const copied = await subject.source.previewDelete(subject.repoId, remote)
-      expect(copied).toMatchObject({ commitsLost: 0, localCopy: { name: localName, tipHash: copied.tipHash, checkedOut: true } })
+      // HEAD keeps the copy's commits, and it can't be deleted anyway.
+      expect(copied).toMatchObject({
+        commitsLost: 0,
+        localCopy: { name: localName, tipHash: copied.tipHash, checkedOut: true, commitsLost: 0 },
+      })
       await subject.source.checkout(subject.repoId, { local: subject.otherLocal })
       expect((await subject.source.previewDelete(subject.repoId, remote)).localCopy?.checkedOut).toBe(false)
     })

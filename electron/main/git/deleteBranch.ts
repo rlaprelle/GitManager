@@ -76,8 +76,10 @@ async function localCopyOf(context: DeleteContext, remote: ListedBranch): Promis
   const name = copyAmong(await trackersOf(context.folder, remote), localNameOf(remote.name, await remotesOf(context.folder)))
   const local = context.branches.local.find((candidate) => candidate.name === name)
   if (!local) return null
-  const commitsLost = await commitsOnlyOn(context, [remote, { kind: 'local', name: local.name }])
-  return { name: local.name, tipHash: local.tipHash, checkedOut: local.name === context.currentBranch, commitsLost }
+  const checkedOut = local.name === context.currentBranch
+  // HEAD keeps a checked-out branch's commits, and it can't be deleted anyway.
+  const commitsLost = checkedOut ? 0 : await commitsOnlyOn(context, [remote, { kind: 'local', name: local.name }])
+  return { name: local.name, tipHash: local.tipHash, checkedOut, commitsLost }
 }
 
 /**
@@ -108,14 +110,16 @@ async function deleteLocal({ folder }: DeleteContext, name: string): Promise<voi
   await runGit(folder, ['branch', '--quiet', '-D', '--', name])
 }
 
-async function deleteRemote(context: DeleteContext, remoteBranch: string, tipHash: string): Promise<void> {
-  const { remote, branch } = await ownerOf(context.folder, remoteBranch)
-  const network = await networkAccessFor(context.folder)
-  const git = (args: string[]) => runGit(context.folder, args, { network })
-  if (!knowsDefaultOf(context.branches, remote)) {
-    const answer = await git(['ls-remote', '--symref', '--', remote, 'HEAD'])
-    if (defaultBranchIn(answer) === branch) throw new GitError(defaultBranchRefusal(remoteBranch))
-  }
+/**
+ * Asks the server for its default branch every time: this repository may not know it (a remote added by
+ * hand), or may know an old one (a fetch doesn't update it when the server's is renamed).
+ */
+async function deleteRemote({ folder }: DeleteContext, remoteBranch: string, tipHash: string): Promise<void> {
+  const { remote, branch } = await ownerOf(folder, remoteBranch)
+  const network = await networkAccessFor(folder)
+  const git = (args: string[]) => runGit(folder, args, { network })
+  const answer = await git(['ls-remote', '--symref', '--', remote, 'HEAD'])
+  if (defaultBranchIn(answer) === branch) throw new GitError(defaultBranchRefusal(remoteBranch))
   const ref = localBranchRef(branch)
   await git(['push', '--porcelain', `--force-with-lease=${ref}:${tipHash}`, '--', remote, `:${ref}`]).catch((error: unknown) => {
     throw deleteRefusal(error, remoteBranch)
@@ -127,11 +131,6 @@ async function ownerOf(folder: string, remoteBranch: string): Promise<{ remote: 
   const branch = localNameOf(remoteBranch, await remotesOf(folder))
   if (branch === null) throw new GitError(`${remoteBranch} belongs to no remote`)
   return { remote: remoteBranch.slice(0, -(branch.length + 1)), branch }
-}
-
-/** Whether this repository has the remote's HEAD; without it (a remote added by hand), only the server can say. */
-function knowsDefaultOf({ remote: listed }: Branches, remote: string): boolean {
-  return listed.some((branch) => branch.isDefault && branch.name.startsWith(`${remote}/`))
 }
 
 /** The branch HEAD points at in `ls-remote --symref` output ('ref: refs/heads/main\tHEAD'), or null when it points at none. */
@@ -146,6 +145,6 @@ function deleteRefusal(error: unknown, remoteBranch: string): unknown {
   if (report?.flag !== PUSH_FLAG.rejected) return error
   // The lease failed: the branch has moved, or someone else has already deleted it.
   if (report.summary.startsWith('[rejected]')) return new GitError(movedOnRemote(remoteBranch), error.stderr, error.stdout)
-  const reason = /\((.*)\)$/.exec(report.summary)?.[1] ?? report.summary
+  const reason = /^\[remote rejected\] \((.*)\)$/.exec(report.summary)?.[1] ?? report.summary
   return new GitError(`the remote refused to delete ${remoteBranch}: ${reason}`, error.stderr, error.stdout)
 }

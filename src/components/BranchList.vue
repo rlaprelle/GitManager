@@ -20,12 +20,14 @@ const props = withDefaults(
     busy?: boolean
     /** True while a checkout runs: Checkout says so. */
     switching?: boolean
+    /** True while a branch is being deleted: the selected branch's Delete says so. */
+    deleting?: boolean
     /** False hides New branch (a host that can't create one, or a repository with nothing to start it from). */
     canCreateBranch?: boolean
     /** False hides Delete (a host that can't delete branches). */
     canDelete?: boolean
   }>(),
-  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, canCreateBranch: true, canDelete: true },
+  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, deleting: false, canCreateBranch: true, canDelete: true },
 )
 
 defineEmits<{
@@ -53,13 +55,18 @@ function offersDelete(name: string): boolean {
 const whyLocalStays = (branch: LocalBranch) => (branch.name === props.currentBranch ? checkedOutRefusal(branch.name) : null)
 const whyRemoteStays = (branch: RemoteBranch) => (branch.isDefault ? defaultBranchRefusal(branch.name) : null)
 
+const deleteLabel = (name: string) => (props.deleting ? `Deleting ${name}…` : `Delete ${name}`)
+
 const remoteNames = computed(() => remoteNamesOf(props.remoteBranches).join(', '))
 
 /**
  * Same muted mono as the history's hash column, so a branch can be matched to its commit by eye. Where the
  * selected row's buttons squeeze it, the hash gives way: the name says which branch they are about.
  */
-const hashLabel = 'flex-none font-mono text-[11px] text-gm-subtle @max-[160px]:hidden'
+const hashLabel = 'flex-none font-mono text-[11px] text-gm-subtle'
+
+/** The checked-out branch's row has its badge and sync state to fit in too, so its hash goes sooner. */
+const hashGivesWay = (name: string) => (name === props.currentBranch ? '@max-[220px]:hidden' : '@max-[160px]:hidden')
 
 /**
  * The hash is the button's description, not part of its name: the name stays the branch (plus HEAD and
@@ -120,7 +127,7 @@ const checkoutButton =
             :id="hashId('local', index)"
             data-testid="branch-hash"
             aria-hidden="true"
-            :class="hashLabel"
+            :class="[hashLabel, hashGivesWay(branch.name)]"
             :title="branch.tipHash"
           >
             {{ shortHash(branch.tipHash) }}
@@ -138,8 +145,8 @@ const checkoutButton =
         <button
           v-if="offersDelete(branch.name)"
           type="button"
-          :aria-label="`Delete ${branch.name}`"
-          :title="whyLocalStays(branch) ?? `Delete ${branch.name}`"
+          :aria-label="whyLocalStays(branch) ? `Delete ${branch.name}` : deleteLabel(branch.name)"
+          :title="whyLocalStays(branch) ?? deleteLabel(branch.name)"
           :class="[iconButton, 'mr-1 flex-none']"
           :disabled="busy || whyLocalStays(branch) !== null"
           @click="$emit('delete', { kind: 'local', name: branch.name })"
@@ -170,7 +177,7 @@ const checkoutButton =
             :id="hashId('remote', index)"
             data-testid="branch-hash"
             aria-hidden="true"
-            :class="hashLabel"
+            :class="[hashLabel, '@max-[160px]:hidden']"
             class="ml-auto"
             :title="branch.tipHash"
           >
@@ -190,8 +197,8 @@ const checkoutButton =
         <button
           v-if="offersDelete(branch.name)"
           type="button"
-          :aria-label="`Delete ${branch.name}`"
-          :title="whyRemoteStays(branch) ?? `Delete ${branch.name}`"
+          :aria-label="whyRemoteStays(branch) ? `Delete ${branch.name}` : deleteLabel(branch.name)"
+          :title="whyRemoteStays(branch) ?? deleteLabel(branch.name)"
           :class="[iconButton, 'mr-1 flex-none']"
           :disabled="busy || whyRemoteStays(branch) !== null"
           @click="$emit('delete', { kind: 'remote', name: branch.name })"

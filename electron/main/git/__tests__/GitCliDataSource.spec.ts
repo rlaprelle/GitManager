@@ -876,6 +876,40 @@ describe('GitCliDataSource deleting branches', () => {
     })
   })
 
+  describe('whose remote’s default branch isn’t the one known here', () => {
+    /** origin would take its default branch's deletion, so only the app stands in the way. */
+    async function withLenientOrigin() {
+      const repository = await checkoutRepository()
+      const origin = originOf(fixtures, repository.name)
+      await gitInFixture(fixtures, origin, 'config', 'receive.denyDeleteCurrent', 'ignore')
+      return { ...repository, origin }
+    }
+
+    it('refuses the one it was renamed to on the server, which a fetch doesn’t tell', async () => {
+      const { source, folder, origin } = await withLenientOrigin()
+      await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', 'main')
+      await gitInFixture(fixtures, origin, 'symbolic-ref', 'HEAD', 'refs/heads/feature/remote')
+      await expect(deleteAsPreviewed(source, remoteBranch)).rejects.toThrow(
+        'origin/feature/remote is its remote’s default branch, which can’t be deleted here',
+      )
+      expect(await refsIn(origin, 'refs/heads/feature/remote')).toHaveLength(1)
+    })
+
+    it('isn’t misled by another remote whose name starts the same', async () => {
+      const { source, folder, origin } = await withLenientOrigin()
+      // Set up by hand: newer git won't add a remote named inside another.
+      await gitInFixture(fixtures, folder, 'config', 'remote.team.url', origin)
+      await gitInFixture(fixtures, folder, 'config', 'remote.team/sub.url', origin)
+      await gitInFixture(fixtures, folder, 'update-ref', 'refs/remotes/team/main', 'refs/remotes/origin/main')
+      await gitInFixture(fixtures, folder, 'update-ref', 'refs/remotes/team/sub/main', 'refs/remotes/origin/main')
+      await gitInFixture(fixtures, folder, 'symbolic-ref', 'refs/remotes/team/sub/HEAD', 'refs/remotes/team/sub/main')
+      await expect(deleteAsPreviewed(source, { kind: 'remote', name: 'team/main' })).rejects.toThrow(
+        'team/main is its remote’s default branch, which can’t be deleted here',
+      )
+      expect(await refsIn(origin, 'refs/heads/main')).toHaveLength(1)
+    })
+  })
+
   it('passes on the remote’s reason for refusing', async () => {
     const { source, name } = await checkoutRepository()
     await gitInFixture(fixtures, originOf(fixtures, name), 'config', 'receive.denyDeletes', 'true')

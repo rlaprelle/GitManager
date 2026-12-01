@@ -64,6 +64,14 @@ describe('BranchList', () => {
       expect(why(mountList('origin/main'))).toEqual([true, 'origin/main is its remote’s default branch, which can’t be deleted here'])
     })
 
+    it('says so while a branch is being deleted', () => {
+      const wrapper = mountList('main', { busy: true, deleting: true })
+      const button = wrapper.get('button[aria-label="Deleting main…"]')
+      expect(button.attributes()).toMatchObject({ title: 'Deleting main…', disabled: '' })
+      // The checked-out branch isn't the one going.
+      expect(deleteButtons(mountList(undefined, { busy: true, deleting: true }))[0]!.attributes('title')).toContain('is checked out')
+    })
+
     it('is disabled while an operation runs, and hidden where the host can’t delete', () => {
       expect(deleteButtons(mountList('main', { busy: true }))[0]!.attributes('disabled')).toBeDefined()
       expect(deleteButtons(mountList('main', { canDelete: false }))).toHaveLength(0)

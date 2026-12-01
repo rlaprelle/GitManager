@@ -457,7 +457,7 @@ function deletableTip(repo: SampleRepository, { kind, name }: ListedBranch): str
   return found.tipHash
 }
 
-/** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch. */
+/** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch, which isn't one of them. */
 function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<string> {
   const everyBranch = (['local', 'remote'] as const).flatMap((kind) =>
     listedBranches(repo, kind).map(({ name, tipHash }) => ({ kind, name, tipHash })),
@@ -473,8 +473,10 @@ function localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | 
   const name = localNameOf(remote.name, SAMPLE_REMOTES)
   const local = repo.localBranches.find((candidate) => candidate.name === name)
   if (!local) return null
-  const commitsLost = commitsOnlyOn(repo, remote, { kind: 'local', name: local.name }).size
-  return { name: local.name, tipHash: local.tipHash, checkedOut: local.name === repo.currentBranch, commitsLost }
+  const checkedOut = local.name === repo.currentBranch
+  // HEAD keeps a checked-out branch's commits, and it can't be deleted anyway.
+  const commitsLost = checkedOut ? 0 : commitsOnlyOn(repo, remote, { kind: 'local', name: local.name }).size
+  return { name: local.name, tipHash: local.tipHash, checkedOut, commitsLost }
 }
 
 /** Takes a branch off the sample remote; its local copy then has nothing to be ahead of or behind. */

@@ -51,7 +51,7 @@ describe('DeleteBranchDialog', () => {
     const dialog = mountDialog(pending())
     expect((dialog.get('dialog').element as HTMLDialogElement).open).toBe(true)
     expect(dialog.get('h2').text()).toBe('Delete origin/feature/x?')
-    expect(textOf(dialog)).toContain('This deletes feature/x on origin, for everyone who uses it. It can’t be undone from here.')
+    expect(textOf(dialog)).toContain('This deletes origin/feature/x on the remote itself, for everyone who uses it. It can’t be undone from here.')
     expect(dialog.find('input').exists()).toBe(false)
     expect(lost(dialog).exists()).toBe(false)
     expect(mergeLost(dialog).exists()).toBe(false)

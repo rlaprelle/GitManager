@@ -100,8 +100,12 @@ describe('MockGitDataSource deleting branches', () => {
   })
 
   it('counts what deleting both a remote branch and its local copy would lose', async () => {
-    const preview = await new MockGitDataSource().previewDelete('inventory', originStock)
-    expect(preview).toMatchObject({ commitsLost: 0, localCopy: { name: stock.name, checkedOut: true, commitsLost: 3 } })
+    const source = new MockGitDataSource()
+    const copyOf = async () => (await source.previewDelete('inventory', originStock)).localCopy
+    // Nothing while it's checked out: HEAD keeps the commits.
+    expect(await copyOf()).toMatchObject({ name: stock.name, checkedOut: true, commitsLost: 0 })
+    await source.checkout('inventory', { local: 'main' })
+    expect(await copyOf()).toMatchObject({ name: stock.name, checkedOut: false, commitsLost: 3 })
   })
 
   it('leaves the local copy of a deleted remote branch ahead of nothing', async () => {

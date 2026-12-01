@@ -115,6 +115,20 @@ test.describe('deleting a branch', () => {
     await expect(branch(page, 'bugfix/sku-null-check')).toHaveCount(0)
   })
 
+  test('the checked-out branch’s name can be read beside its badge and bin, at the smallest desktop size too', async ({ page }) => {
+    const row = sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })
+    for (const size of [
+      { width: 1440, height: 900 },
+      { width: 1024, height: 640 },
+    ]) {
+      await page.setViewportSize(size)
+      await expect(deleteButton(page, 'feature/stock-reservations')).toBeVisible()
+      await expect(row.getByTestId('branch-hash')).toBeHidden()
+      const name = await row.getByTitle('feature/stock-reservations').boundingBox()
+      expect(name!.width, `${size.width} wide`).toBeGreaterThan(50)
+    }
+  })
+
   test('at the smallest desktop size the selected row shows its branch’s name beside its buttons, rather than the hash', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 640 })
     const row = branch(page, 'bugfix/sku-null-check')

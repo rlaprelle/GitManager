@@ -83,10 +83,8 @@ export function useDeleteFlow(host: DeleteFlowHost) {
     const { preview } = pending
     await host.runOperation('deleteBranch', `Deleting ${preview.branch.name}…`, async (repo) => {
       pendingDelete.value = null
-      const copy = copyOf(preview)
       // The remote one first: the server may refuse it, and then the local copy must stay.
-      const requests = alsoLocal && copy && preview.localCopy ? [preview, { branch: copy, tipHash: preview.localCopy.tipHash }] : [preview]
-      await deleteAll(repo, pending, requests)
+      await deleteAll(repo, pending, alsoLocal ? [preview, ...copyRequest(preview)] : [preview])
     })
   }
 
@@ -147,6 +145,12 @@ function needsAnswer({ preview, savedMerge }: PendingDelete): boolean {
 
 function copyOf({ localCopy }: DeletePreview): ListedBranch | null {
   return localCopy && { kind: 'local', name: localCopy.name }
+}
+
+/** The delete of the local copy, if there is one that can go: a checked-out one can't. */
+function copyRequest({ localCopy }: DeletePreview): DeleteBranchRequest[] {
+  if (!localCopy || localCopy.checkedOut) return []
+  return [{ branch: { kind: 'local', name: localCopy.name }, tipHash: localCopy.tipHash }]
 }
 
 /**

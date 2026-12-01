@@ -306,6 +306,7 @@ onUnmounted(() => {
             :checkoutable-remotes="checkoutableRemotes"
             :busy="operationRunning"
             :switching="runningOperation === 'checkout'"
+            :deleting="runningOperation === 'deleteBranch'"
             :can-create-branch="canCreateBranch"
             :can-delete="canDelete"
             @select="selectBranch"

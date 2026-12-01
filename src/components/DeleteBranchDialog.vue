@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import type { PendingDelete } from '@/composables/deleteFlow'
 import { pluralize, shortHash } from '@/lib/format'
-import { splitRemoteBranch } from '@/lib/refs'
 import ConfirmDialog from './ConfirmDialog.vue'
 
 const props = defineProps<{
@@ -20,8 +19,7 @@ const preview = computed(() => props.pending?.preview ?? null)
 const name = computed(() => preview.value?.branch.name ?? '')
 const localCopy = computed(() => preview.value?.localCopy ?? null)
 
-/** The branch's name on the remote and the remote's, for a remote branch. */
-const onRemote = computed(() => (preview.value?.branch.kind === 'remote' ? splitRemoteBranch(name.value) : null))
+const isRemote = computed(() => preview.value?.branch.kind === 'remote')
 
 /** Never carried over from one branch to the next: deleting the copy is asked for each time. */
 const alsoLocal = ref(false)
@@ -38,8 +36,6 @@ const oldTips = computed(() => {
   const tips = [preview.value?.tipHash, alsoLocal.value ? localCopy.value?.tipHash : undefined]
   return [...new Set(tips.filter((tip) => tip !== undefined))].map(shortHash).join(' and ')
 })
-
-const mono = 'font-mono text-gm-text'
 </script>
 
 <template>
@@ -51,9 +47,9 @@ const mono = 'font-mono text-gm-text'
     @cancel="emit('cancel')"
   >
     <div class="flex flex-col gap-3 wrap-anywhere">
-      <p v-if="onRemote" class="m-0">
-        This deletes <span :class="mono">{{ onRemote.branch }}</span> on <span :class="mono">{{ onRemote.remote }}</span
-        >, for everyone who uses it. It can’t be undone from here.
+      <p v-if="isRemote" class="m-0">
+        This deletes <span class="font-mono text-gm-text">{{ name }}</span> on the remote itself, for everyone who uses it. It
+        can’t be undone from here.
       </p>
       <div v-if="localCopy">
         <label class="flex items-center gap-2" :class="localCopy.checkedOut ? 'text-gm-disabled' : 'cursor-pointer text-gm-text'">
