@@ -36,10 +36,29 @@ const commitChoice = ref<string | null>(null)
 const nameTouched = ref(false)
 
 const nameProblem = computed(() => branchNameProblem(name.value, props.branches))
+/** Each kind of start is offered only when there is something to choose. */
+const hasBranches = computed(() => props.branches.local.length + props.branches.remote.length > 0)
+const hasCommits = computed(() => props.commits.length > 0)
+
+/**
+ * The chosen start, while the repository still has it. A refresh (the window regaining focus) can take
+ * the chosen branch or commit away while the dialog is open: Create then waits for another choice,
+ * rather than letting git refuse it.
+ */
 const start = computed<BranchStart | null>(() => {
-  if (startKind.value === 'branch') return branchChoice.value
-  return commitChoice.value === null ? null : { kind: 'commit', hash: commitChoice.value }
+  if (startKind.value === 'branch') {
+    const choice = branchChoice.value
+    return choice !== null && isListed(choice) ? choice : null
+  }
+  const hash = commitChoice.value
+  return hash !== null && props.commits.some((commit) => commit.hash === hash) ? { kind: 'commit', hash } : null
 })
+
+function isListed(choice: BranchChoice): boolean {
+  const listed = choice.kind === 'local' ? props.branches.local : props.branches.remote
+  return listed.some((branch) => branch.name === choice.name)
+}
+
 const canCreate = computed(() => !props.creating && nameProblem.value === null && start.value !== null)
 
 /** Every branch the dropdown offers, local ones first, as the dropdown lists them. */
@@ -109,7 +128,8 @@ const select =
   'box-border h-9 min-w-0 flex-auto rounded-lg border border-gm-line-input bg-gm-code px-2 font-mono text-[12px] text-gm-text disabled:text-gm-disabled'
 const label = 'flex flex-col gap-1.5 text-[12px] text-gm-soft'
 const radioRow = 'flex items-center gap-3'
-const radioLabel = 'flex w-[76px] flex-none cursor-pointer items-center gap-2 text-[13px] text-gm-text'
+const radioLabel =
+  'flex w-[76px] flex-none cursor-pointer items-center gap-2 text-[13px] text-gm-text has-[:disabled]:cursor-default has-[:disabled]:text-gm-disabled'
 const secondaryButton =
   'inline-flex h-9 flex-none cursor-pointer items-center gap-2 rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled'
 </script>
@@ -152,13 +172,21 @@ const secondaryButton =
           <legend class="mb-1.5 p-0 text-[12px] text-gm-soft">Start from</legend>
           <div :class="radioRow">
             <label :class="radioLabel">
-              <input v-model="startKind" type="radio" name="new-branch-start" value="branch" class="accent-gm-accent" />
+              <input
+                v-model="startKind"
+                type="radio"
+                name="new-branch-start"
+                value="branch"
+                class="accent-gm-accent"
+                :disabled="!hasBranches"
+              />
               Branch
             </label>
             <select
               v-model="branchChoice"
               aria-label="Branch to start from"
               :class="select"
+              :disabled="!hasBranches"
               @change="startKind = 'branch'"
             >
               <optgroup v-if="branches.local.length" label="Local">
@@ -175,10 +203,23 @@ const secondaryButton =
           </div>
           <div :class="radioRow">
             <label :class="radioLabel">
-              <input v-model="startKind" type="radio" name="new-branch-start" value="commit" class="accent-gm-accent" />
+              <input
+                v-model="startKind"
+                type="radio"
+                name="new-branch-start"
+                value="commit"
+                class="accent-gm-accent"
+                :disabled="!hasCommits"
+              />
               Commit
             </label>
-            <select v-model="commitChoice" aria-label="Commit to start from" :class="select" @change="startKind = 'commit'">
+            <select
+              v-model="commitChoice"
+              aria-label="Commit to start from"
+              :class="select"
+              :disabled="!hasCommits"
+              @change="startKind = 'commit'"
+            >
               <option v-for="commit in commits" :key="commit.hash" :value="commit.hash">
                 {{ shortHash(commit.hash) }} · {{ commit.message }}
               </option>

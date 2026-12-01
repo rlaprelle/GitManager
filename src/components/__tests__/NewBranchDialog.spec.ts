@@ -153,13 +153,42 @@ describe('NewBranchDialog', () => {
     expect(selectedText(branchSelect(wrapper))).toBe('origin/release/2.4')
   })
 
-  it('won’t create a branch with nowhere to start', async () => {
+  it('won’t create a branch with nowhere to start, offering neither kind of start', async () => {
     const wrapper = await mountDialog({ currentBranch: '', selectedCommit: null, commits: [], branches: { local: [], remote: [] } })
     await nameInput(wrapper).setValue('topic')
-    expect(button(wrapper, 'Create branch').attributes('disabled')).toBeDefined()
-    await radio(wrapper, 'branch').setValue(true)
+    for (const control of [radio(wrapper, 'branch'), branchSelect(wrapper), radio(wrapper, 'commit'), commitSelect(wrapper)]) {
+      expect(control.attributes('disabled')).toBeDefined()
+    }
     expect(button(wrapper, 'Create branch').attributes('disabled')).toBeDefined()
     expect(await submit(wrapper)).toBeUndefined()
+  })
+
+  it('offers only the kind of start there is something to choose from', async () => {
+    const noBranches = await mountDialog({ currentBranch: '', branches: { local: [], remote: [] } })
+    expect(radio(noBranches, 'branch').attributes('disabled')).toBeDefined()
+    expect(branchSelect(noBranches).attributes('disabled')).toBeDefined()
+    expect(radio(noBranches, 'commit').attributes('disabled')).toBeUndefined()
+
+    const noCommits = await mountDialog({ selectedCommit: null, commits: [] })
+    expect(radio(noCommits, 'commit').attributes('disabled')).toBeDefined()
+    expect(commitSelect(noCommits).attributes('disabled')).toBeDefined()
+    expect(radio(noCommits, 'branch').attributes('disabled')).toBeUndefined()
+  })
+
+  it('waits for another choice when a refresh takes the chosen branch or commit away', async () => {
+    const wrapper = await mountDialog()
+    await nameInput(wrapper).setValue('topic')
+    await wrapper.setProps({ branches: { local: BRANCHES.local.slice(1), remote: BRANCHES.remote } })
+    expect(button(wrapper, 'Create branch').attributes('disabled')).toBeDefined()
+    expect(await submit(wrapper)).toBeUndefined()
+    await choose(branchSelect(wrapper), 'feature/login')
+    expect(button(wrapper, 'Create branch').attributes('disabled')).toBeUndefined()
+
+    await choose(commitSelect(wrapper), 'bbbbbbb · Older')
+    await wrapper.setProps({ commits: [COMMITS[0]!, COMMITS[2]!] })
+    expect(button(wrapper, 'Create branch').attributes('disabled')).toBeDefined()
+    await choose(commitSelect(wrapper), 'ccccccc · Oldest')
+    expect(await submit(wrapper)).toEqual([[{ name: 'topic', start: { kind: 'commit', hash: 'ccccccc3333' }, checkout: true }]])
   })
 
   it('says what is wrong with the name as it is typed, and won’t create until it is right', async () => {
