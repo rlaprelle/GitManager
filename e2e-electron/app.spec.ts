@@ -686,6 +686,75 @@ test.describe('checking out branches', () => {
   })
 })
 
+test.describe('creating branches', () => {
+  let repo: string
+  let repositories = 0
+  const dialog = () => window.getByRole('dialog', { name: 'New branch' })
+  const headInGit = async () => (await fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).trim()
+  const tipInGit = async (ref: string) => (await fixtureGit(repo, 'rev-parse', ref)).trim()
+
+  test.beforeEach(async () => {
+    repo = await createRepositoryWithRemote(fixtures, `new-branch-e2e-${++repositories}`)
+  })
+
+  async function openDialog(): Promise<void> {
+    await expect(diffViewer()).toContainText('Changes in')
+    await sidebar().getByRole('button', { name: 'New branch…' }).click()
+    await expect(dialog()).toBeVisible()
+  }
+
+  test('creates a branch from a remote branch and switches to it, tracking nothing', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByLabel('Branch to start from').selectOption({ label: 'origin/feature/remote' })
+    await dialog().getByLabel('Branch name').fill('feature/next')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog()).toBeHidden()
+    await expect(status()).toHaveText('Switched to a new branch feature/next, from origin/feature/remote')
+    await expect(window.getByTestId('header-branch')).toHaveText('feature/next')
+    await expect(sidebar().getByRole('button', { name: /^feature\/next\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(await headInGit()).toBe('feature/next')
+    expect(await tipInGit('refs/heads/feature/next')).toBe(await tipInGit('refs/remotes/origin/feature/remote'))
+    await expect(fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'feature/next@{upstream}')).rejects.toThrow()
+  })
+
+  test('creates a branch at an older commit without switching', async () => {
+    const first = (await fixtureGit(repo, 'rev-list', '--max-parents=0', 'HEAD')).trim()
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByRole('radio', { name: 'Commit' }).check()
+    await dialog().getByLabel('Commit to start from').selectOption(first)
+    await dialog().getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+    await dialog().getByLabel('Branch name').fill('from-the-start')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(status()).toHaveText(`Created from-the-start from ${first.slice(0, 7)}`)
+    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    await expect(diffViewer()).toContainText(`Changes in ${first.slice(0, 7)}`)
+    expect(await tipInGit('refs/heads/from-the-start')).toBe(first)
+    expect(await headInGit()).toBe('main')
+  })
+
+  test('a switch git refuses keeps the dialog open with the reason, and creates nothing', async () => {
+    await commitInFixture(fixtures, repo, 'shared.txt', 'on main\n', 'Add shared on main')
+    await writeFile(join(repo, 'shared.txt'), 'edited\n')
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByLabel('Branch to start from').selectOption({ label: 'feature/local' })
+    await dialog().getByLabel('Branch name').fill('topic')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog().getByRole('alert')).toHaveText(
+      'your changes to shared.txt would be overwritten by switching to topic. Commit or stash them first.',
+    )
+    await expect(fixtureGit(repo, 'rev-parse', '--verify', 'refs/heads/topic')).rejects.toThrow()
+    await dialog().getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog()).toBeHidden()
+    expect(await headInGit()).toBe('main')
+  })
+})
+
 // Playwright's key presses reach the page through DevTools, not the window, so Electron's
 // menu shortcuts (Ctrl+R, Ctrl+Shift+I) can't be pressed here; the installer check tries them.
 test.describe('Electron’s default menu and DevTools', () => {

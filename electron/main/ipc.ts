@@ -1,7 +1,16 @@
 import { errorMessage } from '../../src/lib/errorMessage'
 import type { GitDataSource } from '../../src/services/GitDataSource'
 import type { GitStatus, IpcResult } from '../../src/types/bridge'
-import type { CheckoutOptions, CheckoutTarget, CloneRequest, CompareSide, MergeRequest, MergeResolution } from '../../src/types/git'
+import type {
+  BranchStart,
+  CheckoutOptions,
+  CheckoutTarget,
+  CloneRequest,
+  CompareSide,
+  CreateBranchRequest,
+  MergeRequest,
+  MergeResolution,
+} from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
 import type { UpdateChecks } from './updates'
 
@@ -57,6 +66,7 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.Checkout, (repoId, target, options) =>
     source.checkout(text(repoId), checkoutTarget(target), checkoutOptions(options)),
   )
+  handle(IpcChannel.CreateBranch, (repoId, request) => source.createBranch(text(repoId), createBranchRequest(request)))
   handle(IpcChannel.Fetch, (repoId) => source.fetch(text(repoId)))
   handle(IpcChannel.Pull, (repoId, branch) => source.pull(text(repoId), text(branch)))
   handle(IpcChannel.Push, (repoId, branch) => source.push(text(repoId), text(branch)))
@@ -125,6 +135,26 @@ function checkoutOptions(value: unknown): CheckoutOptions {
   const valid = Object.keys(rest).length === 0 && (leaveCommits === undefined || typeof leaveCommits === 'boolean')
   if (!valid) throw new Error('Expected checkout options: { leaveCommits?: boolean }')
   return leaveCommits === undefined ? {} : { leaveCommits }
+}
+
+/** Exactly a name, a start and whether to check it out; the source checks what the name and start say. */
+function createBranchRequest(value: unknown): CreateBranchRequest {
+  const request = plainObject(value)
+  if (request === null || typeof request['checkout'] !== 'boolean') {
+    throw new Error('Expected a branch to create: { name, start, checkout: boolean }')
+  }
+  return { name: text(request['name']), start: branchStart(request['start']), checkout: request['checkout'] }
+}
+
+const NOT_A_BRANCH_START = 'Expected where the branch starts: { kind: "local" | "remote", name } or { kind: "commit", hash }'
+
+/** One kind of start, rebuilt from its checked fields so nothing else reaches the source. */
+function branchStart(value: unknown): BranchStart {
+  const start = plainObject(value)
+  const kind = start?.['kind']
+  if (kind === 'local' || kind === 'remote') return { kind, name: text(start?.['name']) }
+  if (kind === 'commit') return { kind, hash: text(start?.['hash']) }
+  throw new Error(NOT_A_BRANCH_START)
 }
 
 /** Exactly a branch and two commits, as text; the source checks what they say. */

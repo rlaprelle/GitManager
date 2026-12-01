@@ -16,6 +16,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CommitHistory from '@/components/CommitHistory.vue'
 import MergeDialog from '@/components/MergeDialog.vue'
 import MergeResolver from '@/components/merge/MergeResolver.vue'
+import NewBranchDialog from '@/components/NewBranchDialog.vue'
 import NoRepositories from '@/components/NoRepositories.vue'
 import PaneDivider from '@/components/PaneDivider.vue'
 import RepositoryList from '@/components/RepositoryList.vue'
@@ -101,6 +102,11 @@ const {
   push,
   addRepository,
   removeRepository,
+  newBranchDialogOpen,
+  newBranchError,
+  openNewBranchDialog,
+  closeNewBranchDialog,
+  createBranch,
   cloneDialogOpen,
   cloneFolder,
   cloneProgress,
@@ -155,6 +161,8 @@ const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMes
 
 const canCheckout = computed(() => props.operations.includes('checkout'))
 const canClone = computed(() => props.operations.includes('clone'))
+/** A branch needs somewhere to start: a repository with no commits yet has nowhere. */
+const canCreateBranch = computed(() => props.operations.includes('createBranch') && commits.value.length > 0)
 
 const compareView = computed(() => ({
   leftSide: leftSide.value,
@@ -292,9 +300,11 @@ onUnmounted(() => {
             :checkoutable-remotes="checkoutableRemotes"
             :busy="operationRunning"
             :switching="runningOperation === 'checkout'"
+            :can-create-branch="canCreateBranch"
             @select="selectBranch"
             @checkout="checkoutBranch"
             @checkout-remote="checkoutRemoteBranch"
+            @new-branch="openNewBranchDialog"
           />
         </nav>
 
@@ -373,6 +383,18 @@ onUnmounted(() => {
         git’s reflog will still have {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, and only for a while.
         To keep {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, create a branch first.
       </ConfirmDialog>
+
+      <NewBranchDialog
+        :open="newBranchDialogOpen"
+        :creating="runningOperation === 'createBranch'"
+        :error="newBranchError"
+        :branches="branches"
+        :commits="commits"
+        :current-branch="currentBranch"
+        :selected-commit="commit?.hash ?? null"
+        @create="createBranch"
+        @close="closeNewBranchDialog"
+      />
 
       <MergeDialog
         :state="mergeDialog"

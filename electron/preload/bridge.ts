@@ -48,6 +48,7 @@ export function createBridge(ipc: IpcRendererLike): GitManagerBridge {
       cancelClone: () => call(IpcChannel.CancelClone),
       onCloneProgress: (listener) => subscribe(IpcEvent.CloneProgress, listener),
       checkout: (repoId, target, options) => call(IpcChannel.Checkout, repoId, target, options),
+      createBranch: (repoId, request) => call(IpcChannel.CreateBranch, repoId, request),
       fetch: (repoId) => call(IpcChannel.Fetch, repoId),
       pull: (repoId, branch) => call(IpcChannel.Pull, repoId, branch),
       push: (repoId, branch) => call(IpcChannel.Push, repoId, branch),

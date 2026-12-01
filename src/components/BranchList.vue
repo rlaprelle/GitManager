@@ -19,11 +19,13 @@ const props = withDefaults(
     busy?: boolean
     /** True while a checkout runs: Checkout says so. */
     switching?: boolean
+    /** False hides New branch (a host that can't create one, or a repository with nothing to start it from). */
+    canCreateBranch?: boolean
   }>(),
-  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false },
+  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, canCreateBranch: true },
 )
 
-defineEmits<{ select: [name: string]; checkout: [name: string]; checkoutRemote: [name: string] }>()
+defineEmits<{ select: [name: string]; checkout: [name: string]; checkoutRemote: [name: string]; newBranch: [] }>()
 
 /** Checkout shows on the selected branch only, so switching always takes a deliberate second click. */
 function offersLocalCheckout(name: string): boolean {
@@ -46,13 +48,29 @@ const hashLabel = 'flex-none font-mono text-[11px] text-gm-subtle'
 const listId = useId()
 const hashId = (side: 'local' | 'remote', index: number) => `${listId}-${side}-hash-${index}`
 
+const headerButton =
+  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-transparent'
+
 const checkoutButton =
   'mr-1 h-7 flex-none cursor-pointer rounded-md border border-gm-checkout-line bg-gm-checkout px-2.5 text-[12px] text-gm-chip-text disabled:cursor-default disabled:text-gm-disabled'
 </script>
 
 <template>
   <section class="min-h-0 flex-auto overflow-auto border-t border-gm-line px-2 py-3 max-[860px]:max-h-[440px]">
-    <h2 class="m-0 px-2 pb-2 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>
+    <div class="flex items-center justify-between px-2 pb-2">
+      <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>
+      <button
+        v-if="canCreateBranch"
+        type="button"
+        aria-label="New branch…"
+        title="Create a new branch"
+        :class="headerButton"
+        :disabled="busy"
+        @click="$emit('newBranch')"
+      >
+        <GmIcon name="plus" />
+      </button>
+    </div>
 
     <h3 v-if="localBranches.length" class="mt-1 mb-1 px-2 text-[12px] font-semibold text-gm-soft">Local</h3>
     <div class="flex flex-col gap-0.5">

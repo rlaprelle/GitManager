@@ -2,6 +2,7 @@ import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositor
 import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { SampleCommit, SampleRepository } from '@/data/sampleTypes'
 import { localNameOf, switchedMessage } from '@/lib/checkout'
+import { branchNameProblem, createdBranchMessage } from '@/lib/newBranch'
 import { CLONE_CANCELLED, cloneUrlProblem, folderNameProblem } from '@/lib/clone'
 import { invertHunks } from '@/lib/diff'
 import {
@@ -21,9 +22,11 @@ import type {
   CheckoutResult,
   CheckoutTarget,
   CloneProgress,
+  BranchStart,
   CloneRequest,
   CompareSide,
   ConflictFile,
+  CreateBranchRequest,
   FileChange,
   HistoryPage,
   Hunk,
@@ -226,6 +229,31 @@ export class MockGitDataSource implements GitDataSource {
     return { kind: 'switched', branch: name, message: switchedMessage(name, repo.changedFileCount, remote.name) }
   }
 
+  /** Adds the branch, labelled on its start commit; the samples have no detached HEAD, so a switch never leaves commits. */
+  async createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    const problem = branchNameProblem(request.name, { local: repo.localBranches, remote: repo.remoteBranches })
+    if (problem) throw new Error(problem)
+    const tipHash = this.startCommit(repo, request.start)
+    repo.localBranches.push({ name: request.name, ahead: 0, behind: 0, tipHash })
+    labelAsLocal(repo, request.name, tipHash)
+    if (request.checkout) repo.currentBranch = request.name
+    const carried = request.checkout ? repo.changedFileCount : 0
+    return { message: createdBranchMessage(request.name, request.start, request.checkout, carried) }
+  }
+
+  /** The commit a new branch starts at: a listed branch's tip, or a commit the sample history has. */
+  private startCommit(repo: SampleRepository, start: BranchStart): string {
+    if (start.kind === 'commit') {
+      if (!repo.commits.some((commit) => commit.hash === start.hash)) throw new Error(`Unknown commit: ${start.hash}`)
+      return start.hash
+    }
+    const listed = start.kind === 'local' ? repo.localBranches : repo.remoteBranches
+    const branch = listed.find((candidate) => candidate.name === start.name)
+    if (!branch) throw new Error(`Unknown branch: ${start.name}`)
+    return branch.tipHash
+  }
+
   /** The sample remote never has anything new. */
   async fetch(repoId: string): Promise<OperationResult> {
     this.repository(repoId).lastFetch = new Date().toISOString()
@@ -400,5 +428,14 @@ function moveLabel(repo: SampleRepository, label: string, hash: string): void {
   for (const commit of repo.commits) {
     commit.refs = commit.refs.filter((ref) => ref !== label)
     if (commit.hash === hash) commit.refs.push(label)
+  }
+}
+
+/** Adds a local branch's label to the commit `hash`, after its other local labels, as real git's source orders them. */
+function labelAsLocal(repo: SampleRepository, label: string, hash: string): void {
+  const localNames = new Set(repo.localBranches.map((branch) => branch.name))
+  for (const commit of repo.commits.filter((candidate) => candidate.hash === hash)) {
+    const firstRemote = commit.refs.findIndex((ref) => !localNames.has(ref))
+    commit.refs.splice(firstRemote < 0 ? commit.refs.length : firstRemote, 0, label)
   }
 }

@@ -137,6 +137,27 @@ describe('BranchList', () => {
   })
 })
 
+describe('BranchList’s New branch button', () => {
+  const newBranchButton = (wrapper: ReturnType<typeof mountList>) => wrapper.find('button[aria-label="New branch…"]')
+
+  it('asks for a new branch', async () => {
+    const wrapper = mountList()
+    await newBranchButton(wrapper).trigger('click')
+    expect(wrapper.emitted('newBranch')).toEqual([[]])
+  })
+
+  it('is disabled while an operation runs', async () => {
+    const wrapper = mountList('main', { busy: true })
+    expect(newBranchButton(wrapper).attributes('disabled')).toBeDefined()
+    await newBranchButton(wrapper).trigger('click')
+    expect(wrapper.emitted('newBranch')).toBeUndefined()
+  })
+
+  it('isn’t there when the host can’t create a branch, or there is nothing to start one from', () => {
+    expect(newBranchButton(mountList('main', { canCreateBranch: false })).exists()).toBe(false)
+  })
+})
+
 describe('BranchList with no branches yet', () => {
   it('leaves out the Local and Remote headings when there is nothing under them', () => {
     const wrapper = mount(BranchList, {

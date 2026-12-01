@@ -34,6 +34,7 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCl
   chooseCloneFolder: [],
   cancelClone: [],
   checkout: ['repo', { remote: 'origin/feature' }, { leaveCommits: true }],
+  createBranch: ['repo', { name: 'topic', start: { kind: 'commit', hash: HASH }, checkout: true }],
   fetch: ['repo'],
   pull: ['repo', 'main'],
   push: ['repo', 'main'],

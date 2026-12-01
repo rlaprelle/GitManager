@@ -470,6 +470,80 @@ describe('App', () => {
     })
   })
 
+  describe('creating a branch', () => {
+    function stubDialogs() {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.setAttribute('open', '')
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute('open')
+      })
+    }
+
+    const newBranchDialog = (wrapper: Awaited<ReturnType<typeof mountApp>>) => wrapper.get('dialog[aria-labelledby="new-branch-title"]')
+
+    it('creates a branch from the sidebar’s New branch button, switches to it and selects it', async () => {
+      stubDialogs()
+      const wrapper = await mountApp()
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      const dialog = newBranchDialog(wrapper)
+      expect(dialog.attributes('open')).toBeDefined()
+      await dialog.get('input[type="text"]').setValue('topic')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+
+      expect(dialog.attributes('open')).toBeUndefined()
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('topic')
+      expect(statusText(wrapper)).toBe(
+        'Switched to a new branch topic, from feature/stock-reservations; 3 uncommitted changes came along',
+      )
+      expect(branchRow(wrapper, 'topic').attributes('aria-pressed')).toBe('true')
+    })
+
+    it('starts the branch from the commit selected in the history, and shows a refusal in the dialog', async () => {
+      stubDialogs()
+      const wrapper = await mountApp()
+      await buttonByText(wrapper, 'Reserve stock at checkout').trigger('click')
+      await flushPromises()
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      const dialog = newBranchDialog(wrapper)
+      await dialog.get('input[type="radio"][value="commit"]').setValue(true)
+      await dialog.get('input[type="checkbox"]').setValue(false)
+      await dialog.get('input[type="text"]').setValue('topic')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Created topic from 4e7b0d9')
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('feature/stock-reservations')
+
+      // The source refuses what the dialog can't know about: here, a name taken since it opened.
+      const source = new MockGitDataSource()
+      source.createBranch = async () => {
+        throw new Error('A local branch topic already exists')
+      }
+      const refusing = await mountApp(source)
+      await refusing.get('button[aria-label="New branch…"]').trigger('click')
+      await newBranchDialog(refusing).get('input[type="text"]').setValue('topic')
+      await newBranchDialog(refusing).get('form').trigger('submit')
+      await flushPromises()
+      expect(newBranchDialog(refusing).attributes('open')).toBeDefined()
+      expect(newBranchDialog(refusing).get('[role="alert"]').text()).toBe('A local branch topic already exists')
+      await newBranchDialog(refusing).findAll('button').find((button) => button.text() === 'Cancel')!.trigger('click')
+      expect(newBranchDialog(refusing).attributes('open')).toBeUndefined()
+    })
+
+    it('offers New branch only on a host that creates branches, in a repository with commits', async () => {
+      const without = mount(App, {
+        props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },
+      })
+      await flushPromises()
+      expect(without.find('button[aria-label="New branch…"]').exists()).toBe(false)
+
+      const source = new MockGitDataSource()
+      source.getHistory = async () => ({ commits: [], hasMore: false })
+      expect((await mountApp(source)).find('button[aria-label="New branch…"]').exists()).toBe(false)
+    })
+  })
+
   describe('resizable panes', () => {
     afterEach(() => localStorage.clear())
 

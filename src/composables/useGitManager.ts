@@ -7,6 +7,7 @@ import type {
   CloneRequest,
   Commit,
   CompareSide,
+  CreateBranchRequest,
   FileChange,
   HistoryPage,
   Hunk,
@@ -108,6 +109,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const cloneError = ref<string | null>(null)
   /** Cancel was pressed before the source had started the clone (it waits for a refresh first). */
   let cloneCancelRequested = false
+
+  const newBranchDialogOpen = ref(false)
+  /** Why the last attempt to create a branch failed, shown in the dialog so the user can correct it. */
+  const newBranchError = ref<string | null>(null)
 
   const compareOpen = ref(false)
   const leftSide = ref<CompareChoice>(workingTreeChoice(options.comparePaths.left))
@@ -223,6 +228,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
     pendingCheckout.value = null
+    resetNewBranchDialog()
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
     resetCommitView()
@@ -532,6 +538,63 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     pendingCheckout.value = { target, branch, destination: destinationOf(target), commitsLeft }
     // The dialog that opens asks the question; this is its line in the commentary.
     report.info(`Switching to ${branch} would leave ${pluralize(commitsLeft, 'commit', 'commits')} on no branch`)
+  }
+
+  // ---- creating a branch ----
+
+  function openNewBranchDialog(): void {
+    if (operationRunning.value) return
+    newBranchError.value = null
+    newBranchDialogOpen.value = true
+  }
+
+  /**
+   * The dialog belongs to the repository it was opened over: opening another (a refresh can, when the
+   * open one has gone) or closing the last closes it, so it never shows one repository's branches over another.
+   */
+  function resetNewBranchDialog(): void {
+    newBranchDialogOpen.value = false
+    newBranchError.value = null
+  }
+
+  /** Closes the dialog, unless its branch is being created. */
+  function closeNewBranchDialog(): void {
+    if (runningOperation.value === 'createBranch') return
+    newBranchDialogOpen.value = false
+  }
+
+  /**
+   * Creates the branch (and switches to it, when asked), closes the dialog, reloads what changed and
+   * selects the new branch. A failure stays in the dialog, which is where the user is looking.
+   */
+  async function createBranch(request: CreateBranchRequest): Promise<void> {
+    await runOperation('createBranch', `Creating ${request.name}…`, async (repo) => {
+      newBranchError.value = null
+      try {
+        await refreshInFlight
+        const { message } = await source.createBranch(repo.id, request)
+        newBranchDialogOpen.value = false
+        if (request.checkout) repo.currentBranch = request.name
+        report.info(message)
+      } catch (error) {
+        const reason = errorMessage(error)
+        report.failure(`Failed: ${reason}`, { ...about(repo), alreadyShown: true })
+        newBranchError.value = reason
+        return
+      }
+      await reload()
+      await showNewBranch(request.name)
+    })
+  }
+
+  /** Selects a branch just created, and its tip commit when the history has it. */
+  async function showNewBranch(name: string): Promise<void> {
+    selectedBranch.value = name
+    const tipHash = tipHashOf(name)
+    const tipIndex = commits.value.findIndex((candidate) => candidate.hash === tipHash)
+    if (tipIndex < 0 || tipIndex === selectedCommitIndex.value) return
+    resetCommitView(tipIndex)
+    await openCommit()
   }
 
   async function fetchRemote(): Promise<void> {
@@ -849,6 +912,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedBranch.value = null
     resetCommitView()
     for (const area of [branchesLoad, historyLoad, filesLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
+    resetNewBranchDialog()
     merging.resetMerge()
   }
 
@@ -940,6 +1004,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     push,
     addRepository,
     removeRepository,
+    newBranchDialogOpen,
+    newBranchError,
+    openNewBranchDialog,
+    closeNewBranchDialog,
+    createBranch,
     cloneDialogOpen,
     cloneFolder,
     cloneProgress,
