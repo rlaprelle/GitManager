@@ -338,6 +338,101 @@ export function describeGitDataSourceContract(
     })
   })
 
+  describe(`${name} follows the GitDataSource contract for deleting a branch`, () => {
+    const currentBranchOf = async ({ source, repoId }: CheckoutSubject) =>
+      (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch!
+    const branchesOf = ({ source, repoId }: CheckoutSubject) => source.getBranches(repoId)
+    const tipOf = (branches: { name: string; tipHash: string }[], branch: string) =>
+      branches.find((candidate) => candidate.name === branch)!.tipHash
+
+    it('previews a local branch, changing nothing', async () => {
+      const subject = await createCheckoutSubject()
+      const before = await branchesOf(subject)
+      const branch = { kind: 'local', name: subject.otherLocal } as const
+      const preview = await subject.source.previewDelete(subject.repoId, branch)
+      // Its remote twin has every one of its commits.
+      expect(preview).toEqual({ branch, tipHash: tipOf(before.local, subject.otherLocal), commitsLost: 0, localCopy: null })
+      expect(await branchesOf(subject)).toEqual(before)
+    })
+
+    it('deletes a local branch, naming its tip, and leaves its remote branch alone', async () => {
+      const subject = await createCheckoutSubject()
+      const before = await branchesOf(subject)
+      const { branch, tipHash } = await subject.source.previewDelete(subject.repoId, { kind: 'local', name: subject.otherLocal })
+      const { message } = await subject.source.deleteBranch(subject.repoId, { branch, tipHash })
+      expect(message).toBe(`Deleted ${subject.otherLocal} (was ${tipHash.slice(0, 7)})`)
+      const after = await branchesOf(subject)
+      expect(after.local).toEqual(before.local.filter((candidate) => candidate.name !== subject.otherLocal))
+      expect(after.remote).toEqual(before.remote)
+      const { commits } = await subject.source.getHistory(subject.repoId, WHOLE_HISTORY)
+      expect(commits.flatMap((commit) => commit.refs)).not.toContain(subject.otherLocal)
+    })
+
+    it('offers a remote branch’s local copy, and says when it’s checked out', async () => {
+      const subject = await createCheckoutSubject()
+      const remote = { kind: 'remote', name: subject.remoteOnly } as const
+      expect((await subject.source.previewDelete(subject.repoId, remote)).localCopy).toBeNull()
+      const localName = subject.remoteOnly.slice('origin/'.length)
+      await subject.source.checkout(subject.repoId, { remote: subject.remoteOnly })
+      const copied = await subject.source.previewDelete(subject.repoId, remote)
+      // HEAD keeps the copy's commits, and it can't be deleted anyway.
+      expect(copied).toMatchObject({
+        commitsLost: 0,
+        localCopy: { name: localName, tipHash: copied.tipHash, checkedOut: true, commitsLost: 0 },
+      })
+      await subject.source.checkout(subject.repoId, { local: subject.otherLocal })
+      expect((await subject.source.previewDelete(subject.repoId, remote)).localCopy?.checkedOut).toBe(false)
+    })
+
+    it('deletes a remote branch and leaves its local copy alone', async () => {
+      const subject = await createCheckoutSubject()
+      await subject.source.checkout(subject.repoId, { remote: subject.remoteOnly })
+      const before = await branchesOf(subject)
+      const { branch, tipHash } = await subject.source.previewDelete(subject.repoId, { kind: 'remote', name: subject.remoteOnly })
+      const { message } = await subject.source.deleteBranch(subject.repoId, { branch, tipHash })
+      expect(message).toBe(`Deleted ${subject.remoteOnly} (was ${tipHash.slice(0, 7)})`)
+      const after = await branchesOf(subject)
+      expect(after.remote).toEqual(before.remote.filter((candidate) => candidate.name !== subject.remoteOnly))
+      expect(after.local).toEqual(before.local)
+    })
+
+    it('refuses, deleting nothing, the checked-out branch, one it doesn’t have, and a repository it doesn’t know', async () => {
+      const subject = await createCheckoutSubject()
+      const before = await branchesOf(subject)
+      const current = await currentBranchOf(subject)
+      const tipHash = tipOf(before.local, current)
+      for (const [branch, refusal] of [
+        [{ kind: 'local', name: current }, `${current} is checked out: check out another branch to delete it`],
+        [{ kind: 'local', name: 'no-such-branch' }, 'Unknown branch: no-such-branch'],
+        [{ kind: 'local', name: subject.remoteOnly }, `Unknown branch: ${subject.remoteOnly}`],
+        [{ kind: 'local', name: '--all' }, 'Unknown branch: --all'],
+        [{ kind: 'remote', name: subject.otherLocal }, `Unknown branch: ${subject.otherLocal}`],
+        [{ kind: 'remote', name: '--mirror' }, 'Unknown branch: --mirror'],
+      ] as const) {
+        await expect(subject.source.previewDelete(subject.repoId, branch), JSON.stringify(branch)).rejects.toThrow(refusal)
+        await expect(subject.source.deleteBranch(subject.repoId, { branch, tipHash }), JSON.stringify(branch)).rejects.toThrow(refusal)
+      }
+      const branch = { kind: 'local', name: subject.otherLocal } as const
+      await expect(subject.source.previewDelete('no-such-repository', branch)).rejects.toThrow()
+      await expect(subject.source.deleteBranch('no-such-repository', { branch, tipHash })).rejects.toThrow()
+      expect(await branchesOf(subject)).toEqual(before)
+    })
+
+    it('refuses to delete a branch that has moved since its preview', async () => {
+      const subject = await createCheckoutSubject()
+      const before = await branchesOf(subject)
+      for (const branch of [
+        { kind: 'local', name: subject.otherLocal },
+        { kind: 'remote', name: subject.remoteOnly },
+      ] as const) {
+        await expect(subject.source.deleteBranch(subject.repoId, { branch, tipHash: '0'.repeat(40) })).rejects.toThrow(
+          `${branch.name} has moved since you asked to delete it. Try again.`,
+        )
+      }
+      expect(await branchesOf(subject)).toEqual(before)
+    })
+  })
+
   describe(`${name} follows the GitDataSource contract for fetch, pull and push`, () => {
     const repositoryOf = async ({ source, repoId }: CheckoutSubject) =>
       (await source.listRepositories()).find((repo) => repo.id === repoId)!

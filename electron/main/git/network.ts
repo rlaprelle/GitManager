@@ -15,7 +15,8 @@ export const STALL_SETTINGS = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowS
 export const SSH_WITH_TIMEOUTS = 'ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
 
 /**
- * How fetch, pull and push run. Unlike other commands, git may sign in: Git Credential Manager
+ * How commands that talk to a remote run (fetch, pull, push, clone, deleting a remote branch).
+ * Unlike in other commands, git may sign in: Git Credential Manager
  * shows its own window for HTTPS (it isn't told GCM_INTERACTIVE=never), and git and ssh ask
  * for passwords, passphrases and unknown host keys through `askpass`, a small window. With
  * SSH_ASKPASS_REQUIRE=force ssh uses it although it has no terminal. A terminal prompt stays

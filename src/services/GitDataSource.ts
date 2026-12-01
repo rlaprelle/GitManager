@@ -5,6 +5,8 @@ import type {
   CloneRequest,
   CompareSide,
   CreateBranchRequest,
+  DeleteBranchRequest,
+  DeletePreview,
   CheckoutOptions,
   CheckoutResult,
   CheckoutTarget,
@@ -12,6 +14,7 @@ import type {
   FileChange,
   HistoryPage,
   Hunk,
+  ListedBranch,
   MergePreview,
   MergeRequest,
   MergeResolution,
@@ -22,9 +25,18 @@ import type {
 } from '@/types/git'
 
 /** The operations that change a repository; a host shows the buttons only for those it offers. */
-export type RepositoryOperation = 'checkout' | 'createBranch' | 'fetch' | 'pull' | 'push' | 'clone' | 'merge'
+export type RepositoryOperation = 'checkout' | 'createBranch' | 'deleteBranch' | 'fetch' | 'pull' | 'push' | 'clone' | 'merge'
 
-export const ALL_OPERATIONS: readonly RepositoryOperation[] = ['checkout', 'createBranch', 'fetch', 'pull', 'push', 'clone', 'merge']
+export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
+  'checkout',
+  'createBranch',
+  'deleteBranch',
+  'fetch',
+  'pull',
+  'push',
+  'clone',
+  'merge',
+]
 
 /**
  * Everything the UI needs from git, one call per thing the screen shows, so a real
@@ -85,6 +97,18 @@ export interface GitDataSource {
    * (changes that would be overwritten), and a switch that would leave a detached HEAD's commits on no branch.
    */
   createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult>
+  /**
+   * What deleting a branch would do: the commits it would leave on nothing, and for a remote branch its
+   * local copy. Changes nothing and asks no remote. Rejects the checked-out branch, and a remote branch
+   * this repository knows to be its remote's default.
+   */
+  previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview>
+  /**
+   * Deletes the one branch a preview described. A remote branch is deleted on its remote; no other branch,
+   * local or remote, is touched. Rejects, deleting nothing, what previewDelete rejects, a branch that has
+   * moved since (on the remote too), and a remote's default branch even where this repository doesn't know it.
+   */
+  deleteBranch(repoId: string, request: DeleteBranchRequest): Promise<OperationResult>
   fetch(repoId: string): Promise<OperationResult>
   /**
    * Fast-forwards the checked-out `branch` to its upstream. When both have new commits it changes

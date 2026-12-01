@@ -21,9 +21,12 @@ import type {
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
+  DeleteBranchRequest,
+  DeletePreview,
   FileChange,
   HistoryPage,
   Hunk,
+  ListedBranch,
   MergePreview,
   MergeRequest,
   MergeResolution,
@@ -33,6 +36,7 @@ import type {
   UnfinishedOperation,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
+import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
@@ -108,8 +112,8 @@ const STATUS = ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-f
 const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
 
 /**
- * Reads repositories with the user's installed git; switches branches, fetches, pulls and
- * pushes. Commands that talk to a remote may show git's own sign-in windows (`network.ts`).
+ * Reads repositories with the user's installed git; switches, creates and deletes branches, fetches,
+ * pulls and pushes. Commands that talk to a remote may show git's own sign-in windows (`network.ts`).
  *
  * Every argument that comes from the renderer is checked before it reaches git: repositories
  * are looked up by id (the renderer never supplies a folder), hashes must look like hashes,
@@ -318,6 +322,26 @@ export class GitCliDataSource implements GitDataSource {
     )
     const changes = countStatusEntries(await git(folder, STATUS))
     return { message: createdBranchMessage(request.name, request.start, true, changes) }
+  }
+
+  /** See `deleteBranch.ts`: read from this repository alone, nothing changes. */
+  async previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview> {
+    return previewDelete(await this.deleteContext(repoId), branch)
+  }
+
+  /** See `deleteBranch.ts`: a remote branch is deleted on its remote, so git may sign in. */
+  async deleteBranch(repoId: string, request: DeleteBranchRequest): Promise<OperationResult> {
+    return deleteBranch(await this.deleteContext(repoId), request)
+  }
+
+  private async deleteContext(repoId: string): Promise<DeleteContext> {
+    const folder = await this.folderOf(repoId)
+    const [branches, currentBranch, headHasCommits] = await Promise.all([
+      this.branchesAt(folder),
+      checkedOutBranch(folder),
+      hasCommits(folder),
+    ])
+    return { folder, branches, currentBranch, headHasCommits }
   }
 
   /**

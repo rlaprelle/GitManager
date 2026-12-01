@@ -13,6 +13,7 @@ import AppHeader from '@/components/AppHeader.vue'
 import BranchList from '@/components/BranchList.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import DeleteBranchDialog from '@/components/DeleteBranchDialog.vue'
 import CommitHistory from '@/components/CommitHistory.vue'
 import MergeDialog from '@/components/MergeDialog.vue'
 import MergeResolver from '@/components/merge/MergeResolver.vue'
@@ -97,6 +98,10 @@ const {
   checkoutRemoteBranch,
   confirmCheckout,
   cancelCheckout,
+  pendingDelete,
+  deleteBranch,
+  confirmDelete,
+  cancelDelete,
   fetchRemote,
   pull,
   push,
@@ -160,6 +165,7 @@ const now = useNow()
 const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMessage.value ?? '')))
 
 const canCheckout = computed(() => props.operations.includes('checkout'))
+const canDelete = computed(() => props.operations.includes('deleteBranch'))
 const canClone = computed(() => props.operations.includes('clone'))
 /** A branch needs somewhere to start: a repository with no commits yet has nowhere. */
 const canCreateBranch = computed(() => props.operations.includes('createBranch') && commits.value.length > 0)
@@ -300,11 +306,14 @@ onUnmounted(() => {
             :checkoutable-remotes="checkoutableRemotes"
             :busy="operationRunning"
             :switching="runningOperation === 'checkout'"
+            :deleting="runningOperation === 'deleteBranch'"
             :can-create-branch="canCreateBranch"
+            :can-delete="canDelete"
             @select="selectBranch"
             @checkout="checkoutBranch"
             @checkout-remote="checkoutRemoteBranch"
             @new-branch="openNewBranchDialog"
+            @delete="deleteBranch"
           />
         </nav>
 
@@ -383,6 +392,8 @@ onUnmounted(() => {
         git’s reflog will still have {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, and only for a while.
         To keep {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, create a branch first.
       </ConfirmDialog>
+
+      <DeleteBranchDialog :pending="pendingDelete" @confirm="confirmDelete" @cancel="cancelDelete" />
 
       <NewBranchDialog
         :open="newBranchDialogOpen"

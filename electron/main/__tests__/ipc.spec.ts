@@ -245,6 +245,56 @@ describe('registerIpcHandlers', () => {
     expect(received).toHaveLength(3)
   })
 
+  it('previews and deletes a branch', async () => {
+    const invoke = registeredHandlers()
+    const branch = { kind: 'remote', name: 'origin/release/2.4' }
+    expect(await invoke(IpcChannel.PreviewDelete, 'inventory', branch)).toEqual({
+      ok: true,
+      value: { branch, tipHash: 'e5d9a72', commitsLost: 0, localCopy: null },
+    })
+    expect(await invoke(IpcChannel.DeleteBranch, 'inventory', { branch, tipHash: 'e5d9a72' })).toEqual({
+      ok: true,
+      value: { message: 'Deleted origin/release/2.4 (was e5d9a72)' },
+    })
+  })
+
+  it('passes the source only a well-formed branch to preview or delete', async () => {
+    const received: unknown[][] = []
+    const source = new MockGitDataSource()
+    source.previewDelete = async (...args) => {
+      received.push(args)
+      return { branch: args[1], tipHash: '', commitsLost: 0, localCopy: null }
+    }
+    source.deleteBranch = async (...args) => {
+      received.push(args)
+      return { message: 'deleted' }
+    }
+    const invoke = registeredHandlers(source)
+    await invoke(IpcChannel.PreviewDelete, 'inventory', { kind: 'local', name: 'main', extra: 1 })
+    await invoke(IpcChannel.DeleteBranch, 'inventory', { branch: { kind: 'remote', name: 'origin/x', extra: 1 }, tipHash: 'abc', more: 2 })
+    const passedOn = [
+      ['inventory', { kind: 'local', name: 'main' }],
+      ['inventory', { branch: { kind: 'remote', name: 'origin/x' }, tipHash: 'abc' }],
+    ]
+    expect(received).toEqual(passedOn)
+
+    const branch = 'Expected a branch: { kind: "local" | "remote", name }'
+    const request = 'Expected a branch to delete: { branch, tipHash }'
+    for (const [channel, bad, message] of [
+      [IpcChannel.PreviewDelete, 'main', branch],
+      [IpcChannel.PreviewDelete, null, branch],
+      [IpcChannel.PreviewDelete, { kind: 'commit', name: 'main' }, branch],
+      [IpcChannel.PreviewDelete, { kind: 'local', name: 7 }, 'Expected text, got number'],
+      [IpcChannel.DeleteBranch, 'main', request],
+      [IpcChannel.DeleteBranch, null, request],
+      [IpcChannel.DeleteBranch, { tipHash: 'abc' }, branch],
+      [IpcChannel.DeleteBranch, { branch: { kind: 'local', name: 'main' } }, 'Expected text, got undefined'],
+    ] as const) {
+      expect(await invoke(channel, 'inventory', bad), JSON.stringify(bad)).toEqual({ ok: false, message })
+    }
+    expect(received).toEqual(passedOn)
+  })
+
   it('fetches, pulls and pushes', async () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.Fetch, 'inventory')).toEqual({ ok: true, value: { message: 'Fetched: everything was up to date' } })

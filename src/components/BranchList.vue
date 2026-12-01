@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import type { LocalBranch, RemoteBranch } from '@/types/git'
+import type { ListedBranch, LocalBranch, RemoteBranch } from '@/types/git'
+import { checkedOutRefusal, defaultBranchRefusal } from '@/lib/deleteBranch'
 import { shortHash, syncLabel } from '@/lib/format'
 import { remoteNamesOf } from '@/lib/refs'
 import GmIcon from './GmIcon.vue'
@@ -19,13 +20,23 @@ const props = withDefaults(
     busy?: boolean
     /** True while a checkout runs: Checkout says so. */
     switching?: boolean
+    /** True while a branch is being deleted: the selected branch's Delete says so. */
+    deleting?: boolean
     /** False hides New branch (a host that can't create one, or a repository with nothing to start it from). */
     canCreateBranch?: boolean
+    /** False hides Delete (a host that can't delete branches). */
+    canDelete?: boolean
   }>(),
-  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, canCreateBranch: true },
+  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, deleting: false, canCreateBranch: true, canDelete: true },
 )
 
-defineEmits<{ select: [name: string]; checkout: [name: string]; checkoutRemote: [name: string]; newBranch: [] }>()
+defineEmits<{
+  select: [name: string]
+  checkout: [name: string]
+  checkoutRemote: [name: string]
+  newBranch: []
+  delete: [branch: ListedBranch]
+}>()
 
 /** Checkout shows on the selected branch only, so switching always takes a deliberate second click. */
 function offersLocalCheckout(name: string): boolean {
@@ -36,10 +47,26 @@ function offersRemoteCheckout(name: string): boolean {
   return props.canCheckout && name === props.selectedBranch && props.checkoutableRemotes.includes(name)
 }
 
+/** Like Checkout, Delete shows on the selected branch only. Where it can't be used it says why, rather than going missing. */
+function offersDelete(name: string): boolean {
+  return props.canDelete && name === props.selectedBranch
+}
+
+const whyLocalStays = (branch: LocalBranch) => (branch.name === props.currentBranch ? checkedOutRefusal(branch.name) : null)
+const whyRemoteStays = (branch: RemoteBranch) => (branch.isDefault ? defaultBranchRefusal(branch.name) : null)
+
+const deleteLabel = (name: string) => (props.deleting ? `Deleting ${name}…` : `Delete ${name}`)
+
 const remoteNames = computed(() => remoteNamesOf(props.remoteBranches).join(', '))
 
-/** Same muted mono as the history's hash column, so a branch can be matched to its commit by eye. */
+/**
+ * Same muted mono as the history's hash column, so a branch can be matched to its commit by eye. Where the
+ * selected row's buttons squeeze it, the hash gives way: the name says which branch they are about.
+ */
 const hashLabel = 'flex-none font-mono text-[11px] text-gm-subtle'
+
+/** The checked-out branch's row has its badge and sync state to fit in too, so its hash goes sooner. */
+const hashGivesWay = (name: string) => (name === props.currentBranch ? '@max-[220px]:hidden' : '@max-[160px]:hidden')
 
 /**
  * The hash is the button's description, not part of its name: the name stays the branch (plus HEAD and
@@ -48,11 +75,11 @@ const hashLabel = 'flex-none font-mono text-[11px] text-gm-subtle'
 const listId = useId()
 const hashId = (side: 'local' | 'remote', index: number) => `${listId}-${side}-hash-${index}`
 
-const headerButton =
+const iconButton =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-transparent'
 
 const checkoutButton =
-  'mr-1 h-7 flex-none cursor-pointer rounded-md border border-gm-checkout-line bg-gm-checkout px-2.5 text-[12px] text-gm-chip-text disabled:cursor-default disabled:text-gm-disabled'
+  'h-7 last:mr-1 flex-none cursor-pointer rounded-md border border-gm-checkout-line bg-gm-checkout px-2.5 text-[12px] text-gm-chip-text disabled:cursor-default disabled:text-gm-disabled'
 </script>
 
 <template>
@@ -64,7 +91,7 @@ const checkoutButton =
         type="button"
         aria-label="New branch…"
         title="Create a new branch"
-        :class="headerButton"
+        :class="iconButton"
         :disabled="busy"
         @click="$emit('newBranch')"
       >
@@ -82,7 +109,7 @@ const checkoutButton =
       >
         <button
           type="button"
-          class="gm-row-hover flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-text"
+          class="gm-row-hover @container flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-text"
           :aria-pressed="branch.name === selectedBranch"
           :aria-describedby="hashId('local', index)"
           @click="$emit('select', branch.name)"
@@ -100,7 +127,7 @@ const checkoutButton =
             :id="hashId('local', index)"
             data-testid="branch-hash"
             aria-hidden="true"
-            :class="hashLabel"
+            :class="[hashLabel, hashGivesWay(branch.name)]"
             :title="branch.tipHash"
           >
             {{ shortHash(branch.tipHash) }}
@@ -115,6 +142,17 @@ const checkoutButton =
         >
           {{ switching ? 'Switching…' : 'Checkout' }}
         </button>
+        <button
+          v-if="offersDelete(branch.name)"
+          type="button"
+          :aria-label="whyLocalStays(branch) ? `Delete ${branch.name}` : deleteLabel(branch.name)"
+          :title="whyLocalStays(branch) ?? deleteLabel(branch.name)"
+          :class="[iconButton, 'mr-1 flex-none']"
+          :disabled="busy || whyLocalStays(branch) !== null"
+          @click="$emit('delete', { kind: 'local', name: branch.name })"
+        >
+          <GmIcon name="trash" :size="15" />
+        </button>
       </div>
     </div>
 
@@ -128,7 +166,7 @@ const checkoutButton =
       >
         <button
           type="button"
-          class="gm-row-hover flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-soft"
+          class="gm-row-hover @container flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-soft"
           :aria-pressed="branch.name === selectedBranch"
           :aria-describedby="hashId('remote', index)"
           @click="$emit('select', branch.name)"
@@ -139,7 +177,7 @@ const checkoutButton =
             :id="hashId('remote', index)"
             data-testid="branch-hash"
             aria-hidden="true"
-            :class="hashLabel"
+            :class="[hashLabel, '@max-[160px]:hidden']"
             class="ml-auto"
             :title="branch.tipHash"
           >
@@ -155,6 +193,17 @@ const checkoutButton =
           @click="$emit('checkoutRemote', branch.name)"
         >
           {{ switching ? 'Switching…' : 'Checkout' }}
+        </button>
+        <button
+          v-if="offersDelete(branch.name)"
+          type="button"
+          :aria-label="whyRemoteStays(branch) ? `Delete ${branch.name}` : deleteLabel(branch.name)"
+          :title="whyRemoteStays(branch) ?? deleteLabel(branch.name)"
+          :class="[iconButton, 'mr-1 flex-none']"
+          :disabled="busy || whyRemoteStays(branch) !== null"
+          @click="$emit('delete', { kind: 'remote', name: branch.name })"
+        >
+          <GmIcon name="trash" :size="15" />
         </button>
       </div>
     </div>

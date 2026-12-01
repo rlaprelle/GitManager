@@ -36,6 +36,48 @@ describe('BranchList', () => {
     expect(checkoutButtons(mountList('main'))).toHaveLength(1)
   })
 
+  describe('Delete', () => {
+    const deleteButtons = (wrapper: ReturnType<typeof mountList>) =>
+      wrapper.findAll('button').filter((b) => b.attributes('aria-label')?.startsWith('Delete '))
+
+    it('shows on the selected branch only, and emits it with its kind', async () => {
+      for (const [name, kind] of [
+        ['main', 'local'],
+        ['origin/release/2.4', 'remote'],
+      ] as const) {
+        const wrapper = mountList(name)
+        const [button, ...others] = deleteButtons(wrapper)
+        expect(others).toEqual([])
+        expect(button!.attributes()).toMatchObject({ 'aria-label': `Delete ${name}`, title: `Delete ${name}` })
+        await button!.trigger('click')
+        expect(wrapper.emitted('delete')).toEqual([[{ kind, name }]])
+      }
+      expect(deleteButtons(mountList(null))).toHaveLength(0)
+    })
+
+    it('is disabled, saying why, on the checked-out branch and on a remote’s default one', () => {
+      const why = (wrapper: ReturnType<typeof mountList>) => {
+        const [button] = deleteButtons(wrapper)
+        return [button!.attributes('disabled') !== undefined, button!.attributes('title')]
+      }
+      expect(why(mountList())).toEqual([true, 'feature/stock-reservations is checked out: check out another branch to delete it'])
+      expect(why(mountList('origin/main'))).toEqual([true, 'origin/main is its remote’s default branch, which can’t be deleted here'])
+    })
+
+    it('says so while a branch is being deleted', () => {
+      const wrapper = mountList('main', { busy: true, deleting: true })
+      const button = wrapper.get('button[aria-label="Deleting main…"]')
+      expect(button.attributes()).toMatchObject({ title: 'Deleting main…', disabled: '' })
+      // The checked-out branch isn't the one going.
+      expect(deleteButtons(mountList(undefined, { busy: true, deleting: true }))[0]!.attributes('title')).toContain('is checked out')
+    })
+
+    it('is disabled while an operation runs, and hidden where the host can’t delete', () => {
+      expect(deleteButtons(mountList('main', { busy: true }))[0]!.attributes('disabled')).toBeDefined()
+      expect(deleteButtons(mountList('main', { canDelete: false }))).toHaveLength(0)
+    })
+  })
+
   it('lists local and remote branches', () => {
     const text = mountList().text()
     expect(text).toContain('bugfix/sku-null-check')

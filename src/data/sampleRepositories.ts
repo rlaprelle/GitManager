@@ -106,7 +106,7 @@ const inventoryService: SampleRepository = {
     { name: 'bugfix/sku-null-check', ahead: 0, behind: 0, tipHash: '2d6e914' },
   ],
   remoteBranches: [
-    { name: 'origin/main', tipHash: 'c81f5a3' },
+    { name: 'origin/main', tipHash: 'c81f5a3', isDefault: true },
     { name: 'origin/bugfix/sku-null-check', tipHash: '2d6e914' },
     { name: 'origin/feature/stock-reservations', tipHash: 'a07c3be' },
     { name: 'origin/release/2.4', tipHash: 'e5d9a72' },
@@ -251,7 +251,7 @@ const pricingApi: SampleRepository = {
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '7c1d2e0' }],
   remoteBranches: [
-    { name: 'origin/main', tipHash: '7c1d2e0' },
+    { name: 'origin/main', tipHash: '7c1d2e0', isDefault: true },
     { name: 'origin/develop', tipHash: 'd24c8e7' },
   ],
   commits: linearHistory([
@@ -311,7 +311,7 @@ const storefrontWeb: SampleRepository = {
   ],
   remoteBranches: [
     { name: 'origin/develop', tipHash: 'b3e7d10' },
-    { name: 'origin/main', tipHash: '92d0f6c' },
+    { name: 'origin/main', tipHash: '92d0f6c', isDefault: true },
   ],
   commits: linearHistory([
     {
@@ -349,7 +349,7 @@ const buildTools: SampleRepository = {
   changedFileCount: 0,
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2' }],
-  remoteBranches: [{ name: 'origin/main', tipHash: '4c6b9e2' }],
+  remoteBranches: [{ name: 'origin/main', tipHash: '4c6b9e2', isDefault: true }],
   commits: linearHistory([
     {
       hash: '4c6b9e2',
@@ -386,7 +386,7 @@ const dotfiles: SampleRepository = {
   changedFileCount: 0,
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8' }],
-  remoteBranches: [{ name: 'origin/main', tipHash: '6d2a0f8' }],
+  remoteBranches: [{ name: 'origin/main', tipHash: '6d2a0f8', isDefault: true }],
   commits: linearHistory([
     {
       hash: '6d2a0f8',

@@ -20,6 +20,8 @@ export const IpcChannel = {
   InstallUpdate: 'update:install',
   Checkout: 'git:checkout',
   CreateBranch: 'git:create-branch',
+  PreviewDelete: 'git:preview-delete',
+  DeleteBranch: 'git:delete-branch',
   Fetch: 'git:fetch',
   Pull: 'git:pull',
   Push: 'git:push',

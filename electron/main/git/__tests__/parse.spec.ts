@@ -35,8 +35,22 @@ describe('parseBranches', () => {
         { name: 'feature/x', ahead: 0, behind: 0, tipHash: 'b'.repeat(40) },
         { name: 'old', ahead: 0, behind: 0, tipHash: 'c'.repeat(40) },
       ],
-      remote: [{ name: 'origin/main', tipHash: 'd'.repeat(40) }],
+      remote: [{ name: 'origin/main', tipHash: 'd'.repeat(40), isDefault: true }],
     })
+  })
+
+  it('marks only the branch a remote’s HEAD names as its default, and none when that branch isn’t listed', () => {
+    const lines = [
+      ['refs/heads/topic/HEAD', 'a'.repeat(40), '', ''],
+      ['refs/remotes/fork/HEAD', 'b'.repeat(40), '', 'refs/remotes/fork/gone'],
+      ['refs/remotes/fork/main', 'b'.repeat(40), '', ''],
+      ['refs/remotes/origin/HEAD', 'c'.repeat(40), '', 'refs/remotes/origin/dev'],
+      ['refs/remotes/origin/dev', 'c'.repeat(40), '', ''],
+      ['refs/remotes/origin/main', 'd'.repeat(40), '', ''],
+    ].map((fields) => fields.join(NUL))
+    const { local, remote } = parseBranches(lines.join('\n'))
+    expect(local.map((branch) => branch.name)).toEqual(['topic/HEAD'])
+    expect(remote.filter((branch) => branch.isDefault).map((branch) => branch.name)).toEqual(['origin/dev'])
   })
 
   it('reads an empty listing as no branches', () => {
