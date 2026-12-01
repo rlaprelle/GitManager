@@ -62,6 +62,15 @@ describe('branchNameProblem', () => {
     expect(branchNameProblem('Feature/Login', branches)).toBe('A local branch feature/login already exists')
   })
 
+  it('refuses a remote branch’s whole name, which a local branch would be taken for', () => {
+    expect(branchNameProblem('origin/main', branches)).toBe(
+      'origin/main is a remote branch: a local branch of that name would be taken for it',
+    )
+    expect(branchNameProblem('Origin/Release/2.4', branches)).toBe(
+      'origin/release/2.4 is a remote branch: a local branch of that name would be taken for it',
+    )
+  })
+
   it('refuses a remote branch’s name without its remote, pointing to the remote branch', () => {
     expect(branchNameProblem('release/2.4', branches)).toBe('origin/release/2.4 already exists: check it out to work on it')
     expect(branchNameProblem('RELEASE/2.4', branches)).toBe('origin/release/2.4 already exists: check it out to work on it')

@@ -317,6 +317,7 @@ export function describeGitDataSourceContract(
         [subject.otherLocal, fromOther, `A local branch ${subject.otherLocal} already exists`],
         [subject.otherLocal.toUpperCase(), fromOther, `A local branch ${subject.otherLocal} already exists`],
         [remoteTwin, fromOther, `${subject.remoteOnly} already exists`],
+        [subject.remoteOnly, fromOther, `${subject.remoteOnly} is a remote branch`],
         ['-f', fromOther, 'can’t be a branch name'],
         ['--orphan=x', fromOther, 'can’t be a branch name'],
         ['two words', fromOther, 'can’t be a branch name'],

@@ -1103,6 +1103,27 @@ describe('useGitManager creating a branch', () => {
     expect(gm.newBranchError.value).toBeNull()
   })
 
+  it('closes the dialog, forgetting its failure, when another repository opens or the last one closes', async () => {
+    // Two repositories the test can take away "outside the app", as a refresh would then find.
+    const repositories = structuredClone(sampleRepositories.slice(0, 2))
+    const gm = await loadedManager(new MockGitDataSource(repositories))
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'main', start: fromMain, checkout: false })
+    expect(gm.newBranchError.value).not.toBeNull()
+
+    repositories.shift()
+    await gm.refresh()
+    expect(gm.repository.value?.id).toBe(repositories[0]!.id)
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    expect(gm.newBranchError.value).toBeNull()
+
+    gm.openNewBranchDialog()
+    repositories.shift()
+    await gm.refresh()
+    expect(gm.repository.value).toBeUndefined()
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+  })
+
   it('won’t close the dialog while the branch is being created, and runs no other operation meanwhile', async () => {
     const held = heldSource()
     const gm = await loadedManager(held.source)

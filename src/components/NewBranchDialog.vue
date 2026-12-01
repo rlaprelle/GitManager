@@ -145,7 +145,7 @@ const secondaryButton =
             :aria-invalid="nameTouched && nameProblem !== null"
             @input="editName"
           />
-          <span v-if="nameTouched && nameProblem" class="text-gm-warn">{{ nameProblem }}</span>
+          <span v-if="nameTouched && nameProblem" class="text-gm-warn [overflow-wrap:anywhere]">{{ nameProblem }}</span>
         </label>
 
         <fieldset class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0" :disabled="creating">
@@ -191,7 +191,14 @@ const secondaryButton =
           Check out the new branch
         </label>
 
-        <p v-if="error" class="m-0 rounded-lg bg-gm-warn-bg px-3 py-2 text-gm-warn" role="alert">{{ error }}</p>
+        <!-- Git's refusals start lowercase to follow "Failed: " in the status bar; on their own here they start a sentence. -->
+        <p
+          v-if="error"
+          class="m-0 rounded-lg bg-gm-warn-bg px-3 py-2 leading-[1.5] text-gm-warn [overflow-wrap:anywhere] first-letter:uppercase"
+          role="alert"
+        >
+          {{ error }}
+        </p>
       </div>
 
       <div class="flex justify-end gap-2 border-t border-gm-line px-5 py-3">

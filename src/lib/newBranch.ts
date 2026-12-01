@@ -38,9 +38,12 @@ function nestsWith(name: string, existing: string): boolean {
 /**
  * Why a new branch can't have this name, or null if it can. Both data sources check with this before
  * git runs, and the New branch dialog shows it as the user types. Besides git's own rules, a name is
- * refused when a local branch has it, or a remote branch has it after its remote ('origin/feature/x'
- * for 'feature/x'): Push would publish a local twin that doesn't track the remote branch onto it (or
- * be refused), and Checkout on the remote branch is the way to work on it.
+ * refused when a local branch has it; when a remote branch has it whole ('origin/main'), since a local
+ * branch of that name would be taken for the remote one (the branch list, labels, and merging an
+ * upstream all go by name); and when a remote branch has it after its remote ('origin/feature/x' for
+ * 'feature/x'): Push would publish a local twin that doesn't track the remote branch onto it (or be
+ * refused), and Checkout on the remote branch is the way to work on it. The remote is taken to be the
+ * first segment, as elsewhere in the UI (`splitRemoteBranch`).
  */
 export function branchNameProblem(name: string, branches: Branches): string | null {
   if (name === '') return 'Enter a name for the branch'
@@ -48,6 +51,8 @@ export function branchNameProblem(name: string, branches: Branches): string | nu
   if (broken) return `"${name}" can’t be a branch name: ${broken.reason}`
   const local = branches.local.find((branch) => sameName(branch.name, name))
   if (local) return `A local branch ${local.name} already exists`
+  const shadowed = branches.remote.find((branch) => sameName(branch.name, name))
+  if (shadowed) return `${shadowed.name} is a remote branch: a local branch of that name would be taken for it`
   const remote = branches.remote.find((branch) => sameName(splitRemoteBranch(branch.name)?.branch ?? '', name))
   if (remote) return `${remote.name} already exists: check it out to work on it`
   const nesting = branches.local.find((branch) => nestsWith(name, branch.name))

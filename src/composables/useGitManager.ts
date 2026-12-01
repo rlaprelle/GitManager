@@ -228,6 +228,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
     pendingCheckout.value = null
+    resetNewBranchDialog()
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
     resetCommitView()
@@ -545,6 +546,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (operationRunning.value) return
     newBranchError.value = null
     newBranchDialogOpen.value = true
+  }
+
+  /**
+   * The dialog belongs to the repository it was opened over: opening another (a refresh can, when the
+   * open one has gone) or closing the last closes it, so it never shows one repository's branches over another.
+   */
+  function resetNewBranchDialog(): void {
+    newBranchDialogOpen.value = false
+    newBranchError.value = null
   }
 
   /** Closes the dialog, unless its branch is being created. */
@@ -902,6 +912,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedBranch.value = null
     resetCommitView()
     for (const area of [branchesLoad, historyLoad, filesLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
+    resetNewBranchDialog()
     merging.resetMerge()
   }
 
