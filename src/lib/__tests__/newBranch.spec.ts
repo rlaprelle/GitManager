@@ -76,6 +76,24 @@ describe('branchNameProblem', () => {
     expect(branchNameProblem('RELEASE/2.4', branches)).toBe('origin/release/2.4 already exists: check it out to work on it')
   })
 
+  describe('where a remote’s name has a slash in it', () => {
+    const onTeamSub: Branches = { local: [], remote: [{ name: 'team/sub/main', tipHash: HASH }] }
+
+    it('guesses the remote from the first segment when it isn’t told the remotes, as the dialog isn’t', () => {
+      expect(branchNameProblem('sub/main', onTeamSub)).toBe('team/sub/main already exists: check it out to work on it')
+      expect(branchNameProblem('main', onTeamSub)).toBeNull()
+    })
+
+    it('goes by the remotes’ real names when it is told them, as a data source is', () => {
+      expect(branchNameProblem('main', onTeamSub, ['origin', 'team/sub'])).toBe('team/sub/main already exists: check it out to work on it')
+      expect(branchNameProblem('sub/main', onTeamSub, ['origin', 'team/sub'])).toBeNull()
+    })
+
+    it('finds no twin in a remote branch left behind by a remote the repository no longer has', () => {
+      expect(branchNameProblem('main', onTeamSub, ['origin'])).toBeNull()
+    })
+  })
+
   it('refuses a name that would make a branch a folder of another, or the other way round', () => {
     expect(branchNameProblem('main/next', branches)).toBe(
       'main/next can’t exist alongside main: git keeps branches as files, and one would be a folder',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import type { ListedBranch, LocalBranch, RemoteBranch } from '@/types/git'
-import { checkedOutRefusal, defaultBranchRefusal } from '@/lib/deleteBranch'
+import { checkedOutRefusal } from '@/lib/deleteBranch'
 import { shortHash, syncLabel } from '@/lib/format'
 import { remoteNamesOf } from '@/lib/refs'
 import GmIcon from './GmIcon.vue'
@@ -20,22 +20,24 @@ const props = withDefaults(
     busy?: boolean
     /** True while a checkout runs: Checkout says so. */
     switching?: boolean
-    /** True while a branch is being deleted: the selected branch's Delete says so. */
-    deleting?: boolean
+    /** The branch being deleted now, if any: its Delete says so. Not simply the selected row, which the user may change meanwhile. */
+    deleting?: ListedBranch | null
     /** False hides New branch (a host that can't create one, or a repository with nothing to start it from). */
     canCreateBranch?: boolean
     /** False hides Delete (a host that can't delete branches). */
     canDelete?: boolean
   }>(),
-  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, deleting: false, canCreateBranch: true, canDelete: true },
+  { canCheckout: true, checkoutableRemotes: () => [], busy: false, switching: false, deleting: null, canCreateBranch: true, canDelete: true },
 )
 
-defineEmits<{
+const emit = defineEmits<{
   select: [name: string]
   checkout: [name: string]
   checkoutRemote: [name: string]
   newBranch: []
   delete: [branch: ListedBranch]
+  /** Delete was pressed on a branch that can't be deleted: `reason` says why. */
+  deleteRefused: [reason: string]
 }>()
 
 /** Checkout shows on the selected branch only, so switching always takes a deliberate second click. */
@@ -52,10 +54,24 @@ function offersDelete(name: string): boolean {
   return props.canDelete && name === props.selectedBranch
 }
 
+/**
+ * Why a local branch can't be deleted, or null when it can. A remote branch always can be asked about: whether
+ * it is its remote's default is the remote's to say, when the delete runs.
+ */
 const whyLocalStays = (branch: LocalBranch) => (branch.name === props.currentBranch ? checkedOutRefusal(branch.name) : null)
-const whyRemoteStays = (branch: RemoteBranch) => (branch.isDefault ? defaultBranchRefusal(branch.name) : null)
 
-const deleteLabel = (name: string) => (props.deleting ? `Deleting ${name}…` : `Delete ${name}`)
+/**
+ * Delete on a branch that stays is `aria-disabled`, not `disabled`: a disabled button can't be focused, so the
+ * reason (its tooltip) would be for the mouse alone. It stays in the tab order, and pressing it says why.
+ */
+function pressLocalDelete(branch: LocalBranch): void {
+  const reason = whyLocalStays(branch)
+  if (reason === null) emit('delete', { kind: 'local', name: branch.name })
+  else emit('deleteRefused', reason)
+}
+
+const deleteLabel = (kind: ListedBranch['kind'], name: string) =>
+  props.deleting?.kind === kind && props.deleting.name === name ? `Deleting ${name}…` : `Delete ${name}`
 
 const remoteNames = computed(() => remoteNamesOf(props.remoteBranches).join(', '))
 
@@ -76,7 +92,7 @@ const listId = useId()
 const hashId = (side: 'local' | 'remote', index: number) => `${listId}-${side}-hash-${index}`
 
 const iconButton =
-  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-transparent'
+  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-transparent aria-disabled:cursor-default aria-disabled:text-gm-disabled aria-disabled:hover:bg-transparent'
 
 const checkoutButton =
   'h-7 last:mr-1 flex-none cursor-pointer rounded-md border border-gm-checkout-line bg-gm-checkout px-2.5 text-[12px] text-gm-chip-text disabled:cursor-default disabled:text-gm-disabled'
@@ -145,11 +161,12 @@ const checkoutButton =
         <button
           v-if="offersDelete(branch.name)"
           type="button"
-          :aria-label="whyLocalStays(branch) ? `Delete ${branch.name}` : deleteLabel(branch.name)"
-          :title="whyLocalStays(branch) ?? deleteLabel(branch.name)"
+          :aria-label="whyLocalStays(branch) ? `Delete ${branch.name}` : deleteLabel('local', branch.name)"
+          :title="whyLocalStays(branch) ?? deleteLabel('local', branch.name)"
           :class="[iconButton, 'mr-1 flex-none']"
-          :disabled="busy || whyLocalStays(branch) !== null"
-          @click="$emit('delete', { kind: 'local', name: branch.name })"
+          :disabled="busy"
+          :aria-disabled="whyLocalStays(branch) ? 'true' : undefined"
+          @click="pressLocalDelete(branch)"
         >
           <GmIcon name="trash" :size="15" />
         </button>
@@ -197,11 +214,11 @@ const checkoutButton =
         <button
           v-if="offersDelete(branch.name)"
           type="button"
-          :aria-label="whyRemoteStays(branch) ? `Delete ${branch.name}` : deleteLabel(branch.name)"
-          :title="whyRemoteStays(branch) ?? deleteLabel(branch.name)"
+          :aria-label="deleteLabel('remote', branch.name)"
+          :title="deleteLabel('remote', branch.name)"
           :class="[iconButton, 'mr-1 flex-none']"
-          :disabled="busy || whyRemoteStays(branch) !== null"
-          @click="$emit('delete', { kind: 'remote', name: branch.name })"
+          :disabled="busy"
+          @click="emit('delete', { kind: 'remote', name: branch.name })"
         >
           <GmIcon name="trash" :size="15" />
         </button>

@@ -59,7 +59,11 @@ export interface LocalBranch {
 export interface RemoteBranch {
   name: string
   tipHash: string
-  /** Its remote's default branch, as far as this repository knows ('origin/HEAD' points at it): it can't be deleted. */
+  /**
+   * Its remote's default branch, as far as this repository knows ('origin/HEAD' points at it). No fetch updates
+   * that, so it may be long out of date: it is something to warn about, never grounds to refuse. A delete asks
+   * the remote itself.
+   */
   isDefault?: true
 }
 

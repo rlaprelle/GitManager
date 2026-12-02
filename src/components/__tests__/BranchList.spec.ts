@@ -37,8 +37,9 @@ describe('BranchList', () => {
   })
 
   describe('Delete', () => {
+    /** The bins: "Delete x", or "Deleting x…" while x is being deleted. */
     const deleteButtons = (wrapper: ReturnType<typeof mountList>) =>
-      wrapper.findAll('button').filter((b) => b.attributes('aria-label')?.startsWith('Delete '))
+      wrapper.findAll('button').filter((b) => /^Delet(e|ing) /.test(b.attributes('aria-label') ?? ''))
 
     it('shows on the selected branch only, and emits it with its kind', async () => {
       for (const [name, kind] of [
@@ -55,25 +56,49 @@ describe('BranchList', () => {
       expect(deleteButtons(mountList(null))).toHaveLength(0)
     })
 
-    it('is disabled, saying why, on the checked-out branch and on a remote’s default one', () => {
-      const why = (wrapper: ReturnType<typeof mountList>) => {
-        const [button] = deleteButtons(wrapper)
-        return [button!.attributes('disabled') !== undefined, button!.attributes('title')]
-      }
-      expect(why(mountList())).toEqual([true, 'feature/stock-reservations is checked out: check out another branch to delete it'])
-      expect(why(mountList('origin/main'))).toEqual([true, 'origin/main is its remote’s default branch, which can’t be deleted here'])
+    it('can’t delete the checked-out branch, but stays reachable by keyboard and says why when pressed', async () => {
+      const why = 'feature/stock-reservations is checked out: check out another branch to delete it'
+      const wrapper = mountList()
+      const [button] = deleteButtons(wrapper)
+      // aria-disabled, not disabled: a disabled button can't be focused, so only a mouse could find the reason.
+      expect(button!.attributes()).toMatchObject({ 'aria-label': 'Delete feature/stock-reservations', 'aria-disabled': 'true', title: why })
+      expect(button!.attributes('disabled')).toBeUndefined()
+      await button!.trigger('click')
+      expect(wrapper.emitted('delete')).toBeUndefined()
+      expect(wrapper.emitted('deleteRefused')).toEqual([[why]])
     })
 
-    it('says so while a branch is being deleted', () => {
-      const wrapper = mountList('main', { busy: true, deleting: true })
-      const button = wrapper.get('button[aria-label="Deleting main…"]')
+    it('offers a remote’s default branch like any other: the remote is asked when it is deleted', async () => {
+      const wrapper = mountList('origin/main')
+      const [button] = deleteButtons(wrapper)
+      expect(button!.attributes()).toMatchObject({ 'aria-label': 'Delete origin/main', title: 'Delete origin/main' })
+      expect(button!.attributes('disabled')).toBeUndefined()
+      expect(button!.attributes('aria-disabled')).toBeUndefined()
+      await button!.trigger('click')
+      expect(wrapper.emitted('delete')).toEqual([[{ kind: 'remote', name: 'origin/main' }]])
+    })
+
+    it('says so on the branch being deleted, and on no other row selected meanwhile', () => {
+      const deletingMain = { busy: true, deleting: { kind: 'local', name: 'main' } }
+      const button = mountList('main', deletingMain).get('button[aria-label="Deleting main…"]')
       expect(button.attributes()).toMatchObject({ title: 'Deleting main…', disabled: '' })
-      // The checked-out branch isn't the one going.
-      expect(deleteButtons(mountList(undefined, { busy: true, deleting: true }))[0]!.attributes('title')).toContain('is checked out')
+      expect(deleteButtons(mountList('bugfix/sku-null-check', deletingMain))[0]!.attributes('aria-label')).toBe('Delete bugfix/sku-null-check')
+      expect(deleteButtons(mountList(undefined, deletingMain))[0]!.attributes('title')).toContain('is checked out')
     })
 
-    it('is disabled while an operation runs, and hidden where the host can’t delete', () => {
+    it('tells a remote branch from a local one of the same name when one of them is being deleted', () => {
+      const name = 'origin/release/2.4'
+      const labelOf = (kind: 'local' | 'remote') => deleteButtons(mountList(name, { busy: true, deleting: { kind, name } }))[0]!.attributes('aria-label')
+      expect(labelOf('remote')).toBe(`Deleting ${name}…`)
+      expect(labelOf('local')).toBe(`Delete ${name}`)
+    })
+
+    it('is disabled while an operation runs, the checked-out branch’s too, and hidden where the host can’t delete', async () => {
       expect(deleteButtons(mountList('main', { busy: true }))[0]!.attributes('disabled')).toBeDefined()
+      const waiting = mountList(undefined, { busy: true })
+      expect(deleteButtons(waiting)[0]!.attributes('disabled')).toBeDefined()
+      await deleteButtons(waiting)[0]!.trigger('click')
+      expect(waiting.emitted('deleteRefused')).toBeUndefined()
       expect(deleteButtons(mountList('main', { canDelete: false }))).toHaveLength(0)
     })
   })

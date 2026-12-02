@@ -203,6 +203,63 @@ describe('deleting a remote branch', () => {
     await gm.confirmDelete(true)
     expect(gm.status.value).toBe('Deleted origin/release/2.4 (was e5d9a72)')
   })
+
+  it('asks about the branch listed as its remote’s default too, saying so, and passes on the remote’s refusal', async () => {
+    const gm = await loaded()
+    await gm.deleteBranch(remote('origin/release/2.4'))
+    expect(gm.pendingDelete.value?.listedAsDefault).toBe(false)
+    gm.cancelDelete()
+
+    await gm.deleteBranch(remote('origin/main'))
+    expect(gm.pendingDelete.value?.listedAsDefault).toBe(true)
+    await gm.confirmDelete(false)
+    const message = 'Failed: origin/main is its remote’s default branch, which can’t be deleted here'
+    expect(gm.status.value).toBe(message)
+    expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message, context: 'inventory-service' }])
+    expect(remoteNames(gm)).toContain('origin/main')
+  })
+})
+
+describe('the branch being deleted', () => {
+  it('is named while its delete runs, and not while the branch is only being looked at', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    held.hold('previewDelete', 'deleteBranch')
+    const deleting = gm.deleteBranch(local(BUGFIX))
+    await settle()
+    expect(gm.runningOperation.value).toBe('deleteBranch')
+    expect(gm.deletingBranch.value).toBeNull()
+
+    await held.callsTo('previewDelete')[0]!.release()
+    expect(gm.deletingBranch.value).toEqual(local(BUGFIX))
+    await held.callsTo('deleteBranch')[0]!.release()
+    await deleting
+    expect(gm.deletingBranch.value).toBeNull()
+  })
+
+  it('is each in turn when a remote branch and its copy both go, and none once a delete has failed', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    await gm.deleteBranch(remote(`origin/${BUGFIX}`))
+    held.hold('deleteBranch')
+    const deleting = gm.confirmDelete(true)
+    await settle()
+    expect(gm.deletingBranch.value).toEqual(remote(`origin/${BUGFIX}`))
+    await held.callsTo('deleteBranch')[0]!.release()
+    expect(gm.deletingBranch.value).toEqual(local(BUGFIX))
+    await held.callsTo('deleteBranch')[1]!.fail(new Error('refused'))
+    await deleting
+    expect(gm.deletingBranch.value).toBeNull()
+  })
+})
+
+describe('a branch that can’t be deleted', () => {
+  it('says why in the status bar when its bin is pressed anyway, without a toast', async () => {
+    const gm = await loaded()
+    gm.deleteRefused(`${FEATURE} is checked out: check out another branch to delete it`)
+    expect(gm.status.value).toBe(`${FEATURE} is checked out: check out another branch to delete it`)
+    expect(gm.toasts.value).toEqual([])
+  })
 })
 
 describe('the question whether to delete', () => {

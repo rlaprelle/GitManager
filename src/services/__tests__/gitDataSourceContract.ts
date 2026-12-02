@@ -26,6 +26,8 @@ export interface CheckoutSubject {
   otherLocal: string
   /** A remote branch ('origin/…') with no local branch of the same name. */
   remoteOnly: string
+  /** The branch that is origin's default ('origin/…'), whether or not the repository itself records that. */
+  remoteDefault: string
 }
 
 /**
@@ -415,6 +417,18 @@ export function describeGitDataSourceContract(
       const branch = { kind: 'local', name: subject.otherLocal } as const
       await expect(subject.source.previewDelete('no-such-repository', branch)).rejects.toThrow()
       await expect(subject.source.deleteBranch('no-such-repository', { branch, tipHash })).rejects.toThrow()
+      expect(await branchesOf(subject)).toEqual(before)
+    })
+
+    it('previews the remote’s default branch like any other, and refuses to delete it', async () => {
+      const subject = await createCheckoutSubject()
+      const before = await branchesOf(subject)
+      const branch = { kind: 'remote', name: subject.remoteDefault } as const
+      const preview = await subject.source.previewDelete(subject.repoId, branch)
+      expect(preview).toMatchObject({ branch, tipHash: tipOf(before.remote, subject.remoteDefault) })
+      await expect(subject.source.deleteBranch(subject.repoId, { branch, tipHash: preview.tipHash })).rejects.toThrow(
+        `${subject.remoteDefault} is its remote’s default branch, which can’t be deleted here`,
+      )
       expect(await branchesOf(subject)).toEqual(before)
     })
 

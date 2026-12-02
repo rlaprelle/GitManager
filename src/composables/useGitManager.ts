@@ -580,8 +580,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         report.info(message)
       } catch (error) {
         const reason = errorMessage(error)
-        report.failure(`Failed: ${reason}`, { ...about(repo), alreadyShown: true })
-        newBranchError.value = reason
+        // The dialog shows the reason while it is open. A refresh that was running may have found this
+        // repository gone and opened another, which closes it: then nothing else would show the failure.
+        const inDialog = newBranchDialogOpen.value
+        report.failure(`Failed: ${reason}`, { ...about(repo), alreadyShown: inDialog })
+        if (inDialog) newBranchError.value = reason
         return
       }
       await reload()

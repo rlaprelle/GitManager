@@ -99,14 +99,16 @@ export interface GitDataSource {
   createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult>
   /**
    * What deleting a branch would do: the commits it would leave on nothing, and for a remote branch its
-   * local copy. Changes nothing and asks no remote. Rejects the checked-out branch, and a remote branch
-   * this repository knows to be its remote's default.
+   * local copy. Changes nothing and asks no remote. Rejects the checked-out branch. It doesn't reject a remote
+   * branch this repository has as its remote's default: only the remote knows whether it still is.
    */
   previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview>
   /**
    * Deletes the one branch a preview described. A remote branch is deleted on its remote; no other branch,
    * local or remote, is touched. Rejects, deleting nothing, what previewDelete rejects, a branch that has
-   * moved since (on the remote too), and a remote's default branch even where this repository doesn't know it.
+   * moved since (on the remote too), and the branch its remote says is its default, whatever this repository
+   * has recorded. A local branch that moves at the very last moment is deleted where it is, and the message
+   * names that tip.
    */
   deleteBranch(repoId: string, request: DeleteBranchRequest): Promise<OperationResult>
   fetch(repoId: string): Promise<OperationResult>

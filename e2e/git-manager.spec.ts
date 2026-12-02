@@ -143,19 +143,36 @@ test.describe('deleting a branch', () => {
     expect(name!.width).toBeGreaterThan(50)
   })
 
-  test('keeps a checked-out local copy, the checked-out branch and the remote’s default branch', async ({ page }) => {
+  test('keeps the checked-out branch, saying why from the keyboard too, and a checked-out local copy', async ({ page }) => {
+    const why = 'feature/stock-reservations is checked out: check out another branch to delete it'
     const current = deleteButton(page, 'feature/stock-reservations')
     await expect(current).toBeDisabled()
-    await expect(current).toHaveAttribute('title', 'feature/stock-reservations is checked out: check out another branch to delete it')
-
-    await branch(page, 'origin/main').click()
-    await expect(deleteButton(page, 'origin/main')).toBeDisabled()
+    await expect(current).toHaveAttribute('title', why)
+    // Not really disabled, which would put it out of the keyboard's reach: it takes focus, and pressing it says why.
+    await current.focus()
+    await expect(current).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(status(page)).toHaveText(why)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
 
     await branch(page, 'origin/feature/stock-reservations').click()
     await deleteButton(page, 'origin/feature/stock-reservations').click()
     const dialog = page.getByRole('dialog', { name: 'Delete origin/feature/stock-reservations?' })
     await expect(dialog.getByRole('checkbox')).toBeDisabled()
     await expect(dialog).toContainText('It’s checked out, so it stays.')
+    await expect(dialog.getByTestId('may-sign-in')).toContainText('Git may ask you to sign in, possibly twice')
+  })
+
+  test('asks about the remote’s default branch like any other, warning what it is, and deletes nothing when the remote says it still is', async ({ page }) => {
+    await branch(page, 'origin/main').click()
+    await deleteButton(page, 'origin/main').click()
+    const dialog = page.getByRole('dialog', { name: 'Delete origin/main?' })
+    await expect(dialog.getByTestId('listed-as-default')).toContainText(
+      'This repository has origin/main down as its remote’s default branch.',
+    )
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText('Failed: origin/main is its remote’s default branch, which can’t be deleted here')
+    await expect(branch(page, 'origin/main')).toBeAttached()
   })
 })
 

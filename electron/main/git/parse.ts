@@ -16,6 +16,25 @@ export function localBranchRef(branch: string): string {
   return `${LOCAL_BRANCH_PREFIX}${branch}`
 }
 
+/**
+ * The branch `git symbolic-ref HEAD` names ('refs/heads/main' → 'main'), or null for a detached HEAD, which
+ * names nothing. The full ref is read on purpose: `--short` answers 'heads/main' when a tag is called main too.
+ */
+export function branchNamedBy(symbolicHead: string): string | null {
+  const ref = symbolicHead.trim()
+  return ref.startsWith(LOCAL_BRANCH_PREFIX) ? ref.slice(LOCAL_BRANCH_PREFIX.length) : null
+}
+
+/**
+ * The tip `git branch -D` says it deleted ('Deleted branch topic (was 1a2b3c4).'), abbreviated as git gives
+ * it, or null when it names none. Git translates the sentence, so only its shape is relied on: the hash is
+ * the last one in brackets (a branch may itself be called 'fix(cafe123)').
+ */
+export function deletedTipIn(stdout: string): string | null {
+  const bracketed = [...stdout.matchAll(/\((?:[^()]*\s)?([0-9a-f]{4,64})(?:\s[^()]*)?\)/g)]
+  return bracketed.at(-1)?.[1] ?? null
+}
+
 /** The `for-each-ref` patterns for every branch parseBranches reads: local and remote-tracking. */
 export const BRANCH_REFS = [LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX]
 

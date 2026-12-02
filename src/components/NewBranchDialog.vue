@@ -71,7 +71,8 @@ function branchChoices(): BranchChoice[] {
 /**
  * A fresh form each time the dialog opens; a failed attempt keeps its form, since the dialog stays open.
  * It starts from the checked-out branch; with a detached HEAD there is none, so from the selected commit,
- * and the branch dropdown offers the first branch in case the user switches to it.
+ * and the branch dropdown offers the first branch in case the user switches to it. With no commit to offer
+ * either (the history hasn't loaded, or couldn't be read), it starts from that first branch.
  */
 function reset(): void {
   name.value = ''
@@ -79,7 +80,7 @@ function reset(): void {
   nameTouched.value = false
   const choices = branchChoices()
   const checkedOut = choices.find((choice) => choice.kind === 'local' && choice.name === props.currentBranch)
-  startKind.value = checkedOut ? 'branch' : 'commit'
+  startKind.value = checkedOut || !hasCommits.value ? 'branch' : 'commit'
   branchChoice.value = checkedOut ?? choices[0] ?? null
   commitChoice.value = props.selectedCommit ?? props.commits[0]?.hash ?? null
 }

@@ -11,6 +11,17 @@ export function switchedMessage(branch: string, changesCarried: number, tracking
 }
 
 /**
+ * A switch's message, with what the repository's post-checkout hook said when that hook failed. Git reports
+ * such a switch as failed although it was made, so it is told as done, with the hook's complaint beside it.
+ * `complaint` is null when no hook failed, and empty when one failed without a word.
+ */
+export function withHookFailure(message: string, complaint: string | null): string {
+  if (complaint === null) return message
+  const failed = `${message}; the repository’s post-checkout hook failed`
+  return complaint === '' ? failed : `${failed}: ${complaint}`
+}
+
+/**
  * The local branch a remote branch checks out as: its name without the remote's
  * ('origin/feature/x' → 'feature/x'). Remote names may contain '/', so the longest match wins.
  * Null when no listed remote owns the branch.

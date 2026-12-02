@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
-import { localNameOf, switchedMessage } from '../../../src/lib/checkout'
+import { localNameOf, switchedMessage, withHookFailure } from '../../../src/lib/checkout'
 import { pluralize } from '../../../src/lib/format'
 import { branchNameProblem, createdBranchMessage } from '../../../src/lib/newBranch'
 import { errorMessage } from '../../../src/lib/errorMessage'
@@ -50,6 +50,7 @@ import {
   REMOTE_BRANCH_PREFIX,
   UPSTREAM_FORMAT,
   type Upstream,
+  branchNamedBy,
   checkoutRefusal,
   countStatusEntries,
   localBranchRef,
@@ -61,7 +62,7 @@ import {
   pullRefusal,
   pushRefusal,
 } from './parse'
-import { GitError, runGit } from './runGit'
+import { GitError, gitMessage, runGit } from './runGit'
 
 /** A repository the user added: where it is, and the id the UI knows it by. */
 export interface StoredRepository {
@@ -292,11 +293,10 @@ export class GitCliDataSource implements GitDataSource {
       const commitsLeft = await commitsOnlyOnDetachedHead(folder)
       if (commitsLeft > 0) return { kind: 'confirm', commitsLeft }
     }
-    await git(folder, ['switch', '--quiet', ...plan.args]).catch(
-      explainRefusal((error) => checkoutRefusal(error.stderr, plan.branch)),
-    )
+    const hookComplaint = await switchTo(folder, plan.args, plan.branch)
     const changes = countStatusEntries(await git(folder, STATUS))
-    return { kind: 'switched', branch: plan.branch, message: switchedMessage(plan.branch, changes, plan.tracking) }
+    const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), hookComplaint)
+    return { kind: 'switched', branch: plan.branch, message }
   }
 
   /**
@@ -308,7 +308,7 @@ export class GitCliDataSource implements GitDataSource {
   async createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
     const folder = await this.folderOf(repoId)
     const branches = await this.branchesAt(folder)
-    const problem = branchNameProblem(request.name, branches)
+    const problem = branchNameProblem(request.name, branches, await remotesOf(folder))
     if (problem) throw new GitError(problem)
     const start = await startRefOf(folder, branches, request.start)
     if (!request.checkout) {
@@ -317,11 +317,9 @@ export class GitCliDataSource implements GitDataSource {
     }
     const commitsLeft = await commitsOnlyOnDetachedHead(folder, start)
     if (commitsLeft > 0) throw new GitError(leavesCommitsRefusal(request.name, commitsLeft))
-    await git(folder, ['switch', '--quiet', '--no-track', '-c', request.name, start]).catch(
-      explainRefusal((error) => checkoutRefusal(error.stderr, request.name)),
-    )
+    const hookComplaint = await switchTo(folder, ['--no-track', '-c', request.name, start], request.name)
     const changes = countStatusEntries(await git(folder, STATUS))
-    return { message: createdBranchMessage(request.name, request.start, true, changes) }
+    return { message: withHookFailure(createdBranchMessage(request.name, request.start, true, changes), hookComplaint) }
   }
 
   /** See `deleteBranch.ts`: read from this repository alone, nothing changes. */
@@ -491,8 +489,7 @@ function git(folder: string, args: string[], okExitCodes?: number[]): Promise<st
 
 /** The checked-out branch, or null when HEAD is detached (a commit is checked out directly). */
 async function checkedOutBranch(folder: string): Promise<string | null> {
-  const name = await git(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD'], [1])
-  return name.trim() || null
+  return branchNamedBy(await git(folder, ['symbolic-ref', '--quiet', 'HEAD'], [1]))
 }
 
 async function hasCommits(folder: string): Promise<boolean> {
@@ -706,9 +703,32 @@ async function fastForward(folder: string, upstream: Upstream): Promise<void> {
  * `explain` returns null for failures it doesn't recognise, which are rethrown unchanged.
  */
 function explainRefusal(explain: (error: GitError) => string | null): (error: unknown) => never {
-  return (error) => {
-    if (!(error instanceof GitError)) throw error
+  return whenGitFails((error) => {
     const refusal = explain(error)
     throw refusal === null ? error : new GitError(refusal, error.stderr, error.stdout)
+  })
+}
+
+/** A `.catch` handler for a failure git itself reported; anything else is rethrown unchanged. */
+function whenGitFails<Outcome>(handle: (error: GitError) => Outcome): (error: unknown) => Outcome {
+  return (error) => {
+    if (!(error instanceof GitError)) throw error
+    return handle(error)
   }
+}
+
+/**
+ * `git switch`, answering what the repository's post-checkout hook complained of, or null when nothing
+ * failed. Git exits with that hook's status, so a switch that "fails" with HEAD on `branch` was made and
+ * only the hook failed: rejecting then would report a switch that happened as one that didn't. Any other
+ * failure is a refusal, worded as git explains it.
+ */
+async function switchTo(folder: string, args: string[], branch: string): Promise<string | null> {
+  return git(folder, ['switch', '--quiet', ...args]).then(
+    () => null,
+    whenGitFails(async (error) => {
+      if ((await checkedOutBranch(folder)) !== branch) return explainRefusal((refused) => checkoutRefusal(refused.stderr, branch))(error)
+      return gitMessage(error.stderr)
+    }),
+  )
 }

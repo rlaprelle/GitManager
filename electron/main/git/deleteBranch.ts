@@ -2,20 +2,22 @@ import { localNameOf } from '../../../src/lib/checkout'
 import {
   checkedOutRefusal,
   defaultBranchRefusal,
+  deletedAfterMoveMessage,
   deletedMessage,
   movedOnRemote,
   movedSincePreview,
 } from '../../../src/lib/deleteBranch'
 import type { Branches, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
 import { networkAccessFor } from './network'
-import { LOCAL_BRANCH_PREFIX, PUSH_FLAG, REMOTE_BRANCH_PREFIX, localBranchRef, parsePushPorcelain } from './parse'
+import { LOCAL_BRANCH_PREFIX, PUSH_FLAG, REMOTE_BRANCH_PREFIX, deletedTipIn, localBranchRef, parsePushPorcelain } from './parse'
 import { GitError, runGit } from './runGit'
 
 /*
  * Deleting a branch, in two steps: a preview that changes nothing, and a delete of exactly the tip the
  * preview saw. A remote branch is only known here as of the last fetch, so its delete carries that tip as
  * a lease (`push --force-with-lease`): the server refuses it if anyone has pushed since, and commits
- * nobody here has seen are never deleted.
+ * nobody here has seen are never deleted. A local branch has no such lease (`git branch -D` takes whatever
+ * it finds), so the tip git reports deleting is checked afterwards, and named when it isn't the one expected.
  */
 
 /** What the app needs to know about the repository; GitCliDataSource reads it once per call. */
@@ -40,21 +42,25 @@ export async function previewDelete(context: DeleteContext, { kind, name }: List
 
 export async function deleteBranch(context: DeleteContext, { branch, tipHash }: DeleteBranchRequest): Promise<OperationResult> {
   if (deletableTip(context, branch) !== tipHash) throw new GitError(movedSincePreview(branch.name))
-  if (branch.kind === 'local') await deleteLocal(context, branch.name)
-  else await deleteRemote(context, branch.name, tipHash)
-  return { message: deletedMessage(branch.name, tipHash) }
+  if (branch.kind === 'remote') {
+    await deleteRemote(context, branch.name, tipHash)
+    return { message: deletedMessage(branch.name, tipHash) }
+  }
+  const deletedTip = await deleteLocal(context, branch.name)
+  const moved = deletedTip !== null && !tipHash.startsWith(deletedTip)
+  return { message: moved ? deletedAfterMoveMessage(branch.name, deletedTip, tipHash) : deletedMessage(branch.name, tipHash) }
 }
 
 /**
  * The tip of a branch that may be deleted: one git listed, so its name can't be read as an option, that
- * isn't checked out or known to be its remote's default.
+ * isn't checked out. Whether a remote branch is its remote's default is the server's to say (deleteRemote
+ * asks it): what this repository has recorded may be years old, and would refuse a branch that no longer is.
  */
 function deletableTip({ branches, currentBranch }: DeleteContext, { kind, name }: ListedBranch): string {
   const listed = kind === 'local' ? branches.local : branches.remote
   const found = listed.find((candidate) => candidate.name === name)
   if (!found) throw new GitError(`Unknown branch: ${name}`)
   if (kind === 'local' && name === currentBranch) throw new GitError(checkedOutRefusal(name))
-  if ('isDefault' in found) throw new GitError(defaultBranchRefusal(name))
   return found.tipHash
 }
 
@@ -105,9 +111,12 @@ async function remotesOf(folder: string): Promise<string[]> {
   return (await runGit(folder, ['remote'])).split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
-/** `git branch -D`, not `update-ref -d`: it refuses a branch another worktree has checked out, or is rebasing. */
-async function deleteLocal({ folder }: DeleteContext, name: string): Promise<void> {
-  await runGit(folder, ['branch', '--quiet', '-D', '--', name])
+/**
+ * `git branch -D`, not `update-ref -d`: it refuses a branch another worktree has checked out, or is rebasing.
+ * Answers the tip git says it deleted, abbreviated, or null if it didn't say.
+ */
+async function deleteLocal({ folder }: DeleteContext, name: string): Promise<string | null> {
+  return deletedTipIn(await runGit(folder, ['branch', '-D', '--', name]))
 }
 
 /**

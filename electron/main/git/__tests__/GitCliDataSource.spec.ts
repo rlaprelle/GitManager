@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promise
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
+import { deleteBranch as deleteWithContext } from '../deleteBranch'
 import {
   type Fixtures,
   commitInFixture,
@@ -62,6 +63,16 @@ async function checkoutRepository(): Promise<{ source: GitCliDataSource; folder:
   return { source: sourceFor({ id: 'repo', path: folder }), folder, name }
 }
 
+/**
+ * Gives a repository a post-checkout hook that runs `lines` and then fails. Git's switch then exits with
+ * the hook's status, although the switch was made.
+ */
+async function failingPostCheckoutHook(folder: string, ...lines: string[]): Promise<void> {
+  const hooks = join(folder, '.git', 'hooks')
+  await mkdir(hooks, { recursive: true })
+  await writeFile(join(hooks, 'post-checkout'), ['#!/bin/sh', ...lines, 'exit 1', ''].join('\n'), { mode: 0o755 })
+}
+
 /** The repository list in memory, behaving like RepositoryStore (which has its own tests). */
 function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
   let repositories = [...initial]
@@ -109,7 +120,7 @@ describeGitDataSourceContract(
   }),
   async () => {
     const { source } = await checkoutRepository()
-    return { source, repoId: 'repo', otherLocal: 'feature/local', remoteOnly: 'origin/feature/remote' }
+    return { source, repoId: 'repo', otherLocal: 'feature/local', remoteOnly: 'origin/feature/remote', remoteDefault: 'origin/main' }
   },
   async () => {
     const { parent, url } = await cloneSetup()
@@ -624,6 +635,39 @@ describe('GitCliDataSource checking out branches', () => {
     await expect(source.checkout('repo', { local: 'feature/local' })).rejects.toThrow(/feature\/local' is already (used|checked out)/)
     expect(await headOf(folder)).toBe('main')
   })
+
+  it('counts the switch as made when only the repository’s post-checkout hook failed, and passes on what it said', async () => {
+    const { source, folder } = await checkoutRepository()
+    await failingPostCheckoutHook(folder, 'echo "lint: command not found" >&2')
+    expect(await source.checkout('repo', { local: 'feature/local' })).toEqual({
+      kind: 'switched',
+      branch: 'feature/local',
+      message: 'Switched to feature/local; the repository’s post-checkout hook failed: lint: command not found',
+    })
+    expect(await headOf(folder)).toBe('feature/local')
+  })
+})
+
+describe('GitCliDataSource where a tag has the checked-out branch’s name', () => {
+  /** There `git symbolic-ref --short HEAD` answers 'heads/main', to tell the branch from the tag. */
+  async function repositoryWithTagNamedMain() {
+    const repository = await checkoutRepository()
+    await gitInFixture(fixtures, repository.folder, 'tag', 'main')
+    return repository
+  }
+
+  it('names the checked-out branch as the branch list does', async () => {
+    const { source } = await repositoryWithTagNamedMain()
+    expect((await source.listRepositories())[0]?.currentBranch).toBe('main')
+  })
+
+  it('still knows it is checked out: it can’t be deleted, and it can be pulled', async () => {
+    const { source } = await repositoryWithTagNamedMain()
+    await expect(source.previewDelete('repo', { kind: 'local', name: 'main' })).rejects.toThrow(
+      'main is checked out: check out another branch to delete it',
+    )
+    expect((await source.pull('repo', 'main')).message).toBe('Already up to date with origin/main')
+  })
 })
 
 describe('GitCliDataSource creating branches', () => {
@@ -675,6 +719,27 @@ describe('GitCliDataSource creating branches', () => {
     await source.createBranch('repo', { name: 'from-remote', start: { kind: 'remote', name: 'origin/feature/remote' }, checkout: false })
     expect(await tipOf(folder, 'refs/heads/from-local')).toBe(await tipOf(folder, 'refs/heads/main'))
     expect(await tipOf(folder, 'refs/heads/from-remote')).toBe(await tipOf(folder, 'refs/remotes/origin/feature/remote'))
+  })
+
+  it('counts the branch as created and checked out when only the post-checkout hook failed, saying nothing itself', async () => {
+    const { source, folder } = await checkoutRepository()
+    await failingPostCheckoutHook(folder)
+    const result = await source.createBranch('repo', { name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
+    expect(result.message).toBe('Switched to a new branch topic, from main; the repository’s post-checkout hook failed')
+    expect(await headOf(folder)).toBe('topic')
+  })
+
+  it('tells a remote branch’s name from its remote’s by git’s own list of remotes, since a remote’s name may hold a slash', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'config', 'remote.team/sub.url', originOf(fixtures, name))
+    await gitInFixture(fixtures, folder, 'update-ref', 'refs/remotes/team/sub/release', 'main')
+    const start = { kind: 'local', name: 'main' } as const
+
+    await expect(source.createBranch('repo', { name: 'release', start, checkout: false })).rejects.toThrow(
+      'team/sub/release already exists: check it out to work on it',
+    )
+    await source.createBranch('repo', { name: 'sub/release', start, checkout: false })
+    expect(await localNames(source)).toContain('sub/release')
   })
 
   it('takes a commit by its short hash', async () => {
@@ -823,11 +888,43 @@ describe('GitCliDataSource deleting branches', () => {
     expect(await refsIn(folder, 'refs/heads/feature/local')).toHaveLength(1)
   })
 
+  it('names the tip it really deleted when the branch moved after the repository was read', async () => {
+    const { source, folder } = await checkoutRepository()
+    const { tipHash } = await source.previewDelete('repo', local('feature/local'))
+    // What a delete reads first; then the branch moves (a commit from another window) before git deletes it.
+    const branches = await source.getBranches('repo')
+    await gitInFixture(fixtures, folder, 'branch', '--force', 'feature/local', 'main')
+    const moved = await tipOf(folder, 'refs/heads/main')
+
+    const context = { folder, branches, currentBranch: 'main', headHasCommits: true }
+    const result = await deleteWithContext(context, { branch: local('feature/local'), tipHash })
+    expect(result.message).toBe(`Deleted feature/local (was ${moved.slice(0, 7)}); it had moved from ${tipHash.slice(0, 7)} since you asked`)
+    expect(await refsIn(folder, 'refs/heads/feature/local')).toEqual([])
+  })
+
   it('deletes a remote branch on the remote', async () => {
     const { source, folder, name } = await checkoutRepository()
     await deleteAsPreviewed(source, remoteBranch)
     expect(await refsIn(originOf(fixtures, name), 'refs/heads/feature/remote')).toEqual([])
     expect(await refsIn(folder, 'refs/remotes/origin/feature/remote')).toEqual([])
+  })
+
+  // Each connection is a chance to be asked to sign in, which is why the question warns of two.
+  it('connects to the remote twice for one delete: to ask for its default branch, then to push the delete', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    const record = join(fixtures.root, `${name}-connections.log`).replaceAll('\\', '/')
+    // Stand-ins for the programs git starts on the remote's side, each noting that it was started.
+    const noting = async (program: string) => {
+      const script = join(fixtures.root, `${name}-${program}.sh`).replaceAll('\\', '/')
+      await writeFile(script, `#!/bin/sh\necho ${program} >> '${record}'\nexec git ${program} "$@"\n`, { mode: 0o755 })
+      return `sh '${script}'`
+    }
+    await gitInFixture(fixtures, folder, 'config', 'remote.origin.uploadpack', await noting('upload-pack'))
+    await gitInFixture(fixtures, folder, 'config', 'remote.origin.receivepack', await noting('receive-pack'))
+
+    await deleteAsPreviewed(source, remoteBranch)
+    expect((await readFile(record, 'utf8')).trim().split('\n')).toEqual(['upload-pack', 'receive-pack'])
+    expect(await refsIn(originOf(fixtures, name), 'refs/heads/feature/remote')).toEqual([])
   })
 
   it('refuses a remote branch a colleague has pushed to since the last fetch, until it is fetched', async () => {
@@ -857,11 +954,13 @@ describe('GitCliDataSource deleting branches', () => {
     const refusal = 'origin/main is its remote’s default branch, which can’t be deleted here'
     const originMain = { kind: 'remote', name: 'origin/main' } as const
 
-    it('refuses even to preview it, where the repository knows it', async () => {
-      const { source, folder } = await checkoutRepository()
+    it('previews it, although the repository has it as the default, and refuses it once the server says so', async () => {
+      const { source, folder, name } = await checkoutRepository()
       await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', 'main')
       expect((await source.getBranches('repo')).remote.find((branch) => branch.name === 'origin/main')?.isDefault).toBe(true)
-      await expect(source.previewDelete('repo', originMain)).rejects.toThrow(refusal)
+      expect((await source.previewDelete('repo', originMain)).branch).toEqual(originMain)
+      await expect(deleteAsPreviewed(source, originMain)).rejects.toThrow(refusal)
+      expect(await refsIn(originOf(fixtures, name), 'refs/heads/main')).toHaveLength(1)
       // Others on the same remote can still go.
       await deleteAsPreviewed(source, remoteBranch)
     })
@@ -893,6 +992,16 @@ describe('GitCliDataSource deleting branches', () => {
         'origin/feature/remote is its remote’s default branch, which can’t be deleted here',
       )
       expect(await refsIn(origin, 'refs/heads/feature/remote')).toHaveLength(1)
+    })
+
+    it('deletes one this repository still has as the default, now that the server’s default is another', async () => {
+      const { source, folder, origin } = await withLenientOrigin()
+      // What a clone made while feature/remote was the default still says; no fetch updates it.
+      await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', 'feature/remote')
+      expect((await source.getBranches('repo')).remote.find((branch) => branch.name === remoteBranch.name)?.isDefault).toBe(true)
+      await deleteAsPreviewed(source, remoteBranch)
+      expect(await refsIn(origin, 'refs/heads/feature/remote')).toEqual([])
+      expect(await refsIn(origin, 'refs/heads/main')).toHaveLength(1)
     })
 
     it('isn’t misled by another remote whose name starts the same', async () => {

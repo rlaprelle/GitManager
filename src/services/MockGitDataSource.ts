@@ -238,7 +238,7 @@ export class MockGitDataSource implements GitDataSource {
   /** Adds the branch, labelled on its start commit; the samples have no detached HEAD, so a switch never leaves commits. */
   async createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
-    const problem = branchNameProblem(request.name, { local: repo.localBranches, remote: repo.remoteBranches })
+    const problem = branchNameProblem(request.name, { local: repo.localBranches, remote: repo.remoteBranches }, SAMPLE_REMOTES)
     if (problem) throw new Error(problem)
     const tipHash = this.startCommit(repo, request.start)
     repo.localBranches.push({ name: request.name, ahead: 0, behind: 0, tipHash })
@@ -275,6 +275,7 @@ export class MockGitDataSource implements GitDataSource {
   async deleteBranch(repoId: string, { branch, tipHash }: DeleteBranchRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
     if (deletableTip(repo, branch) !== tipHash) throw new Error(movedSincePreview(branch.name))
+    if (isRemoteDefault(repo, branch)) throw new Error(defaultBranchRefusal(branch.name))
     const lost = commitsOnlyOn(repo, branch)
     repo.commits = repo.commits.filter((commit) => !lost.has(commit.hash))
     for (const commit of repo.commits) commit.refs = commit.refs.filter((ref) => ref !== branch.name)
@@ -448,13 +449,20 @@ function listedBranches(repo: SampleRepository, kind: ListedBranch['kind']): Rem
   return kind === 'local' ? repo.localBranches : repo.remoteBranches
 }
 
-/** The tip of a branch that may be deleted; refuses the checked-out branch and the remote's default one. */
+/** The tip of a branch that may be deleted; refuses the checked-out branch. */
 function deletableTip(repo: SampleRepository, { kind, name }: ListedBranch): string {
   const found = listedBranches(repo, kind).find((candidate) => candidate.name === name)
   if (!found) throw new Error(`Unknown branch: ${name}`)
   if (kind === 'local' && name === repo.currentBranch) throw new Error(checkedOutRefusal(name))
-  if (found.isDefault) throw new Error(defaultBranchRefusal(name))
   return found.tipHash
+}
+
+/**
+ * The sample remote is its own server, so the branch a sample marks as the default is the default: real git
+ * asks the server at this point, whatever the repository has recorded.
+ */
+function isRemoteDefault(repo: SampleRepository, { kind, name }: ListedBranch): boolean {
+  return kind === 'remote' && repo.remoteBranches.some((candidate) => candidate.name === name && candidate.isDefault === true)
 }
 
 /** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch, which isn't one of them. */
