@@ -1124,6 +1124,30 @@ describe('useGitManager creating a branch', () => {
     expect(gm.newBranchDialogOpen.value).toBe(false)
   })
 
+  it('raises a failure the dialog can no longer show: a refresh found the repository gone and opened another', async () => {
+    const repositories = structuredClone(sampleRepositories.slice(0, 2))
+    const held = heldSource(new MockGitDataSource(repositories))
+    const gm = await loadedManager(held.source)
+    gm.openNewBranchDialog()
+    held.hold('listRepositories')
+    const refreshing = gm.refresh()
+    await settle()
+    const creating = gm.createBranch({ name: 'topic', start: fromMain, checkout: false })
+    await settle()
+
+    // Taken off the list outside this window (a second window of the app), which the refresh now finds.
+    const [gone] = repositories.splice(0, 1)
+    held.letThrough('listRepositories')
+    await held.callsTo('listRepositories')[0]!.release()
+    await Promise.all([refreshing, creating])
+
+    expect(gm.repository.value?.id).toBe(repositories[0]!.id)
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    expect(gm.newBranchError.value).toBeNull()
+    const message = `Failed: Unknown repository: ${gone!.id}`
+    expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message, context: gone!.name }])
+  })
+
   it('won’t close the dialog while the branch is being created, and runs no other operation meanwhile', async () => {
     const held = heldSource()
     const gm = await loadedManager(held.source)
