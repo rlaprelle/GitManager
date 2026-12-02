@@ -6,6 +6,7 @@ export type IconName =
   | 'fetch'
   | 'pull'
   | 'push'
+  | 'trash'
   | 'plus'
   | 'folder'
   | 'compare'
@@ -80,6 +81,13 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
     <template v-else-if="name === 'remove'">
       <path d="M6 6l12 12" />
       <path d="M18 6L6 18" />
+    </template>
+    <template v-else-if="name === 'trash'">
+      <path d="M4 7h16" />
+      <path d="M9 7V4.5h6V7" />
+      <path d="M6.5 7l1 13h9l1-13" />
+      <path d="M10 11v5.5" />
+      <path d="M14 11v5.5" />
     </template>
     <template v-else-if="name === 'plus'">
       <path d="M12 5v14" />

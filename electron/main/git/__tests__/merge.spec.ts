@@ -133,6 +133,13 @@ describe('GitCliDataSource working out a merge', () => {
     await expect(source.previewMerge('repo', 'feature/login')).rejects.toThrow(/no branch is checked out/)
   })
 
+  it('merges into the checked-out branch by its own name when a tag has that name too', async () => {
+    const { folder, source } = await mergeRepository()
+    // `git symbolic-ref --short HEAD` answers 'heads/main' here, to tell the branch from the tag.
+    await gitInFixture(fixtures, folder, 'tag', 'main')
+    expect(await source.previewMerge('repo', 'feature/ahead')).toMatchObject({ into: 'main', outcome: 'fast-forward' })
+  })
+
   it('refuses while a merge started in a terminal is unfinished', async () => {
     const { folder, source } = await mergeRepository()
     await gitInFixture(fixtures, folder, 'merge', '--quiet', 'feature/login').catch(() => {})

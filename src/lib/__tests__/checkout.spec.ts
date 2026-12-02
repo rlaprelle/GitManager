@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { destinationOf, localNameOf, remotesToCheckOut, switchedMessage } from '../checkout'
+import { destinationOf, localNameOf, remotesToCheckOut, switchedMessage, withHookFailure } from '../checkout'
 
 describe('switchedMessage', () => {
   it('names the branch', () => {
@@ -15,6 +15,22 @@ describe('switchedMessage', () => {
     expect(switchedMessage('feature/x', 2, 'origin/feature/x')).toBe(
       'Switched to a new branch feature/x, tracking origin/feature/x; 2 uncommitted changes came along',
     )
+  })
+})
+
+describe('withHookFailure', () => {
+  it('leaves the message alone when no hook failed', () => {
+    expect(withHookFailure('Switched to main', null)).toBe('Switched to main')
+  })
+
+  it('adds what the failed hook said', () => {
+    expect(withHookFailure('Switched to main', 'lint: command not found')).toBe(
+      'Switched to main; the repository’s post-checkout hook failed: lint: command not found',
+    )
+  })
+
+  it('says only that it failed when the hook said nothing', () => {
+    expect(withHookFailure('Switched to main', '')).toBe('Switched to main; the repository’s post-checkout hook failed')
   })
 })
 

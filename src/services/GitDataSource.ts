@@ -4,6 +4,9 @@ import type {
   CloneProgress,
   CloneRequest,
   CompareSide,
+  CreateBranchRequest,
+  DeleteBranchRequest,
+  DeletePreview,
   CheckoutOptions,
   CheckoutResult,
   CheckoutTarget,
@@ -11,6 +14,7 @@ import type {
   FileChange,
   HistoryPage,
   Hunk,
+  ListedBranch,
   MergePreview,
   MergeRequest,
   MergeResolution,
@@ -21,9 +25,18 @@ import type {
 } from '@/types/git'
 
 /** The operations that change a repository; a host shows the buttons only for those it offers. */
-export type RepositoryOperation = 'checkout' | 'fetch' | 'pull' | 'push' | 'clone' | 'merge'
+export type RepositoryOperation = 'checkout' | 'createBranch' | 'deleteBranch' | 'fetch' | 'pull' | 'push' | 'clone' | 'merge'
 
-export const ALL_OPERATIONS: readonly RepositoryOperation[] = ['checkout', 'fetch', 'pull', 'push', 'clone', 'merge']
+export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
+  'checkout',
+  'createBranch',
+  'deleteBranch',
+  'fetch',
+  'pull',
+  'push',
+  'clone',
+  'merge',
+]
 
 /**
  * Everything the UI needs from git, one call per thing the screen shows, so a real
@@ -77,6 +90,27 @@ export interface GitDataSource {
    * the local branch that tracks it, and is refused when a local branch of that name exists.
    */
   checkout(repoId: string, target: CheckoutTarget, options?: CheckoutOptions): Promise<CheckoutResult>
+  /**
+   * Creates a local branch at `start` (a branch the repository lists, or one of its commits) that tracks
+   * nothing, and switches to it when `checkout` says so, carrying uncommitted changes along as git does.
+   * Rejects, creating nothing, a name `branchNameProblem` refuses, an unknown start, a switch git refuses
+   * (changes that would be overwritten), and a switch that would leave a detached HEAD's commits on no branch.
+   */
+  createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult>
+  /**
+   * What deleting a branch would do: the commits it would leave on nothing, and for a remote branch its
+   * local copy. Changes nothing and asks no remote. Rejects the checked-out branch. It doesn't reject a remote
+   * branch this repository has as its remote's default: only the remote knows whether it still is.
+   */
+  previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview>
+  /**
+   * Deletes the one branch a preview described. A remote branch is deleted on its remote; no other branch,
+   * local or remote, is touched. Rejects, deleting nothing, what previewDelete rejects, a branch that has
+   * moved since (on the remote too), and the branch its remote says is its default, whatever this repository
+   * has recorded. A local branch that moves at the very last moment is deleted where it is, and the message
+   * names that tip.
+   */
+  deleteBranch(repoId: string, request: DeleteBranchRequest): Promise<OperationResult>
   fetch(repoId: string): Promise<OperationResult>
   /**
    * Fast-forwards the checked-out `branch` to its upstream. When both have new commits it changes

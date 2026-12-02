@@ -12,7 +12,13 @@ describeGitDataSourceContract(
     compareBranches: { left: 'main', right: 'origin/release/2.4', path: 'pom.xml' },
   }),
   // inventory-service has feature/stock-reservations checked out, and no local release/2.4.
-  async () => ({ source: new MockGitDataSource(), repoId: 'inventory', otherLocal: 'main', remoteOnly: 'origin/release/2.4' }),
+  async () => ({
+    source: new MockGitDataSource(),
+    repoId: 'inventory',
+    otherLocal: 'main',
+    remoteOnly: 'origin/release/2.4',
+    remoteDefault: 'origin/main',
+  }),
   // The samples live in the folder the mock "picks", so their names are taken.
   async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
@@ -80,6 +86,48 @@ describe('MockGitDataSource checkout', () => {
     await expect(source.checkout('inventory', { remote: 'upstream/topic' })).rejects.toThrow('upstream/topic belongs to no remote')
     expect((await source.listRepositories())[0]!.currentBranch).toBe('feature/stock-reservations')
     expect((await source.getBranches('inventory')).local.map((branch) => branch.name)).not.toContain('topic')
+  })
+})
+
+describe('MockGitDataSource creating branches', () => {
+  it('finds no twin in a branch of a remote that isn’t origin, the samples’ only remote, as real git finds none', async () => {
+    const source = sourceWithInventory((inventory) => inventory.remoteBranches.push({ name: 'upstream/topic', tipHash: 'c81f5a3' }))
+    await source.createBranch('inventory', { name: 'topic', start: { kind: 'local', name: 'main' }, checkout: false })
+    expect((await source.getBranches('inventory')).local.map((branch) => branch.name)).toContain('topic')
+  })
+})
+
+describe('MockGitDataSource deleting branches', () => {
+  const stock = { kind: 'local', name: 'feature/stock-reservations' } as const
+  const originStock = { kind: 'remote', name: 'origin/feature/stock-reservations' } as const
+
+  it('takes a branch’s unpushed commits out of the history with it', async () => {
+    const source = new MockGitDataSource()
+    await source.checkout('inventory', { local: 'main' })
+    const { commitsLost, tipHash } = await source.previewDelete('inventory', stock)
+    expect(commitsLost).toBe(2)
+    await source.deleteBranch('inventory', { branch: stock, tipHash })
+    const hashes = (await source.getHistory('inventory', 100)).commits.map((commit) => commit.hash)
+    expect(hashes).not.toContain('9f3a1c2')
+    expect(hashes).not.toContain('4e7b0d9')
+    expect(hashes).toContain('a07c3be')
+  })
+
+  it('counts what deleting both a remote branch and its local copy would lose', async () => {
+    const source = new MockGitDataSource()
+    const copyOf = async () => (await source.previewDelete('inventory', originStock)).localCopy
+    // Nothing while it's checked out: HEAD keeps the commits.
+    expect(await copyOf()).toMatchObject({ name: stock.name, checkedOut: true, commitsLost: 0 })
+    await source.checkout('inventory', { local: 'main' })
+    expect(await copyOf()).toMatchObject({ name: stock.name, checkedOut: false, commitsLost: 3 })
+  })
+
+  it('leaves the local copy of a deleted remote branch ahead of nothing', async () => {
+    const source = new MockGitDataSource()
+    const { tipHash } = await source.previewDelete('inventory', originStock)
+    await source.deleteBranch('inventory', { branch: originStock, tipHash })
+    const { local } = await source.getBranches('inventory')
+    expect(local.find((branch) => branch.name === stock.name)).toMatchObject({ ahead: 0, behind: 0 })
   })
 })
 

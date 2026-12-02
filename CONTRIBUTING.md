@@ -1,0 +1,126 @@
+# Contributing to Git Manager
+
+Changes go from a branch of their own into `dev` by pull request, and from `dev` into `main` when a release is due.
+
+| Branch | Holds | Who merges into it |
+|--------|-------|--------------------|
+| your branch, in your fork | one feature or fix | you |
+| `dev` | finished work waiting for the next release | the maintainer, [@rlaprelle](https://github.com/rlaprelle) |
+| `main` | what has been released, or is about to be | the maintainer |
+
+Both `dev` and `main` take changes only through pull requests, from everyone, the maintainer included.
+
+## Before you start
+
+- **Open an issue first** for a new feature or a change in behaviour, and wait for a reply, so you don't build something that won't be merged. A small fix (a typo, an obvious bug) can go straight to a pull request.
+- **Found a bug?** Open an issue with your Windows version, `git --version`, the app's version if you installed it, and the steps that show the bug.
+
+## Make a change
+
+### 1. Fork and clone
+
+Fork the repository on GitHub with **Copy the `main` branch only** unticked. Then, in PowerShell, with your own GitHub name in the address:
+
+```powershell
+git clone https://github.com/YOUR-NAME/GitManager.git
+cd GitManager
+git remote add upstream https://github.com/rlaprelle/GitManager.git
+npm install
+npx playwright install chromium
+```
+
+The README's [Quick start](README.md#quick-start) lists what you need installed and how to run the app.
+
+### 2. Branch from `dev`
+
+Start from the latest `dev`, not from `main`, which is what GitHub shows first:
+
+```powershell
+git fetch upstream
+git switch --no-track -c feature/short-name upstream/dev
+```
+
+Use one branch per feature or fix, named for what it does (`feature/delete-branch`, `fix/clone-cancel`).
+
+### 3. Write it, with its tests
+
+- **[CLAUDE.md](CLAUDE.md)** has the code's rules and conventions. It is written for coding agents, but the rules apply to everyone. **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** explains how the pieces fit.
+- **Tests come with the change**, not after it. A new capability needs unit tests and a Playwright test that uses it through the screen. Watch each test fail before you trust it.
+- **Coverage stays at 99% or above**, with nothing excluded.
+- **Update the documentation** your change makes untrue.
+- **Leave the version alone.** The release works it out.
+
+### 4. Run all four checks
+
+```powershell
+npm run typecheck
+npm run test:coverage
+npm run test:e2e
+npm run test:e2e:app
+```
+
+Pull requests run only the first two. The Playwright suites otherwise wait until a release, so run them yourself. If you changed how something looks, look at it in the app too.
+
+A failing test gets fixed, even if it was failing before you started.
+
+### 5. Open a pull request into `dev`
+
+```powershell
+git push -u origin feature/short-name
+```
+
+When you open the pull request, **change the base branch from `main` to `dev`**; GitHub suggests `main`. Say what changed and why, how you tested it, and which issue it is for. Add a screenshot if it changes the screen. Open it as a draft if you want comments before it's finished.
+
+If it finishes an issue, put `Closes #12` in a **commit message**. The issue stays open when your pull request merges into `dev`, and closes when the commit reaches `main`. Mention the issue in the pull request's description too, so that the issue shows the pull request, but a `Closes #12` that is only there won't close it: GitHub acts on it there only when the pull request is into the default branch, `main`.
+
+## Review and merge
+
+1. **Checks.** *Unit tests under coverage* and *Typecheck* must pass. If you're new here, they wait until the maintainer lets them run.
+2. **Review.** Only the maintainer can merge. Comments and reviews from anyone else are welcome, but don't count as approval.
+3. **Changes.** Push new commits rather than rewriting ones already reviewed, and resolve each conversation once it's dealt with. If your branch conflicts with `dev`, merge `upstream/dev` into it.
+4. **Merge.** The maintainer merges with a merge commit, so your commits go into the history as they are: give each one a message that says what it does. Afterwards you can delete your branch.
+
+By contributing, you agree that your work is released under the project's [MIT License](LICENSE).
+
+## Releases
+
+This part is for the maintainer. README's [Cutting a release](README.md#cutting-a-release) has the steps.
+
+- **Major and minor releases** come from `dev`. When it's ready, open a pull request from `dev` into `main`, with `Closes #…` in its description for each issue it finishes (merging it closes them, including any whose commits don't say so). Merge it, and run the Release workflow with `major` or `minor`.
+- **Patch releases** are hotfixes, below.
+
+### Hotfixes
+
+A hotfix is for a bug in the released app that can't wait for the next release. It starts from `main`, so it ships without the unreleased work on `dev`. The maintainer decides what is one: if you think you've found such a bug, say so in an issue, and keep pull requests aimed at `dev` unless you're asked for a hotfix.
+
+In these steps `origin` is this repository. If you were asked for a hotfix from a fork, read `upstream` for `origin` in step 1, and aim the pull request at `main`; the maintainer does the rest.
+
+First check what is on `main` since the newest release. A patch ships all of it, so if there is anything, release it first or include it deliberately:
+
+```powershell
+git fetch --tags origin
+git log --oneline v1.2.16..origin/main   # with the newest release's tag; nothing listed means nothing unreleased
+```
+
+1. Branch from `main`, and fix only the bug, with a test that fails without the fix:
+
+   ```powershell
+   git fetch origin
+   git switch --no-track -c hotfix/short-name origin/main
+   ```
+
+2. Run all four checks, open a pull request into `main`, and merge it.
+3. Run the Release workflow with `patch`, and publish the draft it makes.
+4. **Bring the fix back to `dev` straight away.** Until then `dev` still has the bug, and work done there can grow apart from the fix and conflict with it at the next release. Merge `main` into a branch off `dev`, which leaves somewhere to resolve conflicts, since neither protected branch can be pushed to:
+
+   ```powershell
+   git fetch origin
+   git switch --no-track -c hotfix/short-name-to-dev origin/dev
+   git merge origin/main
+   ```
+
+   Resolve any conflicts and run all four checks, since the fix now meets code it wasn't tested with. Then push the branch, open a pull request into `dev`, and merge it:
+
+   ```powershell
+   git push -u origin hotfix/short-name-to-dev
+   ```

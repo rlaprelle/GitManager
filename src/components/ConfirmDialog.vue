@@ -41,7 +41,7 @@ onMounted(() => sync(props.open))
         <GmIcon name="warning" :size="18" />
       </span>
       <div class="flex min-w-0 flex-col gap-2">
-        <h2 :id="titleId" class="m-0 text-[15px] font-semibold">{{ title }}</h2>
+        <h2 :id="titleId" class="m-0 text-[15px] font-semibold wrap-anywhere">{{ title }}</h2>
         <div class="text-gm-soft leading-[1.5]"><slot /></div>
       </div>
     </div>

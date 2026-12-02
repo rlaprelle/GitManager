@@ -33,6 +33,9 @@ function recordingBridge() {
       return () => progressListeners.delete(listener)
     },
     checkout: (...args) => (calls.push(['checkout', ...args]), mock.checkout(...args)),
+    createBranch: (...args) => (calls.push(['createBranch', ...args]), mock.createBranch(...args)),
+    previewDelete: (...args) => (calls.push(['previewDelete', ...args]), mock.previewDelete(...args)),
+    deleteBranch: (...args) => (calls.push(['deleteBranch', ...args]), mock.deleteBranch(...args)),
     fetch: (...args) => (calls.push(['fetch', ...args]), mock.fetch(...args)),
     pull: (...args) => (calls.push(['pull', ...args]), mock.pull(...args)),
     push: (...args) => (calls.push(['push', ...args]), mock.push(...args)),
@@ -59,6 +62,44 @@ describe('IpcGitDataSource merging', () => {
     // structuredClone is what IPC does to arguments: it throws on a Vue proxy.
     expect(() => structuredClone(conflicts)).not.toThrow()
     expect(() => structuredClone(merge)).not.toThrow()
+  })
+})
+
+describe('IpcGitDataSource creating a branch', () => {
+  it('sends a plain copy of each kind of start, which IPC could clone', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const { commits } = await source.getHistory('inventory', 1)
+    const hash = commits[0]!.hash
+    await source.createBranch('inventory', reactive({ name: 'a', start: { kind: 'local' as const, name: 'main' }, checkout: false }))
+    await source.createBranch(
+      'inventory',
+      reactive({ name: 'b', start: { kind: 'remote' as const, name: 'origin/release/2.4' }, checkout: false }),
+    )
+    await source.createBranch('inventory', reactive({ name: 'c', start: { kind: 'commit' as const, hash }, checkout: true }))
+    expect(calls.slice(1)).toEqual([
+      ['createBranch', 'inventory', { name: 'a', start: { kind: 'local', name: 'main' }, checkout: false }],
+      ['createBranch', 'inventory', { name: 'b', start: { kind: 'remote', name: 'origin/release/2.4' }, checkout: false }],
+      ['createBranch', 'inventory', { name: 'c', start: { kind: 'commit', hash }, checkout: true }],
+    ])
+    // structuredClone is what IPC does to arguments: it throws on a Vue proxy.
+    expect(() => structuredClone(calls)).not.toThrow()
+  })
+})
+
+describe('IpcGitDataSource deleting a branch', () => {
+  it('sends plain copies of what the composable keeps in reactive state, which IPC couldn’t clone', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const branch = reactive({ kind: 'remote' as const, name: 'origin/release/2.4' })
+    const { tipHash } = await source.previewDelete('inventory', branch)
+    const result = await source.deleteBranch('inventory', reactive({ branch, tipHash }))
+    expect(result).toEqual({ message: 'Deleted origin/release/2.4 (was e5d9a72)' })
+    expect(calls).toEqual([
+      ['previewDelete', 'inventory', { kind: 'remote', name: 'origin/release/2.4' }],
+      ['deleteBranch', 'inventory', { branch: { kind: 'remote', name: 'origin/release/2.4' }, tipHash: 'e5d9a72' }],
+    ])
+    expect(() => structuredClone(calls)).not.toThrow()
   })
 })
 

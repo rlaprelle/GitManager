@@ -60,6 +60,201 @@ test('Checkout on a remote branch creates its local branch and switches to it', 
   await expect(sidebar(page).getByRole('button', { name: /^release\/2\.4\s*HEAD/ })).toBeVisible()
 })
 
+test.describe('deleting a branch', () => {
+  const branch = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true })
+  const deleteButton = (page: Page, name: string) => branch(page, `Delete ${name}`)
+
+  test.beforeEach(async ({ page }) => {
+    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2')
+  })
+
+  test('a local branch whose commits are all elsewhere just goes, and its remote branch stays', async ({ page }) => {
+    await branch(page, 'bugfix/sku-null-check').click()
+    await deleteButton(page, 'bugfix/sku-null-check').click()
+    await expect(status(page)).toHaveText('Deleted bugfix/sku-null-check (was 2d6e914)')
+    await expect(branch(page, 'bugfix/sku-null-check')).toHaveCount(0)
+    await expect(branch(page, 'origin/bugfix/sku-null-check')).toBeAttached()
+  })
+
+  test('asks before leaving commits on no branch; Esc keeps them, Delete takes them', async ({ page }) => {
+    await branch(page, 'main').click()
+    await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('main')
+    const feature = 'feature/stock-reservations'
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ }).click()
+    await deleteButton(page, feature).click()
+
+    const dialog = page.getByRole('dialog', { name: `Delete ${feature}?` })
+    await expect(dialog).toContainText('2 commits are on no other branch or tag')
+    await expect(dialog).toContainText('9f3a1c2')
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(status(page)).toHaveText('Delete cancelled; nothing changed')
+
+    await deleteButton(page, feature).click()
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText(`Deleted ${feature} (was 9f3a1c2)`)
+    await expect(sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Add reservation expiry job/ })).toHaveCount(0)
+  })
+
+  test('always asks about a remote branch, and can take its local copy too', async ({ page }) => {
+    await branch(page, 'origin/bugfix/sku-null-check').click()
+    await deleteButton(page, 'origin/bugfix/sku-null-check').click()
+    const dialog = page.getByRole('dialog', { name: 'Delete origin/bugfix/sku-null-check?' })
+    await expect(dialog).toContainText('for everyone who uses it')
+    const alsoLocal = dialog.getByRole('checkbox', { name: 'Also delete local bugfix/sku-null-check' })
+    await expect(alsoLocal).not.toBeChecked()
+    await alsoLocal.check()
+    await dialog.getByRole('button', { name: 'Delete both' }).click()
+    await expect(status(page)).toHaveText(
+      'Deleted origin/bugfix/sku-null-check (was 2d6e914) · Deleted bugfix/sku-null-check (was 2d6e914)',
+    )
+    await expect(branch(page, 'origin/bugfix/sku-null-check')).toHaveCount(0)
+    await expect(branch(page, 'bugfix/sku-null-check')).toHaveCount(0)
+  })
+
+  test('the checked-out branch’s name can be read beside its badge and bin, at the smallest desktop size too', async ({ page }) => {
+    const row = sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })
+    for (const size of [
+      { width: 1440, height: 900 },
+      { width: 1024, height: 640 },
+    ]) {
+      await page.setViewportSize(size)
+      await expect(deleteButton(page, 'feature/stock-reservations')).toBeVisible()
+      await expect(row.getByTestId('branch-hash')).toBeHidden()
+      const name = await row.getByTitle('feature/stock-reservations').boundingBox()
+      expect(name!.width, `${size.width} wide`).toBeGreaterThan(50)
+    }
+  })
+
+  test('at the smallest desktop size the selected row shows its branch’s name beside its buttons, rather than the hash', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 640 })
+    const row = branch(page, 'bugfix/sku-null-check')
+    await expect(row.getByTestId('branch-hash')).toBeVisible()
+    await row.click()
+    await expect(sidebar(page).getByRole('button', { name: 'Checkout' })).toBeVisible()
+    await expect(deleteButton(page, 'bugfix/sku-null-check')).toBeVisible()
+    await expect(row.getByTestId('branch-hash')).toBeHidden()
+    // Still the row's description, so a screen reader loses nothing.
+    await expect(row).toHaveAccessibleDescription('2d6e914')
+    const name = await row.getByTitle('bugfix/sku-null-check').boundingBox()
+    expect(name!.width).toBeGreaterThan(50)
+  })
+
+  test('keeps the checked-out branch, saying why from the keyboard too, and a checked-out local copy', async ({ page }) => {
+    const why = 'feature/stock-reservations is checked out: check out another branch to delete it'
+    const current = deleteButton(page, 'feature/stock-reservations')
+    await expect(current).toBeDisabled()
+    await expect(current).toHaveAttribute('title', why)
+    // Not really disabled, which would put it out of the keyboard's reach: it takes focus, and pressing it says why.
+    await current.focus()
+    await expect(current).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(status(page)).toHaveText(why)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    await branch(page, 'origin/feature/stock-reservations').click()
+    await deleteButton(page, 'origin/feature/stock-reservations').click()
+    const dialog = page.getByRole('dialog', { name: 'Delete origin/feature/stock-reservations?' })
+    await expect(dialog.getByRole('checkbox')).toBeDisabled()
+    await expect(dialog).toContainText('It’s checked out, so it stays.')
+    await expect(dialog.getByTestId('may-sign-in')).toContainText('Git may ask you to sign in, possibly twice')
+  })
+
+  test('asks about the remote’s default branch like any other, warning what it is, and deletes nothing when the remote says it still is', async ({ page }) => {
+    await branch(page, 'origin/main').click()
+    await deleteButton(page, 'origin/main').click()
+    const dialog = page.getByRole('dialog', { name: 'Delete origin/main?' })
+    await expect(dialog.getByTestId('listed-as-default')).toContainText(
+      'This repository has origin/main down as its remote’s default branch.',
+    )
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText('Failed: origin/main is its remote’s default branch, which can’t be deleted here')
+    await expect(branch(page, 'origin/main')).toBeAttached()
+  })
+})
+
+test.describe('creating a branch', () => {
+  const newBranchDialog = (page: Page) => page.getByRole('dialog', { name: 'New branch' })
+
+  async function openNewBranchDialog(page: Page) {
+    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2')
+    await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+    await expect(newBranchDialog(page)).toBeVisible()
+  }
+
+  test('creates a branch from the checked-out one and switches to it', async ({ page }) => {
+    await openNewBranchDialog(page)
+    const dialog = newBranchDialog(page)
+    await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
+    await expect(dialog.getByLabel('Branch to start from').locator('option:checked')).toHaveText('feature/stock-reservations')
+    await expect(dialog.getByRole('checkbox', { name: 'Check out the new branch' })).toBeChecked()
+
+    await dialog.getByLabel('Branch name').fill('feature/new-search')
+    await dialog.getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog).toBeHidden()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
+    await expect(status(page)).toHaveText(
+      'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
+    )
+    await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: /HEAD → feature\/new-search/ })).toBeVisible()
+  })
+
+  test('creates a branch at an older commit without switching, and selects it there', async ({ page }) => {
+    await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+    await expect(diffViewer(page)).toContainText('Changes in 6b2f0e1')
+    await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+    const dialog = newBranchDialog(page)
+    await dialog.getByRole('radio', { name: 'Commit' }).check()
+    await expect(dialog.getByLabel('Commit to start from').locator('option:checked')).toHaveText('6b2f0e1 · Bump Spring Boot to 3.3.4')
+    await dialog.getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+    await dialog.getByLabel('Branch name').fill('spike/boot')
+    await dialog.getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(status(page)).toHaveText('Created spike/boot from 6b2f0e1')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
+    await expect(sidebar(page).getByRole('button', { name: 'spike/boot', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
+  })
+
+  test('picking a remote branch from the dropdown starts the branch there', async ({ page }) => {
+    await openNewBranchDialog(page)
+    const dialog = newBranchDialog(page)
+    await dialog.getByRole('radio', { name: 'Commit' }).check()
+    // Choosing from the branch dropdown chooses "Branch" too.
+    await dialog.getByLabel('Branch to start from').selectOption({ label: 'origin/release/2.4' })
+    await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
+    await dialog.getByLabel('Branch name').fill('hotfix/2.4.1')
+    await dialog.getByRole('button', { name: 'Create branch' }).click()
+    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4; 3 uncommitted changes came along')
+    await expect(diffViewer(page)).toContainText('Changes in e5d9a72')
+  })
+
+  test('refuses a name already taken, here or on the remote, and Esc closes the dialog', async ({ page }) => {
+    await openNewBranchDialog(page)
+    const dialog = newBranchDialog(page)
+    const create = dialog.getByRole('button', { name: 'Create branch' })
+    await expect(create).toBeDisabled()
+
+    await dialog.getByLabel('Branch name').fill('Main')
+    await expect(dialog).toContainText('A local branch main already exists')
+    await expect(create).toBeDisabled()
+    await dialog.getByLabel('Branch name').fill('release/2.4')
+    await expect(dialog).toContainText('origin/release/2.4 already exists: check it out to work on it')
+    await dialog.getByLabel('Branch name').fill('two words')
+    await expect(dialog).toContainText('"two words" can’t be a branch name')
+    await expect(create).toBeDisabled()
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(status(page)).toHaveText('Ready')
+  })
+})
+
 test('each branch shows its tip’s short hash, which follows the branch when a push moves it', async ({ page }) => {
   const local = sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ })
   const remote = sidebar(page).getByRole('button', { name: 'origin/feature/stock-reservations', exact: true })

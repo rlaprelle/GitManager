@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import {
+  branchNamedBy,
   checkoutRefusal,
   countStatusEntries,
+  deletedTipIn,
   mergeOverwriteRefusal,
   parseBranches,
   parseCommitLog,
@@ -35,12 +37,54 @@ describe('parseBranches', () => {
         { name: 'feature/x', ahead: 0, behind: 0, tipHash: 'b'.repeat(40) },
         { name: 'old', ahead: 0, behind: 0, tipHash: 'c'.repeat(40) },
       ],
-      remote: [{ name: 'origin/main', tipHash: 'd'.repeat(40) }],
+      remote: [{ name: 'origin/main', tipHash: 'd'.repeat(40), isDefault: true }],
     })
+  })
+
+  it('marks only the branch a remote’s HEAD names as its default, and none when that branch isn’t listed', () => {
+    const lines = [
+      ['refs/heads/topic/HEAD', 'a'.repeat(40), '', ''],
+      ['refs/remotes/fork/HEAD', 'b'.repeat(40), '', 'refs/remotes/fork/gone'],
+      ['refs/remotes/fork/main', 'b'.repeat(40), '', ''],
+      ['refs/remotes/origin/HEAD', 'c'.repeat(40), '', 'refs/remotes/origin/dev'],
+      ['refs/remotes/origin/dev', 'c'.repeat(40), '', ''],
+      ['refs/remotes/origin/main', 'd'.repeat(40), '', ''],
+    ].map((fields) => fields.join(NUL))
+    const { local, remote } = parseBranches(lines.join('\n'))
+    expect(local.map((branch) => branch.name)).toEqual(['topic/HEAD'])
+    expect(remote.filter((branch) => branch.isDefault).map((branch) => branch.name)).toEqual(['origin/dev'])
   })
 
   it('reads an empty listing as no branches', () => {
     expect(parseBranches('')).toEqual({ local: [], remote: [] })
+  })
+})
+
+describe('branchNamedBy', () => {
+  it('is the branch a symbolic HEAD names, slashes and all', () => {
+    expect(branchNamedBy('refs/heads/main\n')).toBe('main')
+    expect(branchNamedBy('refs/heads/feature/x\n')).toBe('feature/x')
+  })
+
+  it('is null for a detached HEAD, which names nothing, and for a HEAD that names something else', () => {
+    expect(branchNamedBy('')).toBeNull()
+    expect(branchNamedBy('refs/remotes/origin/main\n')).toBeNull()
+  })
+})
+
+describe('deletedTipIn', () => {
+  it('is the hash git says the branch was at', () => {
+    expect(deletedTipIn('Deleted branch topic (was bcd3e34).\n')).toBe('bcd3e34')
+  })
+
+  it('is the last hash in brackets, whatever the branch is called and however the sentence is worded', () => {
+    expect(deletedTipIn('Deleted branch fix(cafe123) (was bcd3e34).\n')).toBe('bcd3e34')
+    expect(deletedTipIn('ブランチ topic を削除しました (bcd3e34 でした)。\n')).toBe('bcd3e34')
+  })
+
+  it('is null when git names no hash', () => {
+    expect(deletedTipIn('')).toBeNull()
+    expect(deletedTipIn('Deleted branch topic (was gone).\n')).toBeNull()
   })
 })
 

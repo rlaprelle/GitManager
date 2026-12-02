@@ -19,7 +19,7 @@ import type {
   OperationResult,
   UnfinishedOperation,
 } from '../../../src/types/git'
-import { LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX, mergeOverwriteRefusal } from './parse'
+import { LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX, branchNamedBy, mergeOverwriteRefusal } from './parse'
 import { GitError, runGit, runGitBytes } from './runGit'
 
 /*
@@ -131,8 +131,7 @@ async function planMerge(folder: string, branches: Branches, branch: string): Pr
 }
 
 async function checkedOutBranch(folder: string): Promise<string | null> {
-  const name = await git(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD'], [1])
-  return name.trim() || null
+  return branchNamedBy(await git(folder, ['symbolic-ref', '--quiet', 'HEAD'], [1]))
 }
 
 /** What git leaves in its folder while each operation is under way. */

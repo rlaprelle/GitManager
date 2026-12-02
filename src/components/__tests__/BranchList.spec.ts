@@ -36,6 +36,73 @@ describe('BranchList', () => {
     expect(checkoutButtons(mountList('main'))).toHaveLength(1)
   })
 
+  describe('Delete', () => {
+    /** The bins: "Delete x", or "Deleting x…" while x is being deleted. */
+    const deleteButtons = (wrapper: ReturnType<typeof mountList>) =>
+      wrapper.findAll('button').filter((b) => /^Delet(e|ing) /.test(b.attributes('aria-label') ?? ''))
+
+    it('shows on the selected branch only, and emits it with its kind', async () => {
+      for (const [name, kind] of [
+        ['main', 'local'],
+        ['origin/release/2.4', 'remote'],
+      ] as const) {
+        const wrapper = mountList(name)
+        const [button, ...others] = deleteButtons(wrapper)
+        expect(others).toEqual([])
+        expect(button!.attributes()).toMatchObject({ 'aria-label': `Delete ${name}`, title: `Delete ${name}` })
+        await button!.trigger('click')
+        expect(wrapper.emitted('delete')).toEqual([[{ kind, name }]])
+      }
+      expect(deleteButtons(mountList(null))).toHaveLength(0)
+    })
+
+    it('can’t delete the checked-out branch, but stays reachable by keyboard and says why when pressed', async () => {
+      const why = 'feature/stock-reservations is checked out: check out another branch to delete it'
+      const wrapper = mountList()
+      const [button] = deleteButtons(wrapper)
+      // aria-disabled, not disabled: a disabled button can't be focused, so only a mouse could find the reason.
+      expect(button!.attributes()).toMatchObject({ 'aria-label': 'Delete feature/stock-reservations', 'aria-disabled': 'true', title: why })
+      expect(button!.attributes('disabled')).toBeUndefined()
+      await button!.trigger('click')
+      expect(wrapper.emitted('delete')).toBeUndefined()
+      expect(wrapper.emitted('deleteRefused')).toEqual([[why]])
+    })
+
+    it('offers a remote’s default branch like any other: the remote is asked when it is deleted', async () => {
+      const wrapper = mountList('origin/main')
+      const [button] = deleteButtons(wrapper)
+      expect(button!.attributes()).toMatchObject({ 'aria-label': 'Delete origin/main', title: 'Delete origin/main' })
+      expect(button!.attributes('disabled')).toBeUndefined()
+      expect(button!.attributes('aria-disabled')).toBeUndefined()
+      await button!.trigger('click')
+      expect(wrapper.emitted('delete')).toEqual([[{ kind: 'remote', name: 'origin/main' }]])
+    })
+
+    it('says so on the branch being deleted, and on no other row selected meanwhile', () => {
+      const deletingMain = { busy: true, deleting: { kind: 'local', name: 'main' } }
+      const button = mountList('main', deletingMain).get('button[aria-label="Deleting main…"]')
+      expect(button.attributes()).toMatchObject({ title: 'Deleting main…', disabled: '' })
+      expect(deleteButtons(mountList('bugfix/sku-null-check', deletingMain))[0]!.attributes('aria-label')).toBe('Delete bugfix/sku-null-check')
+      expect(deleteButtons(mountList(undefined, deletingMain))[0]!.attributes('title')).toContain('is checked out')
+    })
+
+    it('tells a remote branch from a local one of the same name when one of them is being deleted', () => {
+      const name = 'origin/release/2.4'
+      const labelOf = (kind: 'local' | 'remote') => deleteButtons(mountList(name, { busy: true, deleting: { kind, name } }))[0]!.attributes('aria-label')
+      expect(labelOf('remote')).toBe(`Deleting ${name}…`)
+      expect(labelOf('local')).toBe(`Delete ${name}`)
+    })
+
+    it('is disabled while an operation runs, the checked-out branch’s too, and hidden where the host can’t delete', async () => {
+      expect(deleteButtons(mountList('main', { busy: true }))[0]!.attributes('disabled')).toBeDefined()
+      const waiting = mountList(undefined, { busy: true })
+      expect(deleteButtons(waiting)[0]!.attributes('disabled')).toBeDefined()
+      await deleteButtons(waiting)[0]!.trigger('click')
+      expect(waiting.emitted('deleteRefused')).toBeUndefined()
+      expect(deleteButtons(mountList('main', { canDelete: false }))).toHaveLength(0)
+    })
+  })
+
   it('lists local and remote branches', () => {
     const text = mountList().text()
     expect(text).toContain('bugfix/sku-null-check')
@@ -134,6 +201,27 @@ describe('BranchList', () => {
       const [button] = checkoutButtons(mountList(selected, { busy: true, switching: true }))
       expect(button!.text()).toBe('Switching…')
     }
+  })
+})
+
+describe('BranchList’s New branch button', () => {
+  const newBranchButton = (wrapper: ReturnType<typeof mountList>) => wrapper.find('button[aria-label="New branch…"]')
+
+  it('asks for a new branch', async () => {
+    const wrapper = mountList()
+    await newBranchButton(wrapper).trigger('click')
+    expect(wrapper.emitted('newBranch')).toEqual([[]])
+  })
+
+  it('is disabled while an operation runs', async () => {
+    const wrapper = mountList('main', { busy: true })
+    expect(newBranchButton(wrapper).attributes('disabled')).toBeDefined()
+    await newBranchButton(wrapper).trigger('click')
+    expect(wrapper.emitted('newBranch')).toBeUndefined()
+  })
+
+  it('isn’t there when the host can’t create a branch, or there is nothing to start one from', () => {
+    expect(newBranchButton(mountList('main', { canCreateBranch: false })).exists()).toBe(false)
   })
 })
 

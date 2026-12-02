@@ -1035,6 +1035,172 @@ describe('useGitManager', () => {
   })
 })
 
+describe('useGitManager creating a branch', () => {
+  const fromMain = { kind: 'local', name: 'main' } as const
+
+  it('creates a branch without switching, closes the dialog, and selects the branch at its tip', async () => {
+    const gm = await loadedManager()
+    gm.openNewBranchDialog()
+    expect(gm.newBranchDialogOpen.value).toBe(true)
+    await gm.createBranch({ name: 'topic', start: fromMain, checkout: false })
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    expect(gm.status.value).toBe('Created topic from main')
+    expect(gm.currentBranch.value).toBe('feature/stock-reservations')
+    expect(gm.branches.value.local.map((branch) => branch.name)).toContain('topic')
+    expect(gm.selectedBranch.value).toBe('topic')
+    expect(gm.commit.value?.hash).toBe('c81f5a3')
+    expect(gm.commit.value?.refs).toContain('topic')
+    expect(gm.runningOperation.value).toBeNull()
+  })
+
+  it('switches to the new branch when asked', async () => {
+    const gm = await loadedManager()
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'topic', start: { kind: 'commit', hash: '4e7b0d9' }, checkout: true })
+    expect(gm.currentBranch.value).toBe('topic')
+    expect(gm.headLabel.value).toBe('topic')
+    expect(gm.status.value).toBe('Switched to a new branch topic, from 4e7b0d9; 3 uncommitted changes came along')
+    expect(gm.commit.value?.hash).toBe('4e7b0d9')
+  })
+
+  it('keeps the selected commit, and compare, when the new branch starts there', async () => {
+    const gm = await loadedManager()
+    await gm.openCompare()
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'feature/stock-reservations' }, checkout: false })
+    expect(gm.selectedBranch.value).toBe('topic')
+    expect(gm.commit.value?.hash).toBe('9f3a1c2')
+    expect(gm.compareOpen.value).toBe(true)
+  })
+
+  it('keeps the selected commit when the new branch’s tip isn’t in the history on screen', async () => {
+    const source = new MockGitDataSource()
+    const getHistory = source.getHistory.bind(source)
+    source.getHistory = (repoId) => getHistory(repoId, 2)
+    const gm = await loadedManager(source)
+    await gm.selectCommit(1)
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'topic', start: fromMain, checkout: false })
+    expect(gm.selectedBranch.value).toBe('topic')
+    expect(gm.commit.value?.hash).toBe('4e7b0d9')
+  })
+
+  it('keeps the dialog open with the reason when the source refuses, and opens it again without it', async () => {
+    const gm = await loadedManager()
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'main', start: fromMain, checkout: true })
+    expect(gm.newBranchDialogOpen.value).toBe(true)
+    expect(gm.newBranchError.value).toBe('A local branch main already exists')
+    expect(gm.status.value).toBe('Failed: A local branch main already exists')
+    // The dialog shows the reason: no toast on top of it.
+    expect(gm.toasts.value).toEqual([])
+    expect(gm.currentBranch.value).toBe('feature/stock-reservations')
+    expect(gm.runningOperation.value).toBeNull()
+
+    gm.closeNewBranchDialog()
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    gm.openNewBranchDialog()
+    expect(gm.newBranchError.value).toBeNull()
+  })
+
+  it('closes the dialog, forgetting its failure, when another repository opens or the last one closes', async () => {
+    // Two repositories the test can take away "outside the app", as a refresh would then find.
+    const repositories = structuredClone(sampleRepositories.slice(0, 2))
+    const gm = await loadedManager(new MockGitDataSource(repositories))
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'main', start: fromMain, checkout: false })
+    expect(gm.newBranchError.value).not.toBeNull()
+
+    repositories.shift()
+    await gm.refresh()
+    expect(gm.repository.value?.id).toBe(repositories[0]!.id)
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    expect(gm.newBranchError.value).toBeNull()
+
+    gm.openNewBranchDialog()
+    repositories.shift()
+    await gm.refresh()
+    expect(gm.repository.value).toBeUndefined()
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+  })
+
+  it('raises a failure the dialog can no longer show: a refresh found the repository gone and opened another', async () => {
+    const repositories = structuredClone(sampleRepositories.slice(0, 2))
+    const held = heldSource(new MockGitDataSource(repositories))
+    const gm = await loadedManager(held.source)
+    gm.openNewBranchDialog()
+    held.hold('listRepositories')
+    const refreshing = gm.refresh()
+    await settle()
+    const creating = gm.createBranch({ name: 'topic', start: fromMain, checkout: false })
+    await settle()
+
+    // Taken off the list outside this window (a second window of the app), which the refresh now finds.
+    const [gone] = repositories.splice(0, 1)
+    held.letThrough('listRepositories')
+    await held.callsTo('listRepositories')[0]!.release()
+    await Promise.all([refreshing, creating])
+
+    expect(gm.repository.value?.id).toBe(repositories[0]!.id)
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    expect(gm.newBranchError.value).toBeNull()
+    const message = `Failed: Unknown repository: ${gone!.id}`
+    expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message, context: gone!.name }])
+  })
+
+  it('won’t close the dialog while the branch is being created, and runs no other operation meanwhile', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    gm.openNewBranchDialog()
+    held.hold('createBranch')
+    const creating = gm.createBranch({ name: 'topic', start: fromMain, checkout: false })
+    await settle()
+    expect(gm.runningOperation.value).toBe('createBranch')
+    expect(gm.status.value).toBe('Creating topic…')
+    gm.closeNewBranchDialog()
+    expect(gm.newBranchDialogOpen.value).toBe(true)
+    await gm.fetchRemote()
+    expect(held.callsTo('fetch')).toHaveLength(0)
+
+    await held.callsTo('createBranch')[0]!.release()
+    await creating
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+  })
+
+  it('neither opens the dialog nor creates a branch while another operation runs', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    held.hold('fetch')
+    const fetching = gm.fetchRemote()
+    await settle()
+    gm.openNewBranchDialog()
+    expect(gm.newBranchDialogOpen.value).toBe(false)
+    await gm.createBranch({ name: 'topic', start: fromMain, checkout: false })
+    expect(gm.runningOperation.value).toBe('fetch')
+
+    await held.callsTo('fetch')[0]!.release()
+    await fetching
+    expect(gm.branches.value.local.map((branch) => branch.name)).not.toContain('topic')
+  })
+
+  it('waits for a refresh already running before creating the branch', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    held.hold('listRepositories')
+    const refreshing = gm.refresh()
+    await settle()
+    gm.openNewBranchDialog()
+    const creating = gm.createBranch({ name: 'topic', start: fromMain, checkout: true })
+    await settle()
+    expect(gm.currentBranch.value).toBe('feature/stock-reservations')
+
+    held.letThrough('listRepositories')
+    await held.callsTo('listRepositories')[0]!.release()
+    await Promise.all([refreshing, creating])
+    expect(gm.currentBranch.value).toBe('topic')
+  })
+})
+
 describe('useGitManager cloning', () => {
   const request = { url: 'https://example.com/team/tools.git', name: 'tools' }
 

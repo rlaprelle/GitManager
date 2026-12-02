@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
@@ -467,6 +467,182 @@ describe('App', () => {
       })
       await flushPromises()
       expect(wrapper.find('button[aria-label="Clone repository"]').exists()).toBe(false)
+    })
+  })
+
+  describe('deleting a branch', () => {
+    type Wrapper = Awaited<ReturnType<typeof mountApp>>
+    const deleteButton = (wrapper: Wrapper, name: string) => wrapper.get(`button[aria-label="Delete ${name}"]`)
+
+    async function selectAndDelete(wrapper: Wrapper, name: string) {
+      await branchRow(wrapper, name).trigger('click')
+      await deleteButton(wrapper, name).trigger('click')
+      await flushPromises()
+    }
+
+    const questionOf = (wrapper: Wrapper) => {
+      const dialog = wrapper.findAll('dialog').find((candidate) => candidate.find('h2').text().startsWith('Delete '))!
+      return { dialog, answer: (label: string) => dialog.findAll('button').find((button) => button.text() === label)!.trigger('click') }
+    }
+
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.setAttribute('open', '')
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute('open')
+      })
+    })
+
+    it('deletes a local branch from its row', async () => {
+      const wrapper = await mountApp()
+      await selectAndDelete(wrapper, 'bugfix/sku-null-check')
+      expect(statusText(wrapper)).toBe('Deleted bugfix/sku-null-check (was 2d6e914)')
+      expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
+      expect(branchRow(wrapper, 'feature/stock-reservations').attributes('aria-pressed')).toBe('true')
+    })
+
+    it('asks about a remote branch, and deletes its local copy with it when asked to', async () => {
+      const wrapper = await mountApp()
+      await selectAndDelete(wrapper, 'origin/bugfix/sku-null-check')
+      const { dialog, answer } = questionOf(wrapper)
+      expect(dialog.attributes('open')).toBeDefined()
+      await answer('Cancel')
+      expect(dialog.attributes('open')).toBeUndefined()
+      expect(branchRow(wrapper, 'origin/bugfix/sku-null-check')).toBeDefined()
+
+      await selectAndDelete(wrapper, 'origin/bugfix/sku-null-check')
+      await dialog.get('input[type="checkbox"]').setValue(true)
+      await answer('Delete both')
+      await flushPromises()
+      expect(branchRow(wrapper, 'origin/bugfix/sku-null-check')).toBeUndefined()
+      expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
+    })
+
+    it('says on the button that a delete is running, once it is more than a look at the branch', async () => {
+      const held = heldSource()
+      const wrapper = await mountApp(held.source)
+      held.hold('previewDelete', 'deleteBranch')
+      await selectAndDelete(wrapper, 'bugfix/sku-null-check')
+      expect(wrapper.find('button[aria-label^="Deleting "]').exists()).toBe(false)
+      await held.callsTo('previewDelete')[0]!.release()
+      await flushPromises()
+      expect(wrapper.find('button[aria-label="Deleting bugfix/sku-null-check…"]').exists()).toBe(true)
+      await held.callsTo('deleteBranch')[0]!.release()
+      await flushPromises()
+      expect(wrapper.find('button[aria-label^="Deleting "]').exists()).toBe(false)
+    })
+
+    it('says in the status bar why the checked-out branch stays, when its bin is pressed', async () => {
+      const wrapper = await mountApp()
+      await deleteButton(wrapper, 'feature/stock-reservations').trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('feature/stock-reservations is checked out: check out another branch to delete it')
+      expect(branchRow(wrapper, 'feature/stock-reservations')).toBeDefined()
+    })
+
+    it('asks about the remote’s default branch as about any other, warning what it is, and shows the remote’s refusal', async () => {
+      const wrapper = await mountApp()
+      await selectAndDelete(wrapper, 'origin/main')
+      const { dialog, answer } = questionOf(wrapper)
+      expect(dialog.get('[data-testid="listed-as-default"]').text()).toContain('default branch')
+      await answer('Delete')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Failed: origin/main is its remote’s default branch, which can’t be deleted here')
+      expect(branchRow(wrapper, 'origin/main')).toBeDefined()
+    })
+
+    it('offers Delete only on a host that deletes branches', async () => {
+      const wrapper = mount(App, {
+        props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },
+      })
+      await flushPromises()
+      await branchRow(wrapper, 'main').trigger('click')
+      expect(wrapper.find('button[aria-label^="Delete "]').exists()).toBe(false)
+    })
+  })
+
+  describe('creating a branch', () => {
+    function stubDialogs() {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.setAttribute('open', '')
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute('open')
+      })
+    }
+
+    const newBranchDialog = (wrapper: Awaited<ReturnType<typeof mountApp>>) => wrapper.get('dialog[aria-labelledby="new-branch-title"]')
+
+    it('creates a branch from the sidebar’s New branch button, switches to it and selects it', async () => {
+      stubDialogs()
+      const wrapper = await mountApp()
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      const dialog = newBranchDialog(wrapper)
+      expect(dialog.attributes('open')).toBeDefined()
+      await dialog.get('input[type="text"]').setValue('topic')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+
+      expect(dialog.attributes('open')).toBeUndefined()
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('topic')
+      expect(statusText(wrapper)).toBe(
+        'Switched to a new branch topic, from feature/stock-reservations; 3 uncommitted changes came along',
+      )
+      expect(branchRow(wrapper, 'topic').attributes('aria-pressed')).toBe('true')
+    })
+
+    it('starts the branch from the commit selected in the history, and shows a refusal in the dialog', async () => {
+      stubDialogs()
+      const wrapper = await mountApp()
+      await buttonByText(wrapper, 'Reserve stock at checkout').trigger('click')
+      await flushPromises()
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      const dialog = newBranchDialog(wrapper)
+      await dialog.get('input[type="radio"][value="commit"]').setValue(true)
+      await dialog.get('input[type="checkbox"]').setValue(false)
+      await dialog.get('input[type="text"]').setValue('topic')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Created topic from 4e7b0d9')
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('feature/stock-reservations')
+
+      // The source refuses what the dialog can't know about: here, a name taken since it opened.
+      const source = new MockGitDataSource()
+      source.createBranch = async () => {
+        throw new Error('A local branch topic already exists')
+      }
+      const refusing = await mountApp(source)
+      await refusing.get('button[aria-label="New branch…"]').trigger('click')
+      await newBranchDialog(refusing).get('input[type="text"]').setValue('topic')
+      await newBranchDialog(refusing).get('form').trigger('submit')
+      await flushPromises()
+      expect(newBranchDialog(refusing).attributes('open')).toBeDefined()
+      expect(newBranchDialog(refusing).get('[role="alert"]').text()).toBe('A local branch topic already exists')
+      await newBranchDialog(refusing).findAll('button').find((button) => button.text() === 'Cancel')!.trigger('click')
+      expect(newBranchDialog(refusing).attributes('open')).toBeUndefined()
+    })
+
+    it('offers New branch only on a host that creates branches', async () => {
+      const without = mount(App, {
+        props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },
+      })
+      await flushPromises()
+      expect(without.find('button[aria-label="New branch…"]').exists()).toBe(false)
+    })
+
+    it('offers New branch wherever a branch could start: from a branch though the history didn’t load, or from a commit though there are no branches', async () => {
+      const newBranchButton = async (change: (source: MockGitDataSource) => void) => {
+        const source = new MockGitDataSource()
+        change(source)
+        return (await mountApp(source)).find('button[aria-label="New branch…"]')
+      }
+      const noHistory = (source: MockGitDataSource) => (source.getHistory = async () => ({ commits: [], hasMore: false }))
+      const noBranches = (source: MockGitDataSource) => (source.getBranches = async () => ({ local: [], remote: [] }))
+
+      expect((await newBranchButton(noHistory)).exists()).toBe(true)
+      expect((await newBranchButton(noBranches)).exists()).toBe(true)
+      expect((await newBranchButton((source) => (noHistory(source), noBranches(source)))).exists()).toBe(false)
     })
   })
 

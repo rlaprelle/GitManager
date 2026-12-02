@@ -13,9 +13,11 @@ import AppHeader from '@/components/AppHeader.vue'
 import BranchList from '@/components/BranchList.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import DeleteBranchDialog from '@/components/DeleteBranchDialog.vue'
 import CommitHistory from '@/components/CommitHistory.vue'
 import MergeDialog from '@/components/MergeDialog.vue'
 import MergeResolver from '@/components/merge/MergeResolver.vue'
+import NewBranchDialog from '@/components/NewBranchDialog.vue'
 import NoRepositories from '@/components/NoRepositories.vue'
 import PaneDivider from '@/components/PaneDivider.vue'
 import RepositoryList from '@/components/RepositoryList.vue'
@@ -96,11 +98,22 @@ const {
   checkoutRemoteBranch,
   confirmCheckout,
   cancelCheckout,
+  pendingDelete,
+  deletingBranch,
+  deleteBranch,
+  deleteRefused,
+  confirmDelete,
+  cancelDelete,
   fetchRemote,
   pull,
   push,
   addRepository,
   removeRepository,
+  newBranchDialogOpen,
+  newBranchError,
+  openNewBranchDialog,
+  closeNewBranchDialog,
+  createBranch,
   cloneDialogOpen,
   cloneFolder,
   cloneProgress,
@@ -154,7 +167,17 @@ const now = useNow()
 const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMessage.value ?? '')))
 
 const canCheckout = computed(() => props.operations.includes('checkout'))
+const canDelete = computed(() => props.operations.includes('deleteBranch'))
 const canClone = computed(() => props.operations.includes('clone'))
+/**
+ * A branch needs somewhere to start: a branch the repository lists, or a commit of the history on screen. A
+ * repository with no commits yet has neither. Either is enough, so the button doesn't wait for the history
+ * to load, and is still there when it couldn't be read.
+ */
+const canCreateBranch = computed(() => {
+  const startsListed = branches.value.local.length + branches.value.remote.length + commits.value.length
+  return props.operations.includes('createBranch') && startsListed > 0
+})
 
 const compareView = computed(() => ({
   leftSide: leftSide.value,
@@ -292,9 +315,15 @@ onUnmounted(() => {
             :checkoutable-remotes="checkoutableRemotes"
             :busy="operationRunning"
             :switching="runningOperation === 'checkout'"
+            :deleting="deletingBranch"
+            :can-create-branch="canCreateBranch"
+            :can-delete="canDelete"
             @select="selectBranch"
             @checkout="checkoutBranch"
             @checkout-remote="checkoutRemoteBranch"
+            @new-branch="openNewBranchDialog"
+            @delete="deleteBranch"
+            @delete-refused="deleteRefused"
           />
         </nav>
 
@@ -373,6 +402,20 @@ onUnmounted(() => {
         git’s reflog will still have {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, and only for a while.
         To keep {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, create a branch first.
       </ConfirmDialog>
+
+      <DeleteBranchDialog :pending="pendingDelete" @confirm="confirmDelete" @cancel="cancelDelete" />
+
+      <NewBranchDialog
+        :open="newBranchDialogOpen"
+        :creating="runningOperation === 'createBranch'"
+        :error="newBranchError"
+        :branches="branches"
+        :commits="commits"
+        :current-branch="currentBranch"
+        :selected-commit="commit?.hash ?? null"
+        @create="createBranch"
+        @close="closeNewBranchDialog"
+      />
 
       <MergeDialog
         :state="mergeDialog"

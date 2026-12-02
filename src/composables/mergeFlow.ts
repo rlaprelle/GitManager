@@ -122,12 +122,12 @@ export function useMergeFlow(host: MergeFlowHost) {
   }
 
   /**
-   * The repository is being taken off the list. If it is ever added again it is a new one to the
-   * app, so nothing could use what is saved for it: it would only sit in storage, taking up room.
+   * Nothing could use what is saved for this repository any more: it is being taken off the list (added
+   * again, it is a new one to the app), or a branch the merge is about has been deleted.
    */
   function forgetSavedMerge(repoId: string): void {
-    drafts.clear(repoId)
-    if (host.repository.value?.id === repoId) noLongerWaiting()
+    if (host.repository.value?.id === repoId) endSession(repoId)
+    else drafts.clear(repoId)
   }
 
   /** Takes the merge off the screen, leaving whatever is saved of it. A warning about it goes with it. */
@@ -189,11 +189,11 @@ export function useMergeFlow(host: MergeFlowHost) {
     const repo = repositoryToMergeIn()
     if (!repo) return
     previewLoad.clear()
-    mergeDialog.value = { fromPull: false, branch: null, problem: null, waiting: waitingMerge(repo) }
+    mergeDialog.value = { fromPull: false, branch: null, problem: null, waiting: savedMergeOf(repo) }
   }
 
-  /** No merge is on screen when the dialog opens, so one that is saved is waiting for its branch. */
-  function waitingMerge(repo: Repository): WaitingMerge | null {
+  /** The merge saved for a repository. While none is on screen, it is waiting for its branch. */
+  function savedMergeOf(repo: Repository): WaitingMerge | null {
     const saved = drafts.load(repo.id)
     return saved ? { branch: saved.request.branch, into: saved.request.into } : null
   }
@@ -202,7 +202,7 @@ export function useMergeFlow(host: MergeFlowHost) {
   async function offerMerge(upstream: string): Promise<void> {
     const repo = repositoryToMergeIn()
     if (!repo) return
-    mergeDialog.value = { fromPull: true, branch: null, problem: null, waiting: waitingMerge(repo) }
+    mergeDialog.value = { fromPull: true, branch: null, problem: null, waiting: savedMergeOf(repo) }
     await chooseMergeBranch(upstream)
   }
 
@@ -537,6 +537,7 @@ export function useMergeFlow(host: MergeFlowHost) {
     cancelDiscardMerge,
     resetMerge,
     resumeSavedMerge,
+    savedMergeOf,
     forgetSavedMerge,
   }
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -683,6 +683,229 @@ test.describe('checking out branches', () => {
     await expect(dialog).toBeHidden()
     await expect(window.getByTestId('header-branch')).toHaveText('main')
     expect(await headInGit()).toBe('main')
+  })
+})
+
+test.describe('creating branches', () => {
+  let repo: string
+  let repositories = 0
+  const dialog = () => window.getByRole('dialog', { name: 'New branch' })
+  const headInGit = async () => (await fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).trim()
+  const tipInGit = async (ref: string) => (await fixtureGit(repo, 'rev-parse', ref)).trim()
+
+  test.beforeEach(async () => {
+    repo = await createRepositoryWithRemote(fixtures, `new-branch-e2e-${++repositories}`)
+  })
+
+  async function openDialog(): Promise<void> {
+    await expect(diffViewer()).toContainText('Changes in')
+    await sidebar().getByRole('button', { name: 'New branch…' }).click()
+    await expect(dialog()).toBeVisible()
+  }
+
+  test('creates a branch from a remote branch and switches to it, tracking nothing', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByLabel('Branch to start from').selectOption({ label: 'origin/feature/remote' })
+    await dialog().getByLabel('Branch name').fill('feature/next')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog()).toBeHidden()
+    await expect(status()).toHaveText('Switched to a new branch feature/next, from origin/feature/remote')
+    await expect(window.getByTestId('header-branch')).toHaveText('feature/next')
+    await expect(sidebar().getByRole('button', { name: /^feature\/next\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(await headInGit()).toBe('feature/next')
+    expect(await tipInGit('refs/heads/feature/next')).toBe(await tipInGit('refs/remotes/origin/feature/remote'))
+    await expect(fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'feature/next@{upstream}')).rejects.toThrow()
+  })
+
+  test('creates a branch at an older commit without switching', async () => {
+    const first = (await fixtureGit(repo, 'rev-list', '--max-parents=0', 'HEAD')).trim()
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByRole('radio', { name: 'Commit' }).check()
+    await dialog().getByLabel('Commit to start from').selectOption(first)
+    await dialog().getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+    await dialog().getByLabel('Branch name').fill('from-the-start')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(status()).toHaveText(`Created from-the-start from ${first.slice(0, 7)}`)
+    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    await expect(diffViewer()).toContainText(`Changes in ${first.slice(0, 7)}`)
+    expect(await tipInGit('refs/heads/from-the-start')).toBe(first)
+    expect(await headInGit()).toBe('main')
+  })
+
+  test('a switch git refuses keeps the dialog open with the reason, and creates nothing', async () => {
+    await commitInFixture(fixtures, repo, 'shared.txt', 'on main\n', 'Add shared on main')
+    await writeFile(join(repo, 'shared.txt'), 'edited\n')
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByLabel('Branch to start from').selectOption({ label: 'feature/local' })
+    await dialog().getByLabel('Branch name').fill('topic')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog().getByRole('alert')).toHaveText(
+      'your changes to shared.txt would be overwritten by switching to topic. Commit or stash them first.',
+    )
+    await expect(fixtureGit(repo, 'rev-parse', '--verify', 'refs/heads/topic')).rejects.toThrow()
+    await dialog().getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog()).toBeHidden()
+    expect(await headInGit()).toBe('main')
+  })
+
+  test('a failing post-checkout hook doesn’t make a branch that was created look as if it wasn’t', async () => {
+    // Git's switch exits with this hook's status, although by then the branch exists and is checked out.
+    await mkdir(join(repo, '.git', 'hooks'), { recursive: true })
+    await writeFile(join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\necho "lint: command not found" >&2\nexit 1\n', { mode: 0o755 })
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByLabel('Branch name').fill('topic')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog()).toBeHidden()
+    await expect(status()).toHaveText(
+      'Switched to a new branch topic, from main; the repository’s post-checkout hook failed: lint: command not found',
+    )
+    await expect(window.getByTestId('header-branch')).toHaveText('topic')
+    expect(await headInGit()).toBe('topic')
+  })
+})
+
+test.describe('deleting branches', () => {
+  let repo: string
+  let name: string
+  let repositories = 0
+  const branch = (label: string) => sidebar().getByRole('button', { name: label, exact: true })
+  const question = (label: string) => window.getByRole('dialog', { name: `Delete ${label}?` })
+  const tipOf = async (folder: string, ref: string) => (await fixtureGit(folder, 'rev-parse', ref)).trim()
+  const hasRef = (folder: string, ref: string) =>
+    fixtureGit(folder, 'rev-parse', '--verify', '--quiet', ref).then(
+      () => true,
+      () => false,
+    )
+
+  test.beforeEach(async () => {
+    name = `delete-e2e-${++repositories}`
+    repo = await createRepositoryWithRemote(fixtures, name)
+    // What a clone would have: git before 2.48 doesn't set it on a fetch.
+    await gitInFixture(fixtures, repo, 'remote', 'set-head', 'origin', 'main')
+  })
+
+  /** Selects a branch and presses its Delete button. */
+  async function pressDelete(label: string): Promise<void> {
+    await branch(label).click()
+    await branch(`Delete ${label}`).click()
+  }
+
+  test('deletes a local branch that is also on origin without asking, and leaves origin’s alone', async () => {
+    const tip = await tipOf(repo, 'feature/local')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(branch('Delete main')).toBeDisabled()
+    await pressDelete('feature/local')
+    await expect(status()).toHaveText(`Deleted feature/local (was ${tip.slice(0, 7)})`)
+    await expect(branch('feature/local')).toHaveCount(0)
+    expect(await hasRef(repo, 'refs/heads/feature/local')).toBe(false)
+    expect(await tipOf(originOf(fixtures, name), 'feature/local')).toBe(tip)
+  })
+
+  test('asks before commits are left on no branch; Esc keeps them, Delete takes them', async () => {
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '-c', 'spike')
+    await commitInFixture(fixtures, repo, 'spike.txt', 'spike\n', 'Try something')
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', 'main')
+    const tip = (await tipOf(repo, 'spike')).slice(0, 7)
+    await launch([{ id: 'repo', path: repo }])
+    await pressDelete('spike')
+    await expect(question('spike')).toContainText('1 commit is on no other branch or tag')
+    await expect(question('spike')).toContainText(tip)
+    await window.keyboard.press('Escape')
+    await expect(question('spike')).toBeHidden()
+    expect(await hasRef(repo, 'refs/heads/spike')).toBe(true)
+
+    await branch('Delete spike').click()
+    await question('spike').getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status()).toHaveText(`Deleted spike (was ${tip})`)
+    expect(await hasRef(repo, 'refs/heads/spike')).toBe(false)
+  })
+
+  test('deletes a remote branch on origin, and its local copy when asked to', async () => {
+    await gitInFixture(fixtures, repo, 'branch', '--track', 'feature/remote', 'origin/feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    await pressDelete('origin/feature/remote')
+    const dialog = question('origin/feature/remote')
+    await dialog.getByRole('checkbox', { name: 'Also delete local feature/remote' }).check()
+    await expect(dialog).toContainText('1 commit is on no other branch or tag')
+    await dialog.getByRole('button', { name: 'Delete both' }).click()
+    await expect(status()).toHaveText(/^Deleted origin\/feature\/remote \(was \w{7}\) · Deleted feature\/remote \(was \w{7}\)$/)
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/feature/remote')).toBe(false)
+    expect(await hasRef(repo, 'refs/remotes/origin/feature/remote')).toBe(false)
+    expect(await hasRef(repo, 'refs/heads/feature/remote')).toBe(false)
+  })
+
+  test('keeps a remote branch a colleague has pushed to since the last fetch', async () => {
+    const colleague = await cloneOriginInFixture(fixtures, name)
+    await gitInFixture(fixtures, colleague, 'switch', '--quiet', 'feature/remote')
+    await commitInFixture(fixtures, colleague, 'theirs.txt', 'theirs\n', 'Colleague’s work')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet')
+    await launch([{ id: 'repo', path: repo }])
+    await pressDelete('origin/feature/remote')
+    await question('origin/feature/remote').getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status()).toHaveText(
+      'Failed: origin/feature/remote has changed on the remote since the last fetch. Fetch, then try again.',
+    )
+    expect(await tipOf(originOf(fixtures, name), 'feature/remote')).toBe(await tipOf(colleague, 'HEAD'))
+    await expect(branch('origin/feature/remote')).toBeAttached()
+  })
+
+  test('asks origin before deleting what the repository has as its default branch, and keeps it when it still is', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await pressDelete('origin/main')
+    await expect(question('origin/main').getByTestId('listed-as-default')).toContainText('default branch')
+    await expect(question('origin/main').getByTestId('may-sign-in')).toContainText('possibly twice')
+    await question('origin/main').getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status()).toHaveText('Failed: origin/main is its remote’s default branch, which can’t be deleted here')
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/main')).toBe(true)
+    await expect(branch('origin/main')).toBeAttached()
+  })
+
+  test('deletes a branch the repository still has as origin’s default, now that origin’s default is another', async () => {
+    // What a clone made while feature/remote was the default would still say: no fetch updates it.
+    await gitInFixture(fixtures, repo, 'remote', 'set-head', 'origin', 'feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    await pressDelete('origin/feature/remote')
+    await expect(question('origin/feature/remote').getByTestId('listed-as-default')).toContainText('default branch')
+    await question('origin/feature/remote').getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status()).toHaveText(/^Deleted origin\/feature\/remote \(was \w{7}\)$/)
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/feature/remote')).toBe(false)
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/main')).toBe(true)
+  })
+
+  test('knows which branch is checked out though a tag has its name, and says from the keyboard why it stays', async () => {
+    // `git symbolic-ref --short HEAD` answers 'heads/main' here, to tell the branch from the tag.
+    await gitInFixture(fixtures, repo, 'tag', 'main')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    const bin = branch('Delete main')
+    await expect(bin).toBeDisabled()
+    // Not really disabled, which would take it out of reach of the keyboard: it can be focused and pressed.
+    await bin.focus()
+    await expect(bin).toBeFocused()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText('main is checked out: check out another branch to delete it')
+    expect(await hasRef(repo, 'refs/heads/main')).toBe(true)
+  })
+
+  test('says “Deleting…” of the branch being deleted, not of another row selected meanwhile', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await expect(diffViewer()).toContainText('Changes in')
+    await answerSlowly(IpcChannel.DeleteBranch, { ok: true, value: { message: 'Deleted feature/local (was 0000000)' } }, 2500)
+    await pressDelete('feature/local')
+    await expect(branch('Deleting feature/local…')).toBeDisabled()
+
+    await branch('origin/feature/remote').click()
+    await expect(branch('Delete origin/feature/remote')).toBeDisabled()
+    await expect(sidebar().getByRole('button', { name: /^Deleting / })).toHaveCount(0)
+    await expect(status()).toHaveText('Deleted feature/local (was 0000000)')
   })
 })
 

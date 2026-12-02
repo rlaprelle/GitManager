@@ -7,6 +7,7 @@ import type {
   CloneRequest,
   Commit,
   CompareSide,
+  CreateBranchRequest,
   FileChange,
   HistoryPage,
   Hunk,
@@ -19,6 +20,7 @@ import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath, syncLabel } from '@/lib/format'
+import { useDeleteFlow } from './deleteFlow'
 import { latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useMergeFlow } from './mergeFlow'
@@ -108,6 +110,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const cloneError = ref<string | null>(null)
   /** Cancel was pressed before the source had started the clone (it waits for a refresh first). */
   let cloneCancelRequested = false
+
+  const newBranchDialogOpen = ref(false)
+  /** Why the last attempt to create a branch failed, shown in the dialog so the user can correct it. */
+  const newBranchError = ref<string | null>(null)
 
   const compareOpen = ref(false)
   const leftSide = ref<CompareChoice>(workingTreeChoice(options.comparePaths.left))
@@ -223,6 +229,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
     pendingCheckout.value = null
+    deleting.resetDelete()
+    resetNewBranchDialog()
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
     resetCommitView()
@@ -532,6 +540,66 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     pendingCheckout.value = { target, branch, destination: destinationOf(target), commitsLeft }
     // The dialog that opens asks the question; this is its line in the commentary.
     report.info(`Switching to ${branch} would leave ${pluralize(commitsLeft, 'commit', 'commits')} on no branch`)
+  }
+
+  // ---- creating a branch ----
+
+  function openNewBranchDialog(): void {
+    if (operationRunning.value) return
+    newBranchError.value = null
+    newBranchDialogOpen.value = true
+  }
+
+  /**
+   * The dialog belongs to the repository it was opened over: opening another (a refresh can, when the
+   * open one has gone) or closing the last closes it, so it never shows one repository's branches over another.
+   */
+  function resetNewBranchDialog(): void {
+    newBranchDialogOpen.value = false
+    newBranchError.value = null
+  }
+
+  /** Closes the dialog, unless its branch is being created. */
+  function closeNewBranchDialog(): void {
+    if (runningOperation.value === 'createBranch') return
+    newBranchDialogOpen.value = false
+  }
+
+  /**
+   * Creates the branch (and switches to it, when asked), closes the dialog, reloads what changed and
+   * selects the new branch. A failure stays in the dialog, which is where the user is looking.
+   */
+  async function createBranch(request: CreateBranchRequest): Promise<void> {
+    await runOperation('createBranch', `Creating ${request.name}…`, async (repo) => {
+      newBranchError.value = null
+      try {
+        await refreshInFlight
+        const { message } = await source.createBranch(repo.id, request)
+        newBranchDialogOpen.value = false
+        if (request.checkout) repo.currentBranch = request.name
+        report.info(message)
+      } catch (error) {
+        const reason = errorMessage(error)
+        // The dialog shows the reason while it is open. A refresh that was running may have found this
+        // repository gone and opened another, which closes it: then nothing else would show the failure.
+        const inDialog = newBranchDialogOpen.value
+        report.failure(`Failed: ${reason}`, { ...about(repo), alreadyShown: inDialog })
+        if (inDialog) newBranchError.value = reason
+        return
+      }
+      await reload()
+      await showNewBranch(request.name)
+    })
+  }
+
+  /** Selects a branch just created, and its tip commit when the history has it. */
+  async function showNewBranch(name: string): Promise<void> {
+    selectedBranch.value = name
+    const tipHash = tipHashOf(name)
+    const tipIndex = commits.value.findIndex((candidate) => candidate.hash === tipHash)
+    if (tipIndex < 0 || tipIndex === selectedCommitIndex.value) return
+    resetCommitView(tipIndex)
+    await openCommit()
   }
 
   async function fetchRemote(): Promise<void> {
@@ -849,6 +917,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedBranch.value = null
     resetCommitView()
     for (const area of [branchesLoad, historyLoad, filesLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
+    deleting.resetDelete()
+    resetNewBranchDialog()
     merging.resetMerge()
   }
 
@@ -867,8 +937,24 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     drafts: options.mergeDrafts ?? mergeDrafts(),
   })
 
+  // ---- deleting branches (see deleteFlow.ts) ----
+
+  const deleting = useDeleteFlow({
+    source,
+    report,
+    repository,
+    branches,
+    selectedBranch,
+    runOperation,
+    refreshFinished: () => refreshInFlight,
+    reload,
+    savedMergeOf: merging.savedMergeOf,
+    forgetSavedMerge: merging.forgetSavedMerge,
+  })
+
   return {
     ...merging,
+    ...deleting,
     toasts,
     dismissToast,
     unfinishedOperation: unfinishedLoad.value,
@@ -940,6 +1026,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     push,
     addRepository,
     removeRepository,
+    newBranchDialogOpen,
+    newBranchError,
+    openNewBranchDialog,
+    closeNewBranchDialog,
+    createBranch,
     cloneDialogOpen,
     cloneFolder,
     cloneProgress,
