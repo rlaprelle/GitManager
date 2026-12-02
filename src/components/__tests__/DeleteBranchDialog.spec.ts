@@ -30,6 +30,7 @@ function pending(preview: Partial<DeletePreview> = {}, change: Partial<PendingDe
     preview: { branch: { kind: 'remote', name: 'origin/feature/x' }, tipHash: TIP, commitsLost: 0, localCopy: null, ...preview },
     savedMerge: null,
     savedMergeWithCopy: null,
+    listedAsDefault: false,
     ...change,
   }
 }
@@ -63,6 +64,22 @@ describe('DeleteBranchDialog', () => {
       '2 commits are on no other branch or tag. Afterwards only a hash finds them, and only for a while: 9f3a1c2.',
     )
     expect(textOf(dialog)).not.toContain('for everyone')
+  })
+
+  it('warns that git may ask to sign in twice for a remote branch, and says nothing of it for a local one', () => {
+    const signIn = (dialog: Dialog) => dialog.find('[data-testid="may-sign-in"]')
+    expect(textOf(signIn(mountDialog(pending())))).toBe(
+      'Git may ask you to sign in, possibly twice: once to check the branch on the remote, and once to delete it.',
+    )
+    expect(signIn(mountDialog(pending({ branch: { kind: 'local', name: 'feature/x' }, commitsLost: 2 }))).exists()).toBe(false)
+  })
+
+  it('says when the repository has the branch as its remote’s default, and that the remote decides', () => {
+    const listed = (dialog: Dialog) => dialog.find('[data-testid="listed-as-default"]')
+    expect(textOf(listed(mountDialog(pending({}, { listedAsDefault: true }))))).toBe(
+      'This repository has origin/feature/x down as its remote’s default branch. The remote is asked first: if it still is, nothing is deleted.',
+    )
+    expect(listed(mountDialog(pending())).exists()).toBe(false)
   })
 
   it('speaks of one commit as one', () => {

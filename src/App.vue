@@ -99,7 +99,9 @@ const {
   confirmCheckout,
   cancelCheckout,
   pendingDelete,
+  deletingBranch,
   deleteBranch,
+  deleteRefused,
   confirmDelete,
   cancelDelete,
   fetchRemote,
@@ -167,8 +169,15 @@ const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMes
 const canCheckout = computed(() => props.operations.includes('checkout'))
 const canDelete = computed(() => props.operations.includes('deleteBranch'))
 const canClone = computed(() => props.operations.includes('clone'))
-/** A branch needs somewhere to start: a repository with no commits yet has nowhere. */
-const canCreateBranch = computed(() => props.operations.includes('createBranch') && commits.value.length > 0)
+/**
+ * A branch needs somewhere to start: a branch the repository lists, or a commit of the history on screen. A
+ * repository with no commits yet has neither. Either is enough, so the button doesn't wait for the history
+ * to load, and is still there when it couldn't be read.
+ */
+const canCreateBranch = computed(() => {
+  const startsListed = branches.value.local.length + branches.value.remote.length + commits.value.length
+  return props.operations.includes('createBranch') && startsListed > 0
+})
 
 const compareView = computed(() => ({
   leftSide: leftSide.value,
@@ -306,7 +315,7 @@ onUnmounted(() => {
             :checkoutable-remotes="checkoutableRemotes"
             :busy="operationRunning"
             :switching="runningOperation === 'checkout'"
-            :deleting="runningOperation === 'deleteBranch'"
+            :deleting="deletingBranch"
             :can-create-branch="canCreateBranch"
             :can-delete="canDelete"
             @select="selectBranch"
@@ -314,6 +323,7 @@ onUnmounted(() => {
             @checkout-remote="checkoutRemoteBranch"
             @new-branch="openNewBranchDialog"
             @delete="deleteBranch"
+            @delete-refused="deleteRefused"
           />
         </nav>
 

@@ -12,7 +12,13 @@ describeGitDataSourceContract(
     compareBranches: { left: 'main', right: 'origin/release/2.4', path: 'pom.xml' },
   }),
   // inventory-service has feature/stock-reservations checked out, and no local release/2.4.
-  async () => ({ source: new MockGitDataSource(), repoId: 'inventory', otherLocal: 'main', remoteOnly: 'origin/release/2.4' }),
+  async () => ({
+    source: new MockGitDataSource(),
+    repoId: 'inventory',
+    otherLocal: 'main',
+    remoteOnly: 'origin/release/2.4',
+    remoteDefault: 'origin/main',
+  }),
   // The samples live in the folder the mock "picks", so their names are taken.
   async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
@@ -83,6 +89,14 @@ describe('MockGitDataSource checkout', () => {
   })
 })
 
+describe('MockGitDataSource creating branches', () => {
+  it('finds no twin in a branch of a remote that isn’t origin, the samples’ only remote, as real git finds none', async () => {
+    const source = sourceWithInventory((inventory) => inventory.remoteBranches.push({ name: 'upstream/topic', tipHash: 'c81f5a3' }))
+    await source.createBranch('inventory', { name: 'topic', start: { kind: 'local', name: 'main' }, checkout: false })
+    expect((await source.getBranches('inventory')).local.map((branch) => branch.name)).toContain('topic')
+  })
+})
+
 describe('MockGitDataSource deleting branches', () => {
   const stock = { kind: 'local', name: 'feature/stock-reservations' } as const
   const originStock = { kind: 'remote', name: 'origin/feature/stock-reservations' } as const
@@ -114,13 +128,6 @@ describe('MockGitDataSource deleting branches', () => {
     await source.deleteBranch('inventory', { branch: originStock, tipHash })
     const { local } = await source.getBranches('inventory')
     expect(local.find((branch) => branch.name === stock.name)).toMatchObject({ ahead: 0, behind: 0 })
-  })
-
-  it('refuses the sample remote’s default branch', async () => {
-    const source = new MockGitDataSource()
-    await expect(source.previewDelete('inventory', { kind: 'remote', name: 'origin/main' })).rejects.toThrow(
-      'origin/main is its remote’s default branch',
-    )
   })
 })
 

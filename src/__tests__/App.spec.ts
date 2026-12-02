@@ -519,15 +519,37 @@ describe('App', () => {
       expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
     })
 
-    it('says on the button that a delete is running', async () => {
+    it('says on the button that a delete is running, once it is more than a look at the branch', async () => {
       const held = heldSource()
       const wrapper = await mountApp(held.source)
-      held.hold('previewDelete')
+      held.hold('previewDelete', 'deleteBranch')
       await selectAndDelete(wrapper, 'bugfix/sku-null-check')
-      expect(wrapper.find('button[aria-label="Deleting bugfix/sku-null-check…"]').exists()).toBe(true)
+      expect(wrapper.find('button[aria-label^="Deleting "]').exists()).toBe(false)
       await held.callsTo('previewDelete')[0]!.release()
       await flushPromises()
+      expect(wrapper.find('button[aria-label="Deleting bugfix/sku-null-check…"]').exists()).toBe(true)
+      await held.callsTo('deleteBranch')[0]!.release()
+      await flushPromises()
       expect(wrapper.find('button[aria-label^="Deleting "]').exists()).toBe(false)
+    })
+
+    it('says in the status bar why the checked-out branch stays, when its bin is pressed', async () => {
+      const wrapper = await mountApp()
+      await deleteButton(wrapper, 'feature/stock-reservations').trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('feature/stock-reservations is checked out: check out another branch to delete it')
+      expect(branchRow(wrapper, 'feature/stock-reservations')).toBeDefined()
+    })
+
+    it('asks about the remote’s default branch as about any other, warning what it is, and shows the remote’s refusal', async () => {
+      const wrapper = await mountApp()
+      await selectAndDelete(wrapper, 'origin/main')
+      const { dialog, answer } = questionOf(wrapper)
+      expect(dialog.get('[data-testid="listed-as-default"]').text()).toContain('default branch')
+      await answer('Delete')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Failed: origin/main is its remote’s default branch, which can’t be deleted here')
+      expect(branchRow(wrapper, 'origin/main')).toBeDefined()
     })
 
     it('offers Delete only on a host that deletes branches', async () => {
@@ -601,16 +623,26 @@ describe('App', () => {
       expect(newBranchDialog(refusing).attributes('open')).toBeUndefined()
     })
 
-    it('offers New branch only on a host that creates branches, in a repository with commits', async () => {
+    it('offers New branch only on a host that creates branches', async () => {
       const without = mount(App, {
         props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },
       })
       await flushPromises()
       expect(without.find('button[aria-label="New branch…"]').exists()).toBe(false)
+    })
 
-      const source = new MockGitDataSource()
-      source.getHistory = async () => ({ commits: [], hasMore: false })
-      expect((await mountApp(source)).find('button[aria-label="New branch…"]').exists()).toBe(false)
+    it('offers New branch wherever a branch could start: from a branch though the history didn’t load, or from a commit though there are no branches', async () => {
+      const newBranchButton = async (change: (source: MockGitDataSource) => void) => {
+        const source = new MockGitDataSource()
+        change(source)
+        return (await mountApp(source)).find('button[aria-label="New branch…"]')
+      }
+      const noHistory = (source: MockGitDataSource) => (source.getHistory = async () => ({ commits: [], hasMore: false }))
+      const noBranches = (source: MockGitDataSource) => (source.getBranches = async () => ({ local: [], remote: [] }))
+
+      expect((await newBranchButton(noHistory)).exists()).toBe(true)
+      expect((await newBranchButton(noBranches)).exists()).toBe(true)
+      expect((await newBranchButton((source) => (noHistory(source), noBranches(source)))).exists()).toBe(false)
     })
   })
 

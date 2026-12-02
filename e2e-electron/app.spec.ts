@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -753,6 +753,23 @@ test.describe('creating branches', () => {
     await expect(dialog()).toBeHidden()
     expect(await headInGit()).toBe('main')
   })
+
+  test('a failing post-checkout hook doesn’t make a branch that was created look as if it wasn’t', async () => {
+    // Git's switch exits with this hook's status, although by then the branch exists and is checked out.
+    await mkdir(join(repo, '.git', 'hooks'), { recursive: true })
+    await writeFile(join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\necho "lint: command not found" >&2\nexit 1\n', { mode: 0o755 })
+    await launch([{ id: 'repo', path: repo }])
+    await openDialog()
+    await dialog().getByLabel('Branch name').fill('topic')
+    await dialog().getByRole('button', { name: 'Create branch' }).click()
+
+    await expect(dialog()).toBeHidden()
+    await expect(status()).toHaveText(
+      'Switched to a new branch topic, from main; the repository’s post-checkout hook failed: lint: command not found',
+    )
+    await expect(window.getByTestId('header-branch')).toHaveText('topic')
+    expect(await headInGit()).toBe('topic')
+  })
 })
 
 test.describe('deleting branches', () => {
@@ -840,11 +857,55 @@ test.describe('deleting branches', () => {
     await expect(branch('origin/feature/remote')).toBeAttached()
   })
 
-  test('won’t offer to delete origin’s default branch', async () => {
+  test('asks origin before deleting what the repository has as its default branch, and keeps it when it still is', async () => {
     await launch([{ id: 'repo', path: repo }])
-    await branch('origin/main').click()
-    await expect(branch('Delete origin/main')).toBeDisabled()
-    await expect(branch('Delete origin/main')).toHaveAttribute('title', /default branch/)
+    await pressDelete('origin/main')
+    await expect(question('origin/main').getByTestId('listed-as-default')).toContainText('default branch')
+    await expect(question('origin/main').getByTestId('may-sign-in')).toContainText('possibly twice')
+    await question('origin/main').getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status()).toHaveText('Failed: origin/main is its remote’s default branch, which can’t be deleted here')
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/main')).toBe(true)
+    await expect(branch('origin/main')).toBeAttached()
+  })
+
+  test('deletes a branch the repository still has as origin’s default, now that origin’s default is another', async () => {
+    // What a clone made while feature/remote was the default would still say: no fetch updates it.
+    await gitInFixture(fixtures, repo, 'remote', 'set-head', 'origin', 'feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    await pressDelete('origin/feature/remote')
+    await expect(question('origin/feature/remote').getByTestId('listed-as-default')).toContainText('default branch')
+    await question('origin/feature/remote').getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status()).toHaveText(/^Deleted origin\/feature\/remote \(was \w{7}\)$/)
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/feature/remote')).toBe(false)
+    expect(await hasRef(originOf(fixtures, name), 'refs/heads/main')).toBe(true)
+  })
+
+  test('knows which branch is checked out though a tag has its name, and says from the keyboard why it stays', async () => {
+    // `git symbolic-ref --short HEAD` answers 'heads/main' here, to tell the branch from the tag.
+    await gitInFixture(fixtures, repo, 'tag', 'main')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    const bin = branch('Delete main')
+    await expect(bin).toBeDisabled()
+    // Not really disabled, which would take it out of reach of the keyboard: it can be focused and pressed.
+    await bin.focus()
+    await expect(bin).toBeFocused()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText('main is checked out: check out another branch to delete it')
+    expect(await hasRef(repo, 'refs/heads/main')).toBe(true)
+  })
+
+  test('says “Deleting…” of the branch being deleted, not of another row selected meanwhile', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await expect(diffViewer()).toContainText('Changes in')
+    await answerSlowly(IpcChannel.DeleteBranch, { ok: true, value: { message: 'Deleted feature/local (was 0000000)' } }, 2500)
+    await pressDelete('feature/local')
+    await expect(branch('Deleting feature/local…')).toBeDisabled()
+
+    await branch('origin/feature/remote').click()
+    await expect(branch('Delete origin/feature/remote')).toBeDisabled()
+    await expect(sidebar().getByRole('button', { name: /^Deleting / })).toHaveCount(0)
+    await expect(status()).toHaveText('Deleted feature/local (was 0000000)')
   })
 })
 

@@ -7,6 +7,14 @@ export function deletedMessage(branch: string, tipHash: string): string {
   return `Deleted ${branch} (was ${shortHash(tipHash)})`
 }
 
+/**
+ * The branch moved between being read and being deleted, so the tip that went isn't the one the user was
+ * asked about: both are named, the real one first, since it is the one the commits can be found by.
+ */
+export function deletedAfterMoveMessage(branch: string, deletedTip: string, previewedTip: string): string {
+  return `${deletedMessage(branch, deletedTip)}; it had moved from ${shortHash(previewedTip)} since you asked`
+}
+
 export function checkedOutRefusal(branch: string): string {
   return `${branch} is checked out: check out another branch to delete it`
 }

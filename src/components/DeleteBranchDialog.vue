@@ -51,6 +51,10 @@ const oldTips = computed(() => {
         This deletes <span class="font-mono text-gm-text">{{ name }}</span> on the remote itself, for everyone who uses it. It
         can’t be undone from here.
       </p>
+      <p v-if="pending?.listedAsDefault" class="m-0 text-gm-warn" data-testid="listed-as-default">
+        This repository has <span class="font-mono">{{ name }}</span> down as its remote’s default branch. The remote is asked
+        first: if it still is, nothing is deleted.
+      </p>
       <div v-if="localCopy">
         <label class="flex items-center gap-2" :class="localCopy.checkedOut ? 'text-gm-disabled' : 'cursor-pointer text-gm-text'">
           <input v-model="alsoLocal" type="checkbox" class="flex-none accent-gm-accent" :disabled="localCopy.checkedOut" />
@@ -66,6 +70,10 @@ const oldTips = computed(() => {
       <p v-if="savedMerge" class="m-0 text-gm-warn" data-testid="saved-merge-lost">
         The choices you made merging <span class="font-mono">{{ savedMerge.branch }}</span> into
         <span class="font-mono">{{ savedMerge.into }}</span> will be dropped: that merge can no longer be finished.
+      </p>
+      <!-- Two connections: the remote is asked for its default branch, then sent the delete. Each may need a sign-in. -->
+      <p v-if="isRemote" class="m-0 text-[12px] text-gm-muted" data-testid="may-sign-in">
+        Git may ask you to sign in, possibly twice: once to check the branch on the remote, and once to delete it.
       </p>
     </div>
   </ConfirmDialog>

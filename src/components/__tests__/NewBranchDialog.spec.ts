@@ -175,6 +175,13 @@ describe('NewBranchDialog', () => {
     expect(radio(noCommits, 'branch').attributes('disabled')).toBeUndefined()
   })
 
+  it('starts from a branch when HEAD is detached but the history has no commit to offer', async () => {
+    const wrapper = await mountDialog({ currentBranch: '', selectedCommit: null, commits: [] })
+    expect(checked(radio(wrapper, 'branch'))).toBe(true)
+    await nameInput(wrapper).setValue('topic')
+    expect(await submit(wrapper)).toEqual([[{ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true }]])
+  })
+
   it('waits for another choice when a refresh takes the chosen branch or commit away', async () => {
     const wrapper = await mountDialog()
     await nameInput(wrapper).setValue('topic')

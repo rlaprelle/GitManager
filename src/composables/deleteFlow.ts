@@ -13,6 +13,11 @@ export interface PendingDelete {
   savedMerge: WaitingMerge | null
   /** The same for deleting the local copy too. */
   savedMergeWithCopy: WaitingMerge | null
+  /**
+   * The branch list has it as its remote's default branch. That may be out of date, so it isn't refused
+   * here: the question says so, and the remote, asked when the delete runs, decides.
+   */
+  listedAsDefault: boolean
 }
 
 /** What deleting branches needs from useGitManager. */
@@ -39,6 +44,12 @@ export function useDeleteFlow(host: DeleteFlowHost) {
   const { source, report } = host
 
   const pendingDelete = ref<PendingDelete | null>(null)
+  /**
+   * The branch whose delete is running now. The `deleteBranch` operation also covers looking at a branch
+   * first, which deletes nothing, and the user may select another row meanwhile: the list says "Deleting…"
+   * of this branch only.
+   */
+  const deletingBranch = ref<ListedBranch | null>(null)
 
   const stillOpen = (repo: Repository) => host.repository.value?.id === repo.id
 
@@ -46,12 +57,23 @@ export function useDeleteFlow(host: DeleteFlowHost) {
     await host.runOperation('deleteBranch', `Checking ${branch.name}…`, async (repo) => {
       // Read before anything is awaited: the user may open another repository meanwhile.
       const involved = mergesInvolving(host.savedMergeOf(repo), host.branches.value)
+      const listedAsDefault = isListedAsDefault(host.branches.value, branch)
       const preview = await previewOf(repo, branch)
       if (!preview) return
-      const pending: PendingDelete = { preview, savedMerge: involved(branch), savedMergeWithCopy: involved(copyOf(preview), branch) }
+      const pending: PendingDelete = {
+        preview,
+        savedMerge: involved(branch),
+        savedMergeWithCopy: involved(copyOf(preview), branch),
+        listedAsDefault,
+      }
       if (needsAnswer(pending)) askToDelete(repo, pending)
       else await deleteAll(repo, pending, [preview])
     })
+  }
+
+  /** The bin of a branch that can't be deleted was pressed: it stays usable so that it can say why. */
+  function deleteRefused(reason: string): void {
+    report.info(reason)
   }
 
   async function previewOf(repo: Repository, branch: ListedBranch): Promise<DeletePreview | null> {
@@ -105,6 +127,7 @@ export function useDeleteFlow(host: DeleteFlowHost) {
     try {
       await host.refreshFinished()
       for (const { branch, tipHash } of requests) {
+        deletingBranch.value = { kind: branch.kind, name: branch.name }
         done.push((await source.deleteBranch(repo.id, { branch, tipHash })).message)
         // Only now, so that a refused delete costs nobody their choices.
         if (done.length === 1 ? pending.savedMerge : pending.savedMergeWithCopy) host.forgetSavedMerge(repo.id)
@@ -115,6 +138,7 @@ export function useDeleteFlow(host: DeleteFlowHost) {
       const failed = requests[done.length]
       reportFailure(repo, failed && done.length > 0 ? halfDeleted(failed.branch.name, reason, done.join(' · ')) : reason)
     }
+    deletingBranch.value = null
     await host.reload()
     if (stillOpen(repo)) selectListedBranch()
   }
@@ -132,7 +156,9 @@ export function useDeleteFlow(host: DeleteFlowHost) {
 
   return {
     pendingDelete: computed(() => pendingDelete.value),
+    deletingBranch: computed(() => deletingBranch.value),
     deleteBranch,
+    deleteRefused,
     confirmDelete,
     cancelDelete,
     resetDelete,
@@ -141,6 +167,10 @@ export function useDeleteFlow(host: DeleteFlowHost) {
 
 function needsAnswer({ preview, savedMerge }: PendingDelete): boolean {
   return preview.branch.kind === 'remote' || preview.commitsLost > 0 || savedMerge !== null
+}
+
+function isListedAsDefault({ remote }: Branches, { kind, name }: ListedBranch): boolean {
+  return kind === 'remote' && remote.some((branch) => branch.name === name && branch.isDefault === true)
 }
 
 function copyOf({ localCopy }: DeletePreview): ListedBranch | null {

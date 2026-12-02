@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import {
+  branchNamedBy,
   checkoutRefusal,
   countStatusEntries,
+  deletedTipIn,
   mergeOverwriteRefusal,
   parseBranches,
   parseCommitLog,
@@ -55,6 +57,34 @@ describe('parseBranches', () => {
 
   it('reads an empty listing as no branches', () => {
     expect(parseBranches('')).toEqual({ local: [], remote: [] })
+  })
+})
+
+describe('branchNamedBy', () => {
+  it('is the branch a symbolic HEAD names, slashes and all', () => {
+    expect(branchNamedBy('refs/heads/main\n')).toBe('main')
+    expect(branchNamedBy('refs/heads/feature/x\n')).toBe('feature/x')
+  })
+
+  it('is null for a detached HEAD, which names nothing, and for a HEAD that names something else', () => {
+    expect(branchNamedBy('')).toBeNull()
+    expect(branchNamedBy('refs/remotes/origin/main\n')).toBeNull()
+  })
+})
+
+describe('deletedTipIn', () => {
+  it('is the hash git says the branch was at', () => {
+    expect(deletedTipIn('Deleted branch topic (was bcd3e34).\n')).toBe('bcd3e34')
+  })
+
+  it('is the last hash in brackets, whatever the branch is called and however the sentence is worded', () => {
+    expect(deletedTipIn('Deleted branch fix(cafe123) (was bcd3e34).\n')).toBe('bcd3e34')
+    expect(deletedTipIn('ブランチ topic を削除しました (bcd3e34 でした)。\n')).toBe('bcd3e34')
+  })
+
+  it('is null when git names no hash', () => {
+    expect(deletedTipIn('')).toBeNull()
+    expect(deletedTipIn('Deleted branch topic (was gone).\n')).toBeNull()
   })
 })
 
