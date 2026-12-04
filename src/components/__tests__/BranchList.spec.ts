@@ -24,9 +24,9 @@ function branchButton(wrapper: ReturnType<typeof mountList>, name: string) {
   return wrapper.findAll('button[aria-pressed]').find((b) => b.text().includes(name) && !b.text().includes(`origin/${name}`))!
 }
 
-/** A branch's own button, found by the name's tooltip (the button's text also holds HEAD, sync state and hash). */
+/** A branch's own button, found by the name it shows (the button's text also holds HEAD, sync state and hash). */
 const rowOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
-  wrapper.findAll<HTMLButtonElement>('button[aria-pressed]').find((b) => b.find(`[title="${name}"]`).exists())!
+  wrapper.findAll<HTMLButtonElement>('button[aria-pressed]').find((b) => b.get('span.font-mono').text() === name)!
 
 const checkoutButtons = (wrapper: ReturnType<typeof mountList>) =>
   wrapper.findAll('button').filter((b) => ['Checkout', 'Switching…'].includes(b.text()))
@@ -195,12 +195,15 @@ describe('BranchList', () => {
     it('gives the words as a whole sentence in the row’s tooltip and its name, where the words themselves are left out', () => {
       const said = 'This branch is local only: it tracks no branch on a remote'
       const row = rowFor(local('topic', null), ['origin/main'], ['origin'])
-      expect(row.attributes('title')).toBe(said)
+      // The row's tooltip is the name, which may be cut short, then the sentence; the name has none of its
+      // own, which would be the one shown over the name and hide the sentence there.
+      expect(row.attributes('title')).toBe(`topic\n${said}`)
+      expect(row.get('span.font-mono').attributes('title')).toBeUndefined()
       expect(sentence(row).text()).toBe(said)
       expect(words(row).attributes('aria-hidden')).toBe('true')
 
       const elsewhere = rowFor(local('topic', onRemote('team/main')), ['team/main'], ['origin', 'team'])
-      expect(elsewhere.attributes('title')).toBe('This branch tracks team/main')
+      expect(elsewhere.attributes('title')).toBe('topic\nThis branch tracks team/main')
       expect(sentence(elsewhere).text()).toBe('This branch tracks team/main')
       expect(words(elsewhere).attributes('aria-hidden')).toBe('true')
     })

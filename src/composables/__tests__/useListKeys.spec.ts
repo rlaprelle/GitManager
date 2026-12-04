@@ -228,13 +228,14 @@ describe('useListKeys', () => {
  * can't be selected: the keys rest on it and nothing more.
  */
 function mountGrid(options: { count?: number; selectedAtFirst?: number; withThree?: number; disabled?: boolean; unselectable?: number } = {}) {
-  const count = options.count ?? 4
+  /** The rows, by number: taking one out removes its row, as removing a repository does. */
+  const numbers = ref(Array.from({ length: options.count ?? 4 }, (_, index) => index))
   const selected = ref(options.selectedAtFirst ?? 0)
   const moved: number[] = []
   const Grid = defineComponent({
     setup() {
       const keys = useListKeys({
-        count: () => count,
+        count: () => numbers.value.length,
         selected: () => selected.value,
         move: (index) => {
           moved.push(index)
@@ -246,13 +247,13 @@ function mountGrid(options: { count?: number; selectedAtFirst?: number; withThre
           h(
             'div',
             { 'data-testid': 'grid', onKeydown: keys.onKeydown, onFocusin: keys.onFocusin, onFocusout: keys.onFocusout },
-            Array.from({ length: count }, (_, index) =>
-              h('div', { [LIST_ROW]: '', 'data-testid': `row-${index}` }, [
-                h('button', { type: 'button', tabindex: keys.tabindexOf(index) }, `Row ${index}`),
-                index === options.withThree
+            numbers.value.map((number, index) =>
+              h('div', { [LIST_ROW]: '', key: number, 'data-testid': `row-${number}` }, [
+                h('button', { type: 'button', tabindex: keys.tabindexOf(index) }, `Row ${number}`),
+                number === options.withThree
                   ? h('button', { type: 'button', tabindex: keys.tabindexOf(index), disabled: options.disabled }, 'Checkout')
                   : null,
-                h('button', { type: 'button', tabindex: keys.tabindexOf(index) }, `Remove ${index}`),
+                h('button', { type: 'button', tabindex: keys.tabindexOf(index) }, `Remove ${number}`),
               ]),
             ),
           ),
@@ -274,7 +275,11 @@ function mountGrid(options: { count?: number; selectedAtFirst?: number; withThre
     await wrapper.vm.$nextTick()
     return event
   }
-  return { wrapper, selected, moved, button, focused, tabStops, press }
+  const remove = async (number: number) => {
+    numbers.value = numbers.value.filter((candidate) => candidate !== number)
+    await wrapper.vm.$nextTick()
+  }
+  return { wrapper, selected, moved, button, focused, tabStops, press, remove }
 }
 
 describe('useListKeys in a list whose rows have buttons of their own', () => {
@@ -388,5 +393,24 @@ describe('useListKeys in a list whose rows have buttons of their own', () => {
     button('Remove 2').element.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
     await wrapper.vm.$nextTick()
     expect(tabStops()).toEqual(['Row 0', 'Remove 0'])
+  })
+
+  it('goes back to the selected row when the focused row is removed and nothing says the focus has gone', async () => {
+    const { tabStops, button, wrapper, remove } = mountGrid({ unselectable: 1 })
+    button('Remove 1').element.focus()
+    await wrapper.vm.$nextTick()
+    expect(tabStops()).toEqual(['Row 1', 'Remove 1'])
+
+    // No focusout: the row that moves into its place must not be taken for the one that had the focus.
+    await remove(1)
+    expect(tabStops()).toEqual(['Row 0', 'Remove 0'])
+  })
+
+  it('keeps the Tab stop on the focused row when another row is removed', async () => {
+    const { tabStops, button, wrapper, remove } = mountGrid({ unselectable: 1 })
+    button('Row 1').element.focus()
+    await wrapper.vm.$nextTick()
+    await remove(3)
+    expect(tabStops()).toEqual(['Row 1', 'Remove 1'])
   })
 })

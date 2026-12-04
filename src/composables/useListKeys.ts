@@ -1,4 +1,4 @@
-import { type Ref, ref } from 'vue'
+import { type Ref, ref, watch } from 'vue'
 import { isPressKey, rowAfterKey, rowsPerPage, stopAfterKey } from '@/lib/listKeys'
 
 // Moves the keyboard's focus through a list of rows: the history, a commit's changed files, and the
@@ -63,6 +63,8 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
   const scroller = ref<HTMLElement | null>(null)
   /** The row the focus is on, in a list that follows it (`onFocusin`); null when it is on none. */
   const focusedRow = ref<number | null>(null)
+  /** The element whose focusin said so: what holds the rows. */
+  let followed: HTMLElement | null = null
 
   function onKeydown(event: KeyboardEvent): void {
     // Combinations belong to the browser and the window (Alt+Left, Ctrl+Home): the list takes plain keys.
@@ -122,8 +124,20 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
   }
 
   function onFocusin(event: FocusEvent): void {
-    focusedRow.value = rowsOf(event.currentTarget as HTMLElement).findIndex((row) => row.contains(event.target as Node))
+    followed = event.currentTarget as HTMLElement
+    focusedRow.value = rowsOf(followed).findIndex((row) => row.contains(event.target as Node))
   }
+
+  // A row removed with the focus on it takes the focus with it, and not every browser says so with a
+  // focusout: without one, the row that moved into its place would be taken for the focused one. So
+  // whenever the number of rows changes, the focus is looked for again.
+  watch(
+    options.count,
+    () => {
+      if (!followed?.contains(document.activeElement)) focusedRow.value = null
+    },
+    { flush: 'post' },
+  )
 
   function onFocusout(event: FocusEvent): void {
     // Going from one row, or one button, to another is not leaving: the focusin that follows says where to.

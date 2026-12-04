@@ -92,8 +92,19 @@ describe('remoteButtonsFor', () => {
   it('says nothing of a checked-out branch the lists don’t have, such as one with no commits yet', () => {
     const unborn: Branches = { local: [], remote: [], remotes: ['origin'] }
     expect(remoteButtonsFor(unborn, 'main')).toEqual({ fetch: available, pull: available, push: available })
-    // Fetch still knows there is nowhere to fetch from.
-    expect(remoteButtonsFor({ ...unborn, remotes: [] }, 'main').fetch).toEqual(unavailable('This repository has no remote'))
+    // Other branches are listed: this one may track one of them, for all the lists say.
+    const behindTheLists: Branches = { local: [local('main', null)], remote: [], remotes: [] }
+    expect(remoteButtonsFor(behindTheLists, 'topic')).toEqual({
+      fetch: unavailable('This repository has no remote'),
+      pull: available,
+      push: available,
+    })
+  })
+
+  it('holds all three back in a new repository with no remote, before its first commit', () => {
+    const noRemote = unavailable('This repository has no remote')
+    const created: Branches = { local: [], remote: [], remotes: [] }
+    expect(remoteButtonsFor(created, 'main')).toEqual({ fetch: noRemote, pull: noRemote, push: noRemote })
   })
 
   it('offers all three, saying nothing, while the branches aren’t known', () => {

@@ -134,7 +134,9 @@ test.describe('deleting a branch', () => {
     // The mark is for the eye: the row's name and its tooltip say it as a sentence.
     const sentence = 'origin/bugfix/sku-null-check, which this branch tracks, was deleted'
     await expect(row).toHaveAccessibleName(`bugfix/sku-null-check ${sentence}`)
-    await expect(row).toHaveAttribute('title', sentence)
+    // One tooltip for the whole row, the name included: the name's own would hide the sentence over the name.
+    await expect(row).toHaveAttribute('title', `bugfix/sku-null-check\n${sentence}`)
+    await expect(row.getByText('bugfix/sku-null-check', { exact: true })).not.toHaveAttribute('title')
 
     await row.click()
     await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
@@ -267,7 +269,7 @@ test.describe('creating a branch', () => {
     await expect(row.getByTestId('branch-tracking')).toHaveAttribute('data-kind', 'muted')
     const sentence = 'This branch is local only: it tracks no branch on a remote'
     await expect(row).toHaveAccessibleName(`feature/new-search HEAD ${sentence}`)
-    await expect(row).toHaveAttribute('title', sentence)
+    await expect(row).toHaveAttribute('title', `feature/new-search\n${sentence}`)
     await expect(header(page).getByTestId('header-sync')).toHaveText('local only')
 
     await header(page).getByRole('button', { name: 'Push' }).click()
@@ -326,7 +328,7 @@ test.describe('creating a branch', () => {
       const row = sidebar(page).getByRole('button', { name: new RegExp(`^${branch}\\s`) })
       await expect(row.getByTestId('branch-tracking')).toHaveText('local only')
       return {
-        name: (await row.getByTitle(branch, { exact: true }).boundingBox())!,
+        name: (await row.getByText(branch, { exact: true }).boundingBox())!,
         mark: (await row.getByTestId('branch-tracking').boundingBox())!,
       }
     }

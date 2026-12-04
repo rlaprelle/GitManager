@@ -109,6 +109,13 @@ const localRows = computed(() =>
 )
 
 /**
+ * The tooltip of a row that has something to say about tracking: the branch's name, which the row may
+ * have cut short, then the sentence. It is the whole row's, the name included: a tooltip on the name
+ * alone would be the one shown there, and the sentence would be hidden wherever the pointer is likeliest.
+ */
+const rowTitle = (name: string, sentence: string) => `${name}\n${sentence}`
+
+/**
  * Same muted mono as the history's hash column, so a branch can be matched to its commit by eye. Where the
  * selected row's buttons squeeze it, the hash gives way: the name says which branch they are about.
  */
@@ -183,7 +190,7 @@ const deleteCell = 'mr-1 flex flex-none'
               class="gm-row-hover @container flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-text"
               :aria-pressed="branch.name === selectedBranch"
               :aria-describedby="hashId('local', index)"
-              :title="sentence ?? undefined"
+              :title="sentence ? rowTitle(branch.name, sentence) : undefined"
               @click="$emit('select', branch.name)"
             >
               <GmIcon name="branch" :size="14" class="flex-none text-gm-muted" />
@@ -193,7 +200,7 @@ const deleteCell = 'mr-1 flex flex-none'
               -->
               <span class="flex min-w-0 flex-auto flex-wrap items-center justify-between gap-x-2">
                 <span class="flex min-w-0 items-center gap-2">
-                  <span class="truncate font-mono text-[12px]" :title="branch.name">{{ branch.name }}</span>
+                  <span class="truncate font-mono text-[12px]" :title="sentence ? undefined : branch.name">{{ branch.name }}</span>
                   <span
                     v-if="branch.name === currentBranch"
                     class="flex-none rounded bg-gm-accent px-1.5 py-px text-[10px] font-bold tracking-[0.04em] text-gm-on-accent"
@@ -215,7 +222,8 @@ const deleteCell = 'mr-1 flex flex-none'
                   {{ line }}
                 </span>
               </span>
-              <span v-if="!mark" class="flex-none text-[11px] text-gm-warn">{{ syncLabel(branch) }}</span>
+              <!-- Only when there are counts to show: an empty one would still take a gap of the row. -->
+              <span v-if="!mark && syncLabel(branch)" class="flex-none text-[11px] text-gm-warn">{{ syncLabel(branch) }}</span>
               <span v-if="sentence" class="sr-only">{{ sentence }}</span>
               <span
                 :id="hashId('local', index)"

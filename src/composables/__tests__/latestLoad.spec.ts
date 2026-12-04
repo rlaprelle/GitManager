@@ -195,6 +195,26 @@ describe('latestLoad.runAfter', () => {
     expect(started).toBe(0)
   })
 
+  it('ends a wait as soon as it is superseded, leaving no timer behind: a held key keeps one running', async () => {
+    const area = latestLoad<string>('')
+    let started = 0
+    const reading = async () => (started++, 'read')
+    const passed = [area.runAfter(100, reading, () => {}), area.runAfter(100, reading, () => {})]
+    const stoppedOn = area.runAfter(100, reading, () => {})
+    expect(vi.getTimerCount()).toBe(1)
+    // No time has gone by, and the rows passed over already know they won't be read.
+    expect(await Promise.all(passed)).toEqual([false, false])
+
+    for (const takeOver of [() => area.clear(), () => void area.refresh(reading, () => {})]) {
+      const waiting = area.runAfter(100, reading, () => {})
+      takeOver()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await waiting).toBe(false)
+    }
+    expect(await stoppedOn).toBe(false)
+    expect(started).toBe(1)
+  })
+
   it('reports a failure of the load it did start, and forgets an earlier failure as soon as it is asked', async () => {
     const area = latestLoad<string>('')
     await area.run(async () => Promise.reject(new Error('first')), () => {})

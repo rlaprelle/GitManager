@@ -96,15 +96,26 @@ export function remoteButtonsFor(branches: Branches, currentBranch: string | nul
     return { fetch, pull: unavailable(NO_BRANCH_CHECKED_OUT), push: unavailable(NO_BRANCH_CHECKED_OUT) }
   }
   const local = branches.local.find((candidate) => candidate.name === currentBranch)
-  // A branch with no commits yet isn't listed, and nor is one the lists haven't caught up with: nothing
-  // is known of it, so nothing is said, and the data source answers as it always did.
-  if (!local) return { fetch, pull: AVAILABLE, push: AVAILABLE }
+  if (!local) return { fetch, ...forUnlistedBranch(branches) }
   const tracking = trackingOf(local, branches)
   return {
     fetch,
     pull: unless(whyNoPull(local.name, tracking)),
     push: pushButton(local.name, tracking, branches.remotes),
   }
+}
+
+/**
+ * Pull and Push for a checked-out branch the lists don't have: one with no commits yet, or one the lists
+ * haven't caught up with. Nothing is known of what it tracks, so nothing is said, and the data source
+ * answers as it always did. The exception is a repository with no remote and no branch listed at all (a
+ * new one, before its first commit): there is nothing it could be pulled from or pushed to, a local
+ * branch included, so both say what Fetch says.
+ */
+function forUnlistedBranch(branches: Branches): Pick<RemoteButtons, 'pull' | 'push'> {
+  const nowhereToGo = branches.remotes.length === 0 && branches.local.length === 0
+  const state = nowhereToGo ? unavailable(NO_REMOTE) : AVAILABLE
+  return { pull: state, push: state }
 }
 
 /** Available unless there is a reason not to be. */

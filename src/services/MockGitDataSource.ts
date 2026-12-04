@@ -518,7 +518,6 @@ function dropRemoteBranch(repo: SampleRepository, name: string): void {
   }
 }
 
-/** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */
 /**
  * Moves the sample remote's branch, and its label in the history, to a commit, making the branch when
  * the remote has none of that name. Answers whether it made one.
@@ -531,6 +530,7 @@ function moveRemoteBranch(repo: SampleRepository, name: string, tipHash: string)
   return onRemote === undefined
 }
 
+/** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */
 function tracking(remoteBranch: string): TrackedBranch {
   return { name: remoteBranch, kind: 'remote', gone: false }
 }
