@@ -5,12 +5,10 @@ import {
   NO_REMOTE,
   NO_USUAL_REMOTE,
   REMOTE_BUTTONS_UNKNOWN,
-  pushNote,
   remoteButtonsFor,
   upstreamDeletedReason,
   whyNoFetch,
   whyNoPull,
-  whyNoPush,
 } from '../remoteButtons'
 
 const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
@@ -73,6 +71,15 @@ describe('remoteButtonsFor', () => {
     })
   })
 
+  it('says the same of a branch whose upstream was a local branch: Push makes that again too', () => {
+    const stacked = repository(local('stacked', { name: 'base', kind: 'local', gone: true }), ['origin/main'], ['origin'])
+    expect(remoteButtonsFor(stacked, 'stacked')).toEqual({
+      fetch: available,
+      pull: unavailable('base was deleted'),
+      push: { available: true, note: 'Push will create base again' },
+    })
+  })
+
   it('says a branch isn’t tracking its remote namesake, which isn’t local only, and that Push will start to', () => {
     const untracked = repository(local('feature', null), ['origin/feature'], ['origin'])
     expect(remoteButtonsFor(untracked, 'feature')).toEqual({
@@ -116,25 +123,5 @@ describe('the reasons, which the data sources refuse with too', () => {
     expect(whyNoPull('main', { kind: 'deleted', upstream: 'origin/main', onRemote: true })).toBe('origin/main was deleted')
     expect(whyNoPull('main', { kind: 'usual', upstream: 'origin/main' })).toBeNull()
     expect(whyNoPull('main', { kind: 'other', upstream: 'team/main' })).toBeNull()
-  })
-
-  it('refuse a push only where a branch that tracks nothing has no remote to go to', () => {
-    expect(whyNoPush({ kind: 'no-remote' }, [])).toBe(NO_REMOTE)
-    expect(whyNoPush({ kind: 'local-only' }, ['fork', 'team'])).toBe(NO_USUAL_REMOTE)
-    expect(whyNoPush({ kind: 'local-only' }, ['fork'])).toBeNull()
-    expect(whyNoPush({ kind: 'not-tracking', candidate: 'origin/main' }, ['origin'])).toBeNull()
-    expect(whyNoPush({ kind: 'deleted', upstream: 'origin/main', onRemote: true }, ['origin'])).toBeNull()
-    expect(whyNoPush({ kind: 'usual', upstream: 'origin/main' }, ['origin'])).toBeNull()
-    expect(whyNoPush({ kind: 'other', upstream: 'team/main' }, ['origin', 'team'])).toBeNull()
-  })
-
-  it('add a note to a push only when it does more than send commits', () => {
-    expect(pushNote('main', { kind: 'usual', upstream: 'origin/main' }, ['origin'])).toBeNull()
-    expect(pushNote('main', { kind: 'other', upstream: 'team/main' }, ['origin', 'team'])).toBeNull()
-    expect(pushNote('main', { kind: 'no-remote' }, [])).toBeNull()
-    // A deleted local upstream is made again in the same way.
-    expect(pushNote('stacked', { kind: 'deleted', upstream: 'feature/local', onRemote: false }, ['origin'])).toBe(
-      'Push will create feature/local again',
-    )
   })
 })

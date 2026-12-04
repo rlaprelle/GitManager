@@ -294,14 +294,45 @@ export function parsePushPorcelain(stdout: string): PushedRef[] {
 }
 
 /**
+ * How a branch stood with the remote branch it was pushed onto, before the push:
+ * - `tracked`: it tracks that branch, which is there to pull from;
+ * - `thought-deleted`: it tracks that branch, which had gone from here as of the last fetch;
+ * - `untracked`: it tracked nothing, and this push would have made it track that branch.
+ */
+export type PushedOnto = 'tracked' | 'thought-deleted' | 'untracked'
+
+/** A push the remote may refuse: the branch, the remote branch as the status bar names it, and how the two stood. */
+export interface RefusablePush {
+  branch: string
+  upstream: string
+  onto: PushedOnto
+}
+
+/**
  * Why a push was refused, from its porcelain summary, as one line for the status bar (after
  * "Failed: "). Null when the summary isn't a refusal this knows.
  */
-export function pushRefusal(summary: string, branch: string, upstream: string): string | null {
-  if (summary.startsWith('[rejected]')) return `${upstream} has commits that ${branch} doesn’t have. Pull them first, then push again.`
+export function pushRefusal(summary: string, push: RefusablePush): string | null {
+  if (summary.startsWith('[rejected]')) return remoteHasMore(push)
   const remote = /^\[remote rejected\] \((.*)\)$/.exec(summary)
   if (remote) return `the remote refused the push: ${remote[1]}`
   return null
+}
+
+/**
+ * The remote branch has commits the pushed one lacks, and what to do about it. Only a branch that tracks a
+ * branch it can see has anything to pull: the others are told the way that is open to them, since their
+ * Pull button would only say why it can't run.
+ */
+function remoteHasMore({ branch, upstream, onto }: RefusablePush): string {
+  switch (onto) {
+    case 'tracked':
+      return `${upstream} has commits that ${branch} doesn’t have. Pull them first, then push again.`
+    case 'thought-deleted':
+      return `${upstream} is on the remote again, with commits that ${branch} doesn’t have. Fetch, pull them, then push again.`
+    case 'untracked':
+      return `${upstream} has commits that ${branch} doesn’t have, and ${branch} doesn’t track it yet. Fetch, merge ${upstream} into ${branch}, then push again.`
+  }
 }
 
 /** 'a, b and c', or 'a, b, c and 4 more'. */

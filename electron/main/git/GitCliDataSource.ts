@@ -64,6 +64,7 @@ import {
   BRANCH_REFS,
   LOG_FORMAT,
   PUSH_FLAG,
+  type PushedOnto,
   type PushedRef,
   REMOTE_BRANCH_PREFIX,
   UPSTREAM_FORMAT,
@@ -407,7 +408,8 @@ export class GitCliDataSource implements GitDataSource {
 
     const pushing = await commitsToPush(folder, branch, upstream)
     const refspec = `${localBranchRef(branch)}:${upstream.remoteRef}`
-    const pushed = await pushRef(folder, { remote: upstream.remote, refspec, branch, upstreamName: upstream.name })
+    const onto = upstream.gone ? 'thought-deleted' : 'tracked'
+    const pushed = await pushRef(folder, { remote: upstream.remote, refspec, branch, upstreamName: upstream.name, onto })
     // The remote says whether the branch was made: one that had gone here may be back there since the last fetch.
     if (upstream.gone && pushed.flag === PUSH_FLAG.created) return { message: recreatedMessage(branch, upstream.name) }
     return { message: pushedMessage(pushed.flag === PUSH_FLAG.upToDate ? 0 : pushing, upstream.name) }
@@ -471,9 +473,11 @@ export class GitCliDataSource implements GitDataSource {
     return fetched
   }
 
-  /** Why a branch that tracks nothing can't be pulled: it is local only, or isn't tracking the branch of its name. */
+  /** Why a branch git names no upstream for can't be pulled: it is local only, or isn't tracking the branch of its name. */
   private async whyNothingToPull(folder: string, branch: string): Promise<string> {
-    const [{ remote }, remotes] = await Promise.all([this.branchesAt(folder), remotesOf(folder)])
+    const [{ local, remote }, remotes] = await Promise.all([this.branchesAt(folder), remotesOf(folder)])
+    // Git says nothing of what a branch with no commits tracks, so nothing is claimed of it.
+    if (!hasBranchNamed(local, branch)) return `${branch} has no commits yet: Pull can only move a branch forward, not start one`
     return nothingToPull(branch, untrackedOn(branch, { remote, remotes }))
   }
 
@@ -669,7 +673,7 @@ async function pushForTheFirstTime(folder: string, branch: string): Promise<Oper
   if (remote === null) throw new GitError(NO_USUAL_REMOTE)
   const refspec = `${localBranchRef(branch)}:${localBranchRef(branch)}`
   const upstreamName = `${remote}/${branch}`
-  const pushed = await pushRef(folder, { remote, refspec, branch, upstreamName, options: ['--set-upstream'] })
+  const pushed = await pushRef(folder, { remote, refspec, branch, upstreamName, onto: 'untracked' })
   // The remote says whether it made the branch: it may have had one of this name all along.
   const created = pushed.flag === PUSH_FLAG.created
   return { message: created ? firstPushMessage(branch, remote) : nowTrackingMessage(branch, upstreamName) }
@@ -689,18 +693,20 @@ interface PushRequest {
   branch: string
   /** The remote branch as the status bar names it: origin/main. */
   upstreamName: string
-  options?: string[]
+  /** How the branch stood with it before the push. One that tracked nothing is made to track it. */
+  onto: PushedOnto
 }
 
 /**
  * `git push --porcelain` of one refspec, answering git's report for it. A refusal (the remote
  * has commits the branch lacks, or a hook declined) becomes one line naming the branch.
  */
-async function pushRef(folder: string, { remote, refspec, branch, upstreamName, options = [] }: PushRequest): Promise<PushedRef> {
+async function pushRef(folder: string, { remote, refspec, branch, upstreamName, onto }: PushRequest): Promise<PushedRef> {
+  const options = onto === 'untracked' ? ['--set-upstream'] : []
   const stdout = await networkGit(folder, ['push', '--porcelain', ...options, '--', remote, refspec]).catch(
     explainRefusal((error) => {
       const [report] = parsePushPorcelain(error.stdout)
-      return report?.flag === PUSH_FLAG.rejected ? pushRefusal(report.summary, branch, upstreamName) : null
+      return report?.flag === PUSH_FLAG.rejected ? pushRefusal(report.summary, { branch, upstream: upstreamName, onto }) : null
     }),
   )
   const [report] = parsePushPorcelain(stdout)

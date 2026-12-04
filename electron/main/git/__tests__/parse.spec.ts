@@ -332,19 +332,30 @@ describe('parsePushPorcelain', () => {
 })
 
 describe('pushRefusal', () => {
+  const TRACKED = { branch: 'main', upstream: 'origin/main', onto: 'tracked' } as const
+
   it('says to pull first when the remote has commits the branch lacks', () => {
     const expected = 'origin/main has commits that main doesn’t have. Pull them first, then push again.'
-    expect(pushRefusal('[rejected] (fetch first)', 'main', 'origin/main')).toBe(expected)
-    expect(pushRefusal('[rejected] (non-fast-forward)', 'main', 'origin/main')).toBe(expected)
+    expect(pushRefusal('[rejected] (fetch first)', TRACKED)).toBe(expected)
+    expect(pushRefusal('[rejected] (non-fast-forward)', TRACKED)).toBe(expected)
+  })
+
+  it('doesn’t send a branch with nothing to pull from to Pull: it says what will get the commits instead', () => {
+    expect(pushRefusal('[rejected] (fetch first)', { ...TRACKED, onto: 'untracked' })).toBe(
+      'origin/main has commits that main doesn’t have, and main doesn’t track it yet. Fetch, merge origin/main into main, then push again.',
+    )
+    expect(pushRefusal('[rejected] (fetch first)', { ...TRACKED, onto: 'thought-deleted' })).toBe(
+      'origin/main is on the remote again, with commits that main doesn’t have. Fetch, pull them, then push again.',
+    )
   })
 
   it('passes on the remote’s own reason', () => {
-    expect(pushRefusal('[remote rejected] (pre-receive hook declined)', 'main', 'origin/main')).toBe(
+    expect(pushRefusal('[remote rejected] (pre-receive hook declined)', TRACKED)).toBe(
       'the remote refused the push: pre-receive hook declined',
     )
   })
 
   it('leaves anything else alone', () => {
-    expect(pushRefusal('[remote failure] (remote failed to report status)', 'main', 'origin/main')).toBeNull()
+    expect(pushRefusal('[remote failure] (remote failed to report status)', TRACKED)).toBeNull()
   })
 })

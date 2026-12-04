@@ -63,37 +63,26 @@ export function nothingToPull(branch: string, untracked: Untracked): string {
   }
 }
 
-/** Why the branch can't be pushed, or null when it can. A branch that tracks nothing needs a remote to go to. */
-export function whyNoPush(tracking: Tracking, remotes: string[]): string | null {
-  switch (tracking.kind) {
-    case 'no-remote':
-      return NO_REMOTE
-    case 'local-only':
-      return usualRemoteOf(remotes) === null ? NO_USUAL_REMOTE : null
-    case 'not-tracking':
-    case 'deleted':
-    case 'usual':
-    case 'other':
-      return null
-  }
-}
-
 /**
- * What a push that can run will do beyond sending commits: make a branch on the remote, or start
- * tracking one. Null for an ordinary push to the branch it tracks.
+ * Push for a branch. It is unavailable only when a branch that tracks nothing has no remote to go to;
+ * otherwise its note is what the push will do beyond sending commits (make a branch on the remote, or
+ * start tracking one), and there is none for an ordinary push to the branch it tracks.
  */
-export function pushNote(branch: string, tracking: Tracking, remotes: string[]): string | null {
+function pushButton(branch: string, tracking: Tracking, remotes: string[]): ButtonState {
   switch (tracking.kind) {
-    case 'local-only':
-      return `Push will create ${usualRemoteOf(remotes)}/${branch} and track it`
-    case 'not-tracking':
-      return `Push will send ${branch} to ${tracking.candidate} and track it`
-    case 'deleted':
-      return `Push will create ${tracking.upstream} again`
     case 'no-remote':
+      return unavailable(NO_REMOTE)
+    case 'local-only': {
+      const remote = usualRemoteOf(remotes)
+      return remote === null ? unavailable(NO_USUAL_REMOTE) : availableTo(`Push will create ${remote}/${branch} and track it`)
+    }
+    case 'not-tracking':
+      return availableTo(`Push will send ${branch} to ${tracking.candidate} and track it`)
+    case 'deleted':
+      return availableTo(`Push will create ${tracking.upstream} again`)
     case 'usual':
     case 'other':
-      return null
+      return AVAILABLE
   }
 }
 
@@ -104,22 +93,30 @@ export function pushNote(branch: string, tracking: Tracking, remotes: string[]):
 export function remoteButtonsFor(branches: Branches, currentBranch: string | null): RemoteButtons {
   const fetch = unless(whyNoFetch(branches.remotes))
   if (currentBranch === null) {
-    return { fetch, pull: unless(NO_BRANCH_CHECKED_OUT), push: unless(NO_BRANCH_CHECKED_OUT) }
+    return { fetch, pull: unavailable(NO_BRANCH_CHECKED_OUT), push: unavailable(NO_BRANCH_CHECKED_OUT) }
   }
   const local = branches.local.find((candidate) => candidate.name === currentBranch)
   // A branch with no commits yet isn't listed, and nor is one the lists haven't caught up with: nothing
   // is known of it, so nothing is said, and the data source answers as it always did.
   if (!local) return { fetch, pull: AVAILABLE, push: AVAILABLE }
   const tracking = trackingOf(local, branches)
-  const pushRefusal = whyNoPush(tracking, branches.remotes)
   return {
     fetch,
     pull: unless(whyNoPull(local.name, tracking)),
-    push: pushRefusal === null ? { available: true, note: pushNote(local.name, tracking, branches.remotes) } : unless(pushRefusal),
+    push: pushButton(local.name, tracking, branches.remotes),
   }
 }
 
 /** Available unless there is a reason not to be. */
 function unless(reason: string | null): ButtonState {
-  return reason === null ? AVAILABLE : { available: false, note: reason }
+  return reason === null ? AVAILABLE : unavailable(reason)
+}
+
+function unavailable(reason: string): ButtonState {
+  return { available: false, note: reason }
+}
+
+/** Available, and pressing it does more than the usual: `effect` says what. */
+function availableTo(effect: string): ButtonState {
+  return { available: true, note: effect }
 }

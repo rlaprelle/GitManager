@@ -1320,6 +1320,14 @@ describe('GitCliDataSource talking to a remote', () => {
     await expect(sourceFor({ id: 'alone', path: alone }).pull('alone', 'main')).rejects.toThrow('This repository has no remote')
   })
 
+  it('claims nothing of what a branch with no commits tracks: git doesn’t say, and Pull can’t start a branch', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--orphan', 'unborn')
+    await expect(source.pull('repo', 'unborn')).rejects.toThrow(
+      'unborn has no commits yet: Pull can only move a branch forward, not start one',
+    )
+  })
+
   it('says a local branch that another tracks was deleted, naming no remote', async () => {
     const folder = await createScratchRepository(fixtures, 'local-upstream-deleted')
     await gitInFixture(fixtures, folder, 'branch', '--quiet', 'base')
@@ -1348,6 +1356,40 @@ describe('GitCliDataSource talking to a remote', () => {
 
     expect((await source.push('repo', 'feature/remote')).message).toMatch(/^Pushed \d+ commits? to origin\/feature\/remote$/)
     expect(await tipOf(originOf(fixtures, name), 'feature/remote')).toBe(await tipOf(folder, 'feature/remote'))
+  })
+
+  /** A colleague commits to a branch of origin's and pushes it, so that origin has commits the repository lacks. */
+  async function colleagueAddsTo(colleague: string, branch: string): Promise<void> {
+    await gitInFixture(fixtures, colleague, 'switch', '--quiet', branch)
+    await commitInFixture(fixtures, colleague, 'theirs.txt', 'theirs\n', 'Theirs')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', branch)
+  }
+
+  it('sends a refused push of a branch it thought deleted to Fetch first: there is nothing to pull from until then', async () => {
+    const { source, folder, name, colleague } = await withColleague()
+    await source.checkout('repo', { remote: 'origin/feature/remote' })
+    await commitInFixture(fixtures, folder, 'mine.txt', 'mine\n', 'Mine')
+    await gitInFixture(fixtures, folder, 'update-ref', '-d', 'refs/remotes/origin/feature/remote')
+    await colleagueAddsTo(colleague, 'feature/remote')
+
+    await expect(source.push('repo', 'feature/remote')).rejects.toThrow(
+      'origin/feature/remote is on the remote again, with commits that feature/remote doesn’t have. Fetch, pull them, then push again.',
+    )
+    expect(await tipOf(originOf(fixtures, name), 'feature/remote')).toBe(await tipOf(colleague, 'feature/remote'))
+  })
+
+  it('sends a refused first push to Fetch and Merge, since a branch that tracks nothing can’t be pulled', async () => {
+    const { source, folder, name, colleague } = await withColleague()
+    await source.checkout('repo', { local: 'feature/local' })
+    await commitInFixture(fixtures, folder, 'mine.txt', 'mine\n', 'Mine')
+    await colleagueAddsTo(colleague, 'feature/local')
+
+    await expect(source.push('repo', 'feature/local')).rejects.toThrow(
+      'origin/feature/local has commits that feature/local doesn’t have, and feature/local doesn’t track it yet. Fetch, merge origin/feature/local into feature/local, then push again.',
+    )
+    expect(await tipOf(originOf(fixtures, name), 'feature/local')).toBe(await tipOf(colleague, 'feature/local'))
+    // The refused push left it tracking nothing, as it was.
+    expect((await branchesOf(source)).local.find((branch) => branch.name === 'feature/local')?.upstream).toBeNull()
   })
 
   it('pushes the branch’s new commits to its upstream', async () => {
