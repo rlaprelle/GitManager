@@ -99,12 +99,12 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`), started 
    | `minor` | 1.3.0 |
    | `major` | 2.0.0 |
 
-   The workflow refuses a version that already has a release, including an unpublished draft. Then it runs all four checks (typecheck, the unit tests under coverage, where below 99% fails the run, and both Playwright suites), builds the installer with that version, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
+   The workflow refuses a version that already has a release, including an unpublished draft. Then it runs all four checks (typecheck, the unit tests under coverage, where below 99% fails the run, and both Playwright suites), builds the installer with that version, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind. The installing, testing and building run with no right to change the repository: only the steps that look for a draft, and that make one, can write to it.
 3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag (say `v1.2.17`), so a tag always means a published release, and the next run counts from it. Installed apps see the release only once it's published.
 
 `package.json` in the repository says `0.0.0-dev`, which is what development runs and a local `npm run dist` installer show; only a released build has a real version. Don't create releases or push `v*` tags by hand: the next run would count from that tag, and that release would have no installer.
 
-Because the installer is unsigned, an update is trusted by the SHA-512 checksum in `latest.yml`, downloaded over HTTPS from GitHub; there is no signature to check. Anyone who can publish a release here can therefore ship code to every installed copy.
+Because the installer is unsigned, an update is trusted by the SHA-512 checksum in `latest.yml`, downloaded over HTTPS from GitHub; there is no signature to check. Anyone who can publish a release here can therefore ship code to every installed copy. That is why the workflow keeps the token that can make a release away from everything it installs, tests and builds.
 
 ### Maintaining the repository
 
