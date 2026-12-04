@@ -1320,7 +1320,19 @@ describe('GitCliDataSource talking to a remote', () => {
     await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
 
     await expect(source.pull('repo', 'feature/remote')).rejects.toThrow('origin/feature/remote no longer exists on origin')
-    expect(await source.push('repo', 'feature/remote')).toEqual({ message: 'Pushed 1 commit to origin/feature/remote' })
+    expect(await source.push('repo', 'feature/remote')).toEqual({ message: 'Pushed feature/remote, creating origin/feature/remote again' })
+    expect(await tipOf(originOf(fixtures, name), 'feature/remote')).toBe(await tipOf(folder, 'feature/remote'))
+  })
+
+  it('says only that it pushed when the branch it thought deleted is on the remote after all', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await source.checkout('repo', { remote: 'origin/feature/remote' })
+    await commitInFixture(fixtures, folder, 'more.txt', 'more\n', 'More')
+    // Gone here, as after a fetch that found it deleted; a colleague has pushed it back since.
+    await gitInFixture(fixtures, folder, 'update-ref', '-d', 'refs/remotes/origin/feature/remote')
+    expect((await branchesOf(source)).local.find((branch) => branch.name === 'feature/remote')?.upstream?.gone).toBe(true)
+
+    expect((await source.push('repo', 'feature/remote')).message).toMatch(/^Pushed \d+ commits? to origin\/feature\/remote$/)
     expect(await tipOf(originOf(fixtures, name), 'feature/remote')).toBe(await tipOf(folder, 'feature/remote'))
   })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LocalBranch, RemoteBranch, TrackedBranch } from '@/types/git'
-import { headerTracking, trackingLine, trackingMark, trackingOf, trackingSentence, usualRemoteOf } from '../tracking'
+import { type Tracking, headerTracking, noteText, trackingLine, trackingMark, trackingOf, trackingSentence, usualRemoteOf } from '../tracking'
 
 const remoteBranch = (name: string): RemoteBranch => ({ name, tipHash: 'b2' })
 const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
@@ -126,35 +126,53 @@ describe('what a branch’s row says', () => {
 })
 
 describe('headerTracking', () => {
+  /** The note as it reads, and how loudly it is said. */
+  const said = (branch: LocalBranch, tracking: Tracking) => {
+    const note = headerTracking(branch, tracking)
+    return note && { text: noteText(note), tone: note.tone }
+  }
+
   it('gives the counts against the branch really compared with', () => {
     const ahead = local('main', onRemote('origin/main'), { ahead: 2, behind: 1 })
-    expect(headerTracking(ahead, { kind: 'usual', upstream: 'origin/main' })).toEqual({ text: '↑2 ↓1 vs origin/main', tone: 'warning' })
+    expect(said(ahead, { kind: 'usual', upstream: 'origin/main' })).toEqual({ text: '↑2 ↓1 vs origin/main', tone: 'warning' })
     const elsewhere = local('main', onRemote('team/main'), { ahead: 2 })
-    expect(headerTracking(elsewhere, { kind: 'other', upstream: 'team/main' })).toEqual({ text: '↑2 vs team/main', tone: 'warning' })
+    expect(said(elsewhere, { kind: 'other', upstream: 'team/main' })).toEqual({ text: '↑2 vs team/main', tone: 'warning' })
   })
 
   it('says nothing for a branch level with its usual upstream, but still names an unusual one', () => {
-    expect(headerTracking(local('main', onRemote('origin/main')), { kind: 'usual', upstream: 'origin/main' })).toBeNull()
-    expect(headerTracking(local('main', onRemote('team/main')), { kind: 'other', upstream: 'team/main' })).toEqual({
+    expect(said(local('main', onRemote('origin/main')), { kind: 'usual', upstream: 'origin/main' })).toBeNull()
+    expect(said(local('main', onRemote('team/main')), { kind: 'other', upstream: 'team/main' })).toEqual({
       text: 'tracks team/main',
       tone: 'muted',
     })
   })
 
   it('says the same as the row for a branch that tracks nothing', () => {
-    expect(headerTracking(local('topic', null), { kind: 'local-only' })).toEqual({ text: 'local only', tone: 'muted' })
-    expect(headerTracking(local('feature', null), { kind: 'not-tracking', candidate: 'origin/feature' })).toEqual({
+    expect(said(local('topic', null), { kind: 'local-only' })).toEqual({ text: 'local only', tone: 'muted' })
+    expect(said(local('feature', null), { kind: 'not-tracking', candidate: 'origin/feature' })).toEqual({
       text: 'not tracking origin/feature',
       tone: 'muted',
     })
-    expect(headerTracking(local('main', null), { kind: 'no-remote' })).toBeNull()
+    expect(said(local('main', null), { kind: 'no-remote' })).toBeNull()
   })
 
   it('names the deleted branch, as a warning', () => {
     const feature = local('feature', onRemote('origin/feature', true))
-    expect(headerTracking(feature, { kind: 'deleted', upstream: 'origin/feature', onRemote: true })).toEqual({
+    expect(said(feature, { kind: 'deleted', upstream: 'origin/feature', onRemote: true })).toEqual({
       text: 'origin/feature was deleted',
       tone: 'warning',
     })
+  })
+
+  it('keeps the branch it names apart from the words around it, so the name alone can be cut short', () => {
+    const ahead = local('main', onRemote('origin/main'), { ahead: 2 })
+    expect(headerTracking(ahead, { kind: 'usual', upstream: 'origin/main' })).toMatchObject({ before: '↑2 vs ', branch: 'origin/main', after: '' })
+    const feature = local('feature', onRemote('origin/feature', true))
+    expect(headerTracking(feature, { kind: 'deleted', upstream: 'origin/feature', onRemote: true })).toMatchObject({
+      before: '',
+      branch: 'origin/feature',
+      after: ' was deleted',
+    })
+    expect(headerTracking(local('topic', null), { kind: 'local-only' })).toMatchObject({ before: 'local only', branch: '', after: '' })
   })
 })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ALL_OPERATIONS, type RepositoryOperation } from '@/services/GitDataSource'
-import type { TrackingNote } from '@/lib/tracking'
+import { type HeaderNote, noteText } from '@/lib/tracking'
 import GmIcon from './GmIcon.vue'
 
 const props = withDefaults(
@@ -9,7 +9,7 @@ const props = withDefaults(
     repoName: string
     currentBranch: string
     /** How the checked-out branch stands with what it tracks ('↑2 vs origin/main', 'local only'); null hides it. */
-    sync: TrackingNote | null
+    sync: HeaderNote | null
     /** The operations the host offers; Fetch, Pull, Merge and Push show only when listed. */
     operations?: readonly RepositoryOperation[]
     /** The operation running now, if any: every button is disabled, and that one says so. */
@@ -44,7 +44,7 @@ const secondaryButton =
 
     <div class="h-[22px] w-px bg-gm-line-strong"></div>
 
-    <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+    <div class="flex min-w-0 flex-auto flex-wrap items-center gap-2.5">
       <span class="text-[14px] font-semibold" data-testid="header-repo">{{ repoName }}</span>
       <span
         class="inline-flex items-center gap-1.5 rounded-full border border-gm-chip-line bg-gm-chip px-2.5 py-1 font-mono text-[12px] text-gm-chip-text"
@@ -53,8 +53,22 @@ const secondaryButton =
         <GmIcon name="branch" :size="14" />
         {{ currentBranch }}
       </span>
-      <span v-if="sync" class="text-[12px]" :class="sync.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn'" data-testid="header-sync">
-        {{ sync.text }}
+      <!--
+        The note asks for room for its words and a hint of the branch it names, and takes whatever more the row
+        has: the name is cut short before the buttons are pushed onto a second row, and the words around it
+        stay whole. (Width 0 keeps the name out of what the row must fit; it then grows, as far as its own
+        length.) The tooltip has the note whole.
+      -->
+      <span
+        v-if="sync"
+        class="flex min-w-0 flex-auto text-[12px] whitespace-pre"
+        :class="sync.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn'"
+        :title="noteText(sync)"
+        data-testid="header-sync"
+      >
+        <span class="flex-none">{{ sync.before }}</span>
+        <span v-if="sync.branch" class="w-0 max-w-max min-w-[2em] grow truncate" data-testid="header-sync-branch">{{ sync.branch }}</span>
+        <span class="flex-none">{{ sync.after }}</span>
       </span>
     </div>
 

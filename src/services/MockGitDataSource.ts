@@ -14,7 +14,15 @@ import {
   mergedMessage,
   movedForwardMessage,
 } from '@/lib/merge'
-import { fetchedMessage, publishedMessage, pulledMessage, pushedMessage } from '@/lib/remoteOperations'
+import {
+  fetchedMessage,
+  noUpstreamRefusal,
+  publishedMessage,
+  pulledMessage,
+  pushedMessage,
+  recreatedMessage,
+  upstreamGoneRefusal,
+} from '@/lib/remoteOperations'
 import { layoutLanes, primaryBranchTip } from '@/lib/laneLayout'
 import type {
   AddRepositoryResult,
@@ -302,8 +310,8 @@ export class MockGitDataSource implements GitDataSource {
     if (repo.currentBranch !== branch) throw new Error(`${branch} isn’t checked out; ${repo.currentBranch} is`)
     const local = this.localBranch(repo, branch)
     const upstream = local.upstream
-    if (upstream === null) throw new Error(`${branch} has no upstream branch to pull from`)
-    if (upstream.gone) throw new Error(`${upstream.name} no longer exists on ${SAMPLE_REMOTE}`)
+    if (upstream === null) throw new Error(noUpstreamRefusal(branch))
+    if (upstream.gone) throw new Error(upstreamGoneRefusal(upstream.name, SAMPLE_REMOTE))
     if (local.ahead > 0 && local.behind > 0) {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
@@ -319,15 +327,16 @@ export class MockGitDataSource implements GitDataSource {
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const local = this.localBranch(repo, branch)
-    const firstPush = local.upstream === null
-    const upstreamName = local.upstream?.name ?? `${SAMPLE_REMOTE}/${branch}`
+    const before = local.upstream
+    const upstreamName = before?.name ?? `${SAMPLE_REMOTE}/${branch}`
     const pushed = local.ahead
     Object.assign(local, { ahead: 0, upstream: tracking(upstreamName) })
     moveLabel(repo, upstreamName, local.tipHash)
     const onRemote = repo.remoteBranches.find((remote) => remote.name === upstreamName)
     if (onRemote) onRemote.tipHash = local.tipHash
     else repo.remoteBranches.push({ name: upstreamName, tipHash: local.tipHash })
-    return { message: firstPush ? publishedMessage(branch, SAMPLE_REMOTE) : pushedMessage(pushed, upstreamName) }
+    if (before === null) return { message: publishedMessage(branch, SAMPLE_REMOTE) }
+    return { message: before.gone ? recreatedMessage(branch, upstreamName) : pushedMessage(pushed, upstreamName) }
   }
 
   /** Nothing happens to the samples outside the app. */

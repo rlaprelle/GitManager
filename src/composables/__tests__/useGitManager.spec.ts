@@ -4,6 +4,7 @@ import { expiryJobDiff, reservationConfigDiff, sampleCompareDiff, skuLookupDiff 
 import { invertHunks } from '@/lib/diff'
 import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { noteText } from '@/lib/tracking'
 import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { HISTORY_LIMIT, NO_TEXT_CHANGES, useGitManager } from '../useGitManager'
@@ -11,6 +12,12 @@ import { heldSource, settle } from './heldSource'
 
 function manager(source: GitDataSource = new MockGitDataSource()) {
   return useGitManager(source, { comparePaths: { ...SAMPLE_COMPARE_PATHS } })
+}
+
+/** The header's note about the checked-out branch, as it reads, with how loudly it is said. */
+function headerNote(gm: ReturnType<typeof manager>) {
+  const note = gm.headerSync.value
+  return note && { text: noteText(note), tone: note.tone }
 }
 
 async function loadedManager(source?: GitDataSource) {
@@ -47,7 +54,7 @@ describe('useGitManager', () => {
     })
 
     it('reports how far the checked-out branch is ahead of the branch it tracks, by name', () => {
-      expect(gm.headerSync.value).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
+      expect(headerNote(gm)).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
     })
 
     it('asks for at most HISTORY_LIMIT commits and passes on whether there are more', async () => {
@@ -81,15 +88,15 @@ describe('useGitManager', () => {
 
     it('says in the header that a new branch is local only, once it is the one checked out', async () => {
       await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: false })
-      expect(gm.headerSync.value).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
+      expect(headerNote(gm)).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
       await gm.checkoutBranch('topic')
-      expect(gm.headerSync.value).toEqual({ text: 'local only', tone: 'muted' })
+      expect(headerNote(gm)).toEqual({ text: 'local only', tone: 'muted' })
     })
 
     it('says in the header that the branch the checked-out one tracks was deleted', async () => {
       await gm.deleteBranch({ kind: 'remote', name: 'origin/feature/stock-reservations' })
       await gm.confirmDelete(false)
-      expect(gm.headerSync.value).toEqual({ text: 'origin/feature/stock-reservations was deleted', tone: 'warning' })
+      expect(headerNote(gm)).toEqual({ text: 'origin/feature/stock-reservations was deleted', tone: 'warning' })
     })
 
     it('selecting a local branch jumps to its tip commit', async () => {

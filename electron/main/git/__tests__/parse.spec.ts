@@ -43,9 +43,12 @@ describe('parseBranches', () => {
     })
   })
 
-  it('reads an upstream that is neither a branch nor a remote’s branch as tracking nothing', () => {
-    const line = ['refs/heads/odd', 'a'.repeat(40), '', '', 'refs/tags/v1'].join(NUL)
-    expect(parseBranches(line).local).toEqual([{ name: 'odd', ahead: 0, behind: 0, tipHash: 'a'.repeat(40), upstream: null }])
+  it('still says a branch tracks a remote’s branch that is kept outside refs/remotes, naming it by its ref', () => {
+    // remote.origin.fetch = +refs/heads/*:refs/mirror/origin/*
+    const line = ['refs/heads/odd', 'a'.repeat(40), 'behind 1', '', 'refs/mirror/origin/odd'].join(NUL)
+    expect(parseBranches(line).local).toEqual([
+      { name: 'odd', ahead: 0, behind: 1, tipHash: 'a'.repeat(40), upstream: { name: 'mirror/origin/odd', kind: 'remote', gone: false } },
+    ])
   })
 
   it('marks only the branch a remote’s HEAD names as its default, and none when that branch isn’t listed', () => {

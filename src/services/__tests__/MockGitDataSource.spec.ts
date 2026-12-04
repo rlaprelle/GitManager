@@ -157,23 +157,6 @@ describe('MockGitDataSource fetch, pull and push', () => {
     expect(local[1]).toMatchObject({ name: 'main', upstream: { name: 'origin/main', kind: 'remote', gone: false } })
   })
 
-  it('pushes a branch whose remote branch was deleted, which is there again', async () => {
-    const source = new MockGitDataSource()
-    const bugfix = await source.previewDelete('inventory', { kind: 'remote', name: 'origin/bugfix/sku-null-check' })
-    await source.deleteBranch('inventory', { branch: bugfix.branch, tipHash: bugfix.tipHash })
-    const gone = (await source.getBranches('inventory')).local.find((candidate) => candidate.name === 'bugfix/sku-null-check')
-    expect(gone?.upstream).toEqual({ name: 'origin/bugfix/sku-null-check', kind: 'remote', gone: true })
-
-    await source.push('inventory', 'bugfix/sku-null-check')
-    const { local, remote } = await source.getBranches('inventory')
-    expect(remote.map((candidate) => candidate.name)).toContain('origin/bugfix/sku-null-check')
-    expect(local.find((candidate) => candidate.name === 'bugfix/sku-null-check')?.upstream).toEqual({
-      name: 'origin/bugfix/sku-null-check',
-      kind: 'remote',
-      gone: false,
-    })
-  })
-
   it('pulls nothing new from the sample remote', async () => {
     expect(await new MockGitDataSource().pull('inventory', 'feature/stock-reservations')).toEqual({
       message: 'Already up to date with origin/feature/stock-reservations',

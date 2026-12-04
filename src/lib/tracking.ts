@@ -105,29 +105,48 @@ export function trackingSentence(tracking: Tracking): string | null {
 }
 
 /**
+ * The header's note about the checked-out branch, in the three parts it is shown in. The header has little
+ * room, so the branch the note names gives way (it is cut short with an ellipsis) and the words around it stay.
+ */
+export interface HeaderNote {
+  tone: Tone
+  /** The words before the branch's name ('↑2 vs '); the whole note when it names no branch ('local only'). */
+  before: string
+  /** The branch the note names ('origin/main'), or '' when it names none. */
+  branch: string
+  /** The words after the name (' was deleted'), or ''. */
+  after: string
+}
+
+/** The note as one line: how it reads where there is room for all of it, and what its tooltip says. */
+export function noteText({ before, branch, after }: HeaderNote): string {
+  return `${before}${branch}${after}`
+}
+
+/**
  * What the header says beside the checked-out branch: its counts against the branch it is really
  * compared with ('↑2 ↓1 vs origin/main'), or the same words as its row. Null when there is nothing
  * to say: it is level with the branch of its own name, or the repository has no remote.
  */
-export function headerTracking(branch: LocalBranch, tracking: Tracking): TrackingNote | null {
+export function headerTracking(branch: LocalBranch, tracking: Tracking): HeaderNote | null {
   switch (tracking.kind) {
     case 'usual':
     case 'other':
       return comparedWith(branch, tracking.upstream, tracking.kind === 'other')
     case 'local-only':
-      return { text: 'local only', tone: 'muted' }
+      return { tone: 'muted', before: 'local only', branch: '', after: '' }
     case 'not-tracking':
-      return { text: `not tracking ${tracking.candidate}`, tone: 'muted' }
+      return { tone: 'muted', before: 'not tracking ', branch: tracking.candidate, after: '' }
     case 'deleted':
-      return { text: `${tracking.upstream} was deleted`, tone: 'warning' }
+      return { tone: 'warning', before: '', branch: tracking.upstream, after: ' was deleted' }
     case 'no-remote':
       return null
   }
 }
 
 /** The counts against the upstream. A branch level with an unusual upstream still says which. */
-function comparedWith(branch: LocalBranch, upstream: string, unusual: boolean): TrackingNote | null {
+function comparedWith(branch: LocalBranch, upstream: string, unusual: boolean): HeaderNote | null {
   const counts = syncLabel(branch)
-  if (counts) return { text: `${counts} vs ${upstream}`, tone: 'warning' }
-  return unusual ? { text: `tracks ${upstream}`, tone: 'muted' } : null
+  if (counts) return { tone: 'warning', before: `${counts} vs `, branch: upstream, after: '' }
+  return unusual ? { tone: 'muted', before: 'tracks ', branch: upstream, after: '' } : null
 }

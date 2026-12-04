@@ -53,7 +53,7 @@ export interface Commit {
 export interface TrackedBranch {
   /** The tracked branch, as the branch list names it ('origin/main'), whether or not it still exists. */
   name: string
-  /** A remote's branch, or (git allows it) another local branch of this repository. */
+  /** A remote's branch, or (git allows it) another local branch of this repository. Only this says which: a local branch may be called 'origin/main'. */
   kind: ListedBranch['kind']
   /** The tracked branch no longer exists. For a remote's branch that means deleted there, as of the last fetch. */
   gone: boolean

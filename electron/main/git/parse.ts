@@ -82,16 +82,22 @@ function parseTrack(track: string): { ahead: number; behind: number } {
 /**
  * What a local branch tracks, from its `%(upstream)` (a full ref, or '' when it tracks nothing) and its
  * `%(upstream:track)`. Git goes on naming an upstream that no longer exists, and says 'gone' of it.
+ *
+ * An upstream that isn't a local branch is a remote's. That is nearly always a remote-tracking branch
+ * (refs/remotes/origin/main, named 'origin/main' as in the branch list); a remote whose fetch refspec keeps
+ * its branches somewhere else is rare, and its branch is named by its ref, less 'refs/'. It is still said
+ * to be tracked, because Pull and Push do go to it.
  */
 function trackedBranch(upstreamRef: string, track: string): TrackedBranch | null {
+  if (!upstreamRef) return null
   const gone = track === TRACK_GONE
-  if (upstreamRef.startsWith(REMOTE_BRANCH_PREFIX)) {
-    return { name: upstreamRef.slice(REMOTE_BRANCH_PREFIX.length), kind: 'remote', gone }
-  }
   if (upstreamRef.startsWith(LOCAL_BRANCH_PREFIX)) {
     return { name: upstreamRef.slice(LOCAL_BRANCH_PREFIX.length), kind: 'local', gone }
   }
-  return null
+  const name = upstreamRef.startsWith(REMOTE_BRANCH_PREFIX)
+    ? upstreamRef.slice(REMOTE_BRANCH_PREFIX.length)
+    : upstreamRef.replace(/^refs\//, '')
+  return { name, kind: 'remote', gone }
 }
 
 /** `log -z --format=%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%D`: one NUL-terminated record per commit. */
@@ -276,7 +282,7 @@ export interface PushedRef {
 }
 
 /** The `PushedRef` flags the data source acts on. */
-export const PUSH_FLAG = { rejected: '!', upToDate: '=' } as const
+export const PUSH_FLAG = { rejected: '!', upToDate: '=', created: '*' } as const
 
 /** `push --porcelain` stdout: 'To <url>', then '<flag>\t<from>:<to>\t<summary>' per ref, then 'Done'. */
 export function parsePushPorcelain(stdout: string): PushedRef[] {

@@ -434,6 +434,23 @@ test('at the smallest desktop size the whole window fits without page scroll', a
   await expect(status(page)).toBeInViewport()
 })
 
+test('at the smallest desktop size the header stays one row: the branch its note names is cut short, the words are not', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  const note = header(page).getByTestId('header-sync')
+  await expect(note).toHaveText('↑2 vs origin/feature/stock-reservations')
+  await expect(note).toHaveAttribute('title', '↑2 vs origin/feature/stock-reservations')
+
+  // One row: Push is beside the checked-out branch, not on a row of its own under it.
+  const branch = (await header(page).getByTestId('header-branch').boundingBox())!
+  const push = (await header(page).getByRole('button', { name: 'Push' }).boundingBox())!
+  expect(push.y).toBeLessThan(branch.y + branch.height)
+
+  const named = note.getByTestId('header-sync-branch')
+  expect(await named.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  // Room for a few letters and the ellipsis, so it never reads as a stray character.
+  expect((await named.boundingBox())!.width).toBeGreaterThanOrEqual(20)
+})
+
 test('at the smallest desktop size the diff stays on screen and a long history scrolls inside its pane', async ({ page }) => {
   await page.setViewportSize(SMALLEST_DESKTOP)
   await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })

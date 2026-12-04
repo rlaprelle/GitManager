@@ -7,7 +7,16 @@ import { errorMessage } from '../../../src/lib/errorMessage'
 import { layoutLanes, primaryBranchTip } from '../../../src/lib/laneLayout'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import { divergedMessage } from '../../../src/lib/merge'
-import { fetchedMessage, publishedMessage, pulledMessage, pushedMessage, remoteChanges } from '../../../src/lib/remoteOperations'
+import {
+  fetchedMessage,
+  noUpstreamRefusal,
+  publishedMessage,
+  pulledMessage,
+  pushedMessage,
+  recreatedMessage,
+  remoteChanges,
+  upstreamGoneRefusal,
+} from '../../../src/lib/remoteOperations'
 import { usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
@@ -379,8 +388,8 @@ export class GitCliDataSource implements GitDataSource {
 
   /**
    * Pushes a branch to its upstream, by explicit refspec so push.default can't send it anywhere
-   * else; never forced. A branch without an upstream is published to origin (or the only
-   * remote) and tracks it from then on.
+   * else; never forced. An upstream that was deleted is made again. A branch without an upstream
+   * is published to origin (or the only remote) and tracks it from then on.
    */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const folder = await this.folderOf(repoId)
@@ -391,6 +400,8 @@ export class GitCliDataSource implements GitDataSource {
     const pushing = await commitsToPush(folder, branch, upstream)
     const refspec = `${localBranchRef(branch)}:${upstream.remoteRef}`
     const pushed = await pushRef(folder, { remote: upstream.remote, refspec, branch, upstreamName: upstream.name })
+    // The remote says whether the branch was made: one that had gone here may be back there since the last fetch.
+    if (upstream.gone && pushed.flag === PUSH_FLAG.created) return { message: recreatedMessage(branch, upstream.name) }
     return { message: pushedMessage(pushed.flag === PUSH_FLAG.upToDate ? 0 : pushing, upstream.name) }
   }
 
@@ -674,10 +685,10 @@ async function assertCheckedOut(folder: string, branch: string): Promise<void> {
 /** The branch's upstream after fetching its remote (an upstream in this repository needs no fetch). */
 async function fetchedUpstreamOf(folder: string, branch: string): Promise<Upstream> {
   const upstream = await upstreamOf(folder, branch)
-  if (!upstream) throw new GitError(`${branch} has no upstream branch to pull from`)
+  if (!upstream) throw new GitError(noUpstreamRefusal(branch))
   if (upstream.remote !== THIS_REPOSITORY) await fetchKeepingLastFetch(folder, ['--prune', '--quiet', '--', upstream.remote])
   const fetched = await upstreamOf(folder, branch)
-  if (!fetched || fetched.gone) throw new GitError(`${upstream.name} no longer exists on ${upstream.remote}`)
+  if (!fetched || fetched.gone) throw new GitError(upstreamGoneRefusal(upstream.name, upstream.remote))
   return fetched
 }
 

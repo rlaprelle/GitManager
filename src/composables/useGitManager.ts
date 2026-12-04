@@ -20,7 +20,7 @@ import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
-import { type TrackingNote, headerTracking, trackingOf } from '@/lib/tracking'
+import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { useDeleteFlow } from './deleteFlow'
 import { latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
@@ -160,7 +160,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * What the header says beside the checked-out branch: '↑2 vs origin/main', or why it has no counts
    * ('local only'). Null when there is nothing to say, or no branch is checked out.
    */
-  const headerSync = computed<TrackingNote | null>(() => {
+  const headerSync = computed<HeaderNote | null>(() => {
     const local = branches.value.local.find((b) => b.name === currentBranch.value)
     return local ? headerTracking(local, trackingOf(local, branches.value)) : null
   })

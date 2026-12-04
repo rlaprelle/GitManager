@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { fetchedMessage, publishedMessage, pulledMessage, pushedMessage, remoteChanges } from '../remoteOperations'
+import {
+  fetchedMessage,
+  noUpstreamRefusal,
+  publishedMessage,
+  pulledMessage,
+  pushedMessage,
+  recreatedMessage,
+  remoteChanges,
+  upstreamGoneRefusal,
+} from '../remoteOperations'
 
 const branch = (name: string, tipHash: string) => ({ name, tipHash })
 
@@ -40,5 +49,14 @@ describe('pull and push wording', () => {
 
   it('says where a published branch went and what it tracks now', () => {
     expect(publishedMessage('feature/x', 'origin')).toBe('Published feature/x to origin; it now tracks origin/feature/x')
+  })
+
+  it('says a push made a deleted branch again', () => {
+    expect(recreatedMessage('feature/x', 'origin/feature/x')).toBe('Pushed feature/x, creating origin/feature/x again')
+  })
+
+  it('says why a branch can’t be pulled: it tracks nothing, or what it tracks has gone', () => {
+    expect(noUpstreamRefusal('feature/x')).toBe('feature/x has no upstream branch to pull from')
+    expect(upstreamGoneRefusal('origin/feature/x', 'origin')).toBe('origin/feature/x no longer exists on origin')
   })
 })

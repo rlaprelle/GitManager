@@ -499,6 +499,22 @@ export function describeGitDataSourceContract(
       expect(remote.find((branch) => branch.name === 'origin/topic')?.tipHash).toBe(pushed.tipHash)
     })
 
+    it('makes a deleted remote branch again when the branch that tracks it is pushed', async () => {
+      const subject = await createCheckoutSubject()
+      const localName = subject.remoteOnly.slice('origin/'.length)
+      await subject.source.checkout(subject.repoId, { remote: subject.remoteOnly })
+      const { branch, tipHash } = await subject.source.previewDelete(subject.repoId, { kind: 'remote', name: subject.remoteOnly })
+      await subject.source.deleteBranch(subject.repoId, { branch, tipHash })
+      expect((await localBranch(subject, localName)).upstream).toMatchObject({ name: subject.remoteOnly, gone: true })
+
+      expect(await subject.source.push(subject.repoId, localName)).toEqual({
+        message: `Pushed ${localName}, creating ${subject.remoteOnly} again`,
+      })
+      expect(await localBranch(subject, localName)).toMatchObject({ ahead: 0, behind: 0, upstream: { name: subject.remoteOnly, gone: false } })
+      const { remote } = await subject.source.getBranches(subject.repoId)
+      expect(remote.find((candidate) => candidate.name === subject.remoteOnly)?.tipHash).toBe(tipHash)
+    })
+
     it('pulls only the checked-out branch, and pushes only a branch it has', async () => {
       const subject = await createCheckoutSubject()
       const current = (await repositoryOf(subject)).currentBranch!

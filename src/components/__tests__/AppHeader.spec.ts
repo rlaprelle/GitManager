@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { TrackingNote } from '@/lib/tracking'
+import type { HeaderNote } from '@/lib/tracking'
 import type { RepositoryOperation } from '@/services/GitDataSource'
 import AppHeader from '../AppHeader.vue'
 
@@ -11,9 +11,11 @@ interface HeaderOptions {
   canMerge?: boolean
 }
 
-const AHEAD: TrackingNote = { text: '↑2 vs origin/main', tone: 'warning' }
+const AHEAD: HeaderNote = { tone: 'warning', before: '↑2 vs ', branch: 'origin/main', after: '' }
+const LOCAL_ONLY: HeaderNote = { tone: 'muted', before: 'local only', branch: '', after: '' }
+const DELETED: HeaderNote = { tone: 'warning', before: '', branch: 'origin/main', after: ' was deleted' }
 
-function mountHeader(sync: TrackingNote | null = AHEAD, more: HeaderOptions = {}) {
+function mountHeader(sync: HeaderNote | null = AHEAD, more: HeaderOptions = {}) {
   return mount(AppHeader, { props: { repoName: 'inventory-service', currentBranch: 'main', sync, ...more } })
 }
 
@@ -34,11 +36,18 @@ describe('AppHeader', () => {
   })
 
   it('says a plain fact in the muted colour, and keeps the warning colour for what wants a look', () => {
-    expect(sync(mountHeader({ text: 'local only', tone: 'muted' })).classes()).toContain('text-gm-muted')
-    const deleted = sync(mountHeader({ text: 'origin/main was deleted', tone: 'warning' }))
+    expect(sync(mountHeader(LOCAL_ONLY)).classes()).toContain('text-gm-muted')
+    const deleted = sync(mountHeader(DELETED))
     expect(deleted.text()).toBe('origin/main was deleted')
     expect(deleted.classes()).toContain('text-gm-warn')
     expect(deleted.classes()).not.toContain('text-gm-muted')
+  })
+
+  it('lets only the branch it names be cut short, and has the whole note as its tooltip', () => {
+    const deleted = sync(mountHeader(DELETED))
+    expect(deleted.findAll('.truncate').map((part) => part.text())).toEqual(['origin/main'])
+    expect(deleted.attributes('title')).toBe('origin/main was deleted')
+    expect(sync(mountHeader(LOCAL_ONLY)).attributes('title')).toBe('local only')
   })
 
   it('shows only the operations the host offers', () => {
