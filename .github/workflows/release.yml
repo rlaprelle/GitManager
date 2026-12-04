@@ -14,16 +14,19 @@
 # a token that can make a release must never be within reach of code the project didn't write: npm ci
 # runs the install scripts of every package in the dependency tree, and the tests and the build run
 # those packages. So a job either runs code, with a token that can only read, or holds the token that
-# can write and runs nothing but gh:
+# can write and runs only gh (and, in the last job, GitHub's own download of the build's files):
 #
 #   version     works out the version from the tags                        reads
 #   unreleased  checks that no release, a draft included, has it yet       writes (gh only)
 #   build       installs, tests, builds the installer                      reads
-#   release     makes the draft from the files that build handed over      writes (gh only)
+#   release     checks again, then makes the draft from build's files      writes (gh only)
 #
 # Keep it that way: no checkout, npm or node in a job with `contents: write`. Splitting by step instead
 # (one job, the token given only to the gh steps) would not do: the job's token is on the machine for
 # the whole job, where a package running as the same user could find it.
+#
+# What the split can't do: the build still decides what is in the installer. A package gone bad could
+# spoil the draft's files, but it can no longer publish anything, or touch a release or a tag, itself.
 name: Release
 
 on:
@@ -109,6 +112,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
+          # An empty tag would match no release, and pass.
+          if (-not $env:TAG) { throw "The version job gave no tag" }
           # Captured first: a listing that failed prints nothing, which would read as free.
           $releaseTags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
           if ($LASTEXITCODE -ne 0) { throw "Couldn't list the releases" }
@@ -126,7 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # The checkout would otherwise leave its token in .git/config, for every later step to use.
+          # The checkout would otherwise keep its token on the machine, for every later step to use.
           persist-credentials: false
 
       - uses: actions/setup-node@v7
@@ -140,7 +145,10 @@ jobs:
       # package.json's), and the installer and latest.yml are named from it. Nothing is committed.
       - name: Give this run's package.json the version
         shell: pwsh
-        run: npm version $env:VERSION --no-git-tag-version
+        run: |
+          # Given no version, npm would print the present one and call that a success.
+          if (-not $env:VERSION) { throw "The version job gave no version" }
+          npm version $env:VERSION --no-git-tag-version
 
       - run: npx playwright install chromium
 
@@ -169,9 +177,13 @@ jobs:
             release/GitManager-Setup-${{ env.VERSION }}.exe.blockmap
             release/latest.yml
           if-no-files-found: error
+          # A run started over ("Re-run all jobs") hands over its own build, not the one before it.
+          overwrite: true
           # The installer is compressed already.
           compression-level: 0
-          # Only the next job wants it; the release is where the installer is kept.
+          # Only the next job wants it; the release is where the installer is kept. Until it expires it
+          # can be downloaded from the run's page, also after a run that failed: it is a build of main,
+          # never an update, since installed apps look only at published releases.
           retention-days: 1
 
   release:
@@ -198,6 +210,17 @@ jobs:
         run: |
           $version = $env:VERSION
           $tag = $env:TAG
+          if (-not $version -or -not $tag) { throw "The version job gave no version" }
+          # Asked again, here: "Re-run failed jobs" runs this job without the two that checked, and
+          # a first attempt that failed halfway may have left its draft. gh would add a second one.
+          $releaseTags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't list the releases" }
+          if ($releaseTags -contains $tag) {
+            throw "A release for $tag already exists (an unpublished draft). Publish or delete it, then start a new run."
+          }
+          $tagged = @(gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't check GitHub for $tag" }
+          if ($tagged -contains "refs/tags/$tag") { throw "$tag has been tagged since this run started. Start a new run." }
           # No checkout here, so gh is told which repository. The target is the commit every job of
           # this run checked out, and so the one that was tested.
           gh release create $tag --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA `

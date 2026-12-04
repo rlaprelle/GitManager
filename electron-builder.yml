@@ -1,5 +1,5 @@
 # Windows-only installer for Git Manager. `npm run dist` builds it locally; the
-# release workflow (.github/workflows/release.yml) builds and publishes it.
+# release workflow (.github/workflows/release.yml) builds it and makes the draft release.
 # Unsigned for now: SmartScreen shows "Windows protected your PC" on downloaded
 # copies until we pay for a code-signing certificate.
 
