@@ -41,8 +41,9 @@ updates:
           - version-update:semver-major
           - version-update:semver-minor
 
-      # These five move to a new major version together, by hand, once electron-vite supports the new
-      # Vite: until then the desktop build can't use it.
+      # A new major version of Vite waits until electron-vite supports it: until then the desktop build
+      # can't use it. The five are then raised together, by hand, since each one's major version goes
+      # with Vite's.
       - dependency-name: vite
         update-types:
           - version-update:semver-major

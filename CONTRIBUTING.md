@@ -156,11 +156,11 @@ It arrives as a Dependabot alert, the day it is published, with no pull request:
 
 For a package that `package.json` names, raise its version there. For an indirect one, `npm update <package>` moves it as far as the packages that use it allow, and changes only `package-lock.json`. If none of the versions they allow has the fix, an `overrides` entry in `package.json` forces one that does. `npm audit` then says whether the fix is in.
 
-An override is a debt: it puts a package under code that never asked for that version. Check what uses the package by hand (for the installer's builder, `npm run dist`), and delete the entry once `npm ls <package>` shows the fixed version without it. `tar` has one today: `electron-builder`'s packages ask for `tar` 7, and every 7 has a known vulnerability.
+An override is a debt: it puts a package under code that never asked for that version, and nothing says when it has stopped being needed. So check by hand what uses the package (for the installer's builder, `npm run dist`). And whenever a pull request raises one of the packages that use it, try without the entry: delete it, run `npm install`, and keep the deletion if `npm audit` lists nothing new. `tar` has one today: `electron-builder`'s packages ask for `tar` 7, and every 7 has a known vulnerability.
 
 ### A major version of Electron
 
 It is taken every time, in the sprint its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
 
-1. **The installed build.** On the pull request's branch, run `npm run dist` and install what it leaves in `release\`. The app starts, opens a repository and shows its history, and Ctrl+R and Ctrl+Shift+I do nothing.
+1. **The installed build.** On the pull request's branch, run `npm run dist` and install what it leaves in `release\`. It replaces the copy you have installed, and uses the same list of repositories. Check that the app starts, opens a repository and shows its history, and that Ctrl+R and Ctrl+Shift+I do nothing. Being version `0.0.0-dev`, it soon offers to update to the newest release, which has the old Electron: leave **Restart now** alone until you have finished. Pressing it then puts the released app back.
 2. **The update.** The next release is the first with the new Electron. With the release before it installed, publish the new one and start the installed app: the status bar offers **Restart now**, and the app comes back as the new version.
