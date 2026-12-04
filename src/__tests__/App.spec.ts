@@ -773,6 +773,32 @@ describe('App', () => {
       expect(newBranchDialog(refusing).attributes('open')).toBeUndefined()
     })
 
+    it('splits remote branches by the remotes’ real names, in the list and in the dialog', async () => {
+      stubDialogs()
+      const source = new MockGitDataSource()
+      const getBranches = source.getBranches.bind(source)
+      source.getBranches = async (repoId) => {
+        const branches = await getBranches(repoId)
+        const tipHash = branches.remote[0]!.tipHash
+        const teamSub = [{ name: 'team/sub/main', tipHash }, { name: 'team/sub/topic', tipHash }]
+        return { ...branches, remote: [...branches.remote, ...teamSub], remotes: [...branches.remotes, 'team/sub'] }
+      }
+      const wrapper = await mountApp(source)
+      expect(wrapper.get('nav').text()).toContain('Remote · origin, team/sub')
+
+      // team/sub/main is main's, which is here already; team/sub/topic would check out as topic.
+      await branchRow(wrapper, 'team/sub/main').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('nav button').some((button) => button.text() === 'Checkout')).toBe(false)
+      await branchRow(wrapper, 'team/sub/topic').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('nav button').some((button) => button.text() === 'Checkout')).toBe(true)
+
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      await newBranchDialog(wrapper).get('input[type="text"]').setValue('topic')
+      expect(newBranchDialog(wrapper).text()).toContain('team/sub/topic already exists: check it out to work on it')
+    })
+
     it('offers New branch only on a host that creates branches', async () => {
       const without = mount(App, {
         props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },

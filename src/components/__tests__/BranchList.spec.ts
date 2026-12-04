@@ -117,7 +117,13 @@ describe('BranchList', () => {
       { name: 'upstream/main', tipHash: 'a'.repeat(40) },
       { name: 'origin/main', tipHash: 'b'.repeat(40) },
     ]
-    expect(mountList('main', { remoteBranches }).text()).toContain('Remote · upstream, origin')
+    expect(mountList('main', { remoteBranches, remotes: ['origin', 'upstream'] }).text()).toContain('Remote · upstream, origin')
+  })
+
+  it('names a remote whose name has a slash in it whole, and leaves out a remote with no branches here', () => {
+    const remoteBranches = [{ name: 'team/sub/feature', tipHash: 'a'.repeat(40) }]
+    const heading = mountList('main', { remoteBranches, remotes: ['origin', 'team/sub'] }).get('h3:last-of-type')
+    expect(heading.text()).toBe('Remote · team/sub')
   })
 
   it('tags the checked-out branch with HEAD and its sync state', () => {

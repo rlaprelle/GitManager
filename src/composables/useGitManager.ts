@@ -627,7 +627,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   function askToLeaveCommits({ target, branch }: CheckoutRequest, commitsLeft: number): void {
-    pendingCheckout.value = { target, branch, destination: destinationOf(target), commitsLeft }
+    pendingCheckout.value = { target, branch, destination: destinationOf(target, branches.value.remotes), commitsLeft }
     // The dialog that opens asks the question; this is its line in the commentary.
     report.info(`Switching to ${branch} would leave ${pluralize(commitsLeft, 'commit', 'commits')} on no branch`)
   }

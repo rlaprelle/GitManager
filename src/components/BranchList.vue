@@ -95,7 +95,12 @@ function pressLocalDelete(branch: LocalBranch): void {
 const deleteLabel = (kind: ListedBranch['kind'], name: string) =>
   props.deleting?.kind === kind && props.deleting.name === name ? `Deleting ${name}…` : `Delete ${name}`
 
-const remoteNames = computed(() => remoteNamesOf(props.remoteBranches).join(', '))
+/**
+ * The heading over the remote branches names the remotes they come from, by the repository's real remote names
+ * ('team/sub', not 'team'). A remote with no branch here yet is left out: the heading labels the rows beneath it,
+ * and it doesn't show at all when there are none, so naming such a remote would promise rows that aren't there.
+ */
+const remoteNames = computed(() => remoteNamesOf(props.remoteBranches, props.remotes).join(', '))
 
 /**
  * Each local branch with what its row says about tracking: a mark where its counts would be ('local only'),

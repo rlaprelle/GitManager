@@ -1,18 +1,20 @@
 /**
- * A remote branch's remote and branch ('origin/feature/x' → origin, feature/x). The UI doesn't
- * know the remotes' names, so it takes the first segment as the remote; null when either part
- * is empty. Only for what the UI shows: the data source checks names against git's own list.
+ * A remote branch's remote and branch ('origin/feature/x' → origin, feature/x), by the repository's
+ * remotes. A remote's name may hold a slash ('team/sub'), so the longest remote the name starts with
+ * owns it ('team/sub/feature' → team/sub, feature). Null when no listed remote owns the branch, or
+ * nothing follows the remote.
  */
-export function splitRemoteBranch(remoteBranch: string): { remote: string; branch: string } | null {
-  const slash = remoteBranch.indexOf('/')
-  if (slash <= 0 || slash === remoteBranch.length - 1) return null
-  return { remote: remoteBranch.slice(0, slash), branch: remoteBranch.slice(slash + 1) }
+export function splitRemoteBranch(remoteBranch: string, remotes: string[]): { remote: string; branch: string } | null {
+  const owner = remotes
+    .filter((remote) => remoteBranch.startsWith(`${remote}/`) && remoteBranch.length > remote.length + 1)
+    .sort((a, b) => b.length - a.length)[0]
+  return owner === undefined ? null : { remote: owner, branch: remoteBranch.slice(owner.length + 1) }
 }
 
 /** The remotes the branches come from, each once, in the order the list shows them. */
-export function remoteNamesOf(remoteBranches: { name: string }[]): string[] {
-  const remotes = remoteBranches.map((branch) => splitRemoteBranch(branch.name)?.remote)
-  return [...new Set(remotes.filter((remote) => remote !== undefined))]
+export function remoteNamesOf(remoteBranches: { name: string }[], remotes: string[]): string[] {
+  const owners = remoteBranches.map((branch) => splitRemoteBranch(branch.name, remotes)?.remote)
+  return [...new Set(owners.filter((remote) => remote !== undefined))]
 }
 
 export type RefKind = 'head' | 'remote' | 'local'

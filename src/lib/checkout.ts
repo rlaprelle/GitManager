@@ -1,4 +1,4 @@
-import type { BranchLists, CheckoutTarget } from '@/types/git'
+import type { Branches, CheckoutTarget } from '@/types/git'
 import { pluralize } from './format'
 import { splitRemoteBranch } from './refs'
 
@@ -23,35 +23,31 @@ export function withHookFailure(message: string, complaint: string | null): stri
 
 /**
  * The local branch a remote branch checks out as: its name without the remote's
- * ('origin/feature/x' → 'feature/x'). Remote names may contain '/', so the longest match wins.
- * Null when no listed remote owns the branch.
+ * ('origin/feature/x' → 'feature/x'). Remote names may contain '/', so the longest match wins
+ * (`splitRemoteBranch`). Null when no listed remote owns the branch.
  */
 export function localNameOf(remoteBranch: string, remotes: string[]): string | null {
-  const owner = remotes
-    .filter((remote) => remoteBranch.startsWith(`${remote}/`) && remoteBranch.length > remote.length + 1)
-    .sort((a, b) => b.length - a.length)[0]
-  return owner === undefined ? null : remoteBranch.slice(owner.length + 1)
-}
-
-/** The branch a checkout ends on, by the same first-segment rule as remotesToCheckOut. */
-export function destinationOf(target: CheckoutTarget): string {
-  return 'local' in target ? target.local : (withoutRemote(target.remote) ?? target.remote)
+  return splitRemoteBranch(remoteBranch, remotes)?.branch ?? null
 }
 
 /**
- * The remote branches the sidebar offers to check out: those with no local branch of their
- * name. This only decides which buttons show, and the data source checks the target properly.
+ * The branch a checkout ends on: a local target's name, or the local branch a remote one checks out as.
+ * A remote branch no listed remote owns keeps its whole name (the data source refuses it anyway).
  */
-export function remotesToCheckOut({ local, remote }: BranchLists): string[] {
+export function destinationOf(target: CheckoutTarget, remotes: string[]): string {
+  return 'local' in target ? target.local : (localNameOf(target.remote, remotes) ?? target.remote)
+}
+
+/**
+ * The remote branches the sidebar offers to check out: those with no local branch of the name they
+ * would check out as. This only decides which buttons show, and the data source checks the target properly.
+ */
+export function remotesToCheckOut({ local, remote, remotes }: Branches): string[] {
   const localNames = new Set(local.map((branch) => branch.name))
   return remote
     .map((branch) => branch.name)
     .filter((name) => {
-      const localName = withoutRemote(name)
+      const localName = localNameOf(name, remotes)
       return localName !== null && !localNames.has(localName)
     })
-}
-
-function withoutRemote(remoteBranch: string): string | null {
-  return splitRemoteBranch(remoteBranch)?.branch ?? null
 }

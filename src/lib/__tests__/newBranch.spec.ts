@@ -3,6 +3,7 @@ import type { BranchLists } from '@/types/git'
 import { branchNameProblem, createdBranchMessage, startLabel } from '../newBranch'
 
 const HASH = '0123456789abcdef0123456789abcdef01234567'
+const REMOTES = ['origin']
 
 const branches: BranchLists = {
   local: [
@@ -20,12 +21,12 @@ const branches: BranchLists = {
 describe('branchNameProblem', () => {
   it('accepts a new name, slashes and all', () => {
     for (const name of ['topic', 'feature/new-search', 'release/2.5', 'fix_42', 'a.b', 'feature/login2']) {
-      expect(branchNameProblem(name, branches), name).toBeNull()
+      expect(branchNameProblem(name, branches, REMOTES), name).toBeNull()
     }
   })
 
   it('asks for a name when there is none', () => {
-    expect(branchNameProblem('', branches)).toBe('Enter a name for the branch')
+    expect(branchNameProblem('', branches, REMOTES)).toBe('Enter a name for the branch')
   })
 
   it.each([
@@ -54,37 +55,32 @@ describe('branchNameProblem', () => {
     ['x.lock/y', 'no part of it may end with .lock'],
     ['ends.', 'it can’t end with .'],
   ])('refuses %j, as git would: %s', (name, reason) => {
-    expect(branchNameProblem(name, branches)).toBe(`"${name}" can’t be a branch name: ${reason}`)
+    expect(branchNameProblem(name, branches, REMOTES)).toBe(`"${name}" can’t be a branch name: ${reason}`)
   })
 
   it('refuses a local branch’s name, whatever its case (Windows keeps branches as files)', () => {
-    expect(branchNameProblem('main', branches)).toBe('A local branch main already exists')
-    expect(branchNameProblem('Feature/Login', branches)).toBe('A local branch feature/login already exists')
+    expect(branchNameProblem('main', branches, REMOTES)).toBe('A local branch main already exists')
+    expect(branchNameProblem('Feature/Login', branches, REMOTES)).toBe('A local branch feature/login already exists')
   })
 
   it('refuses a remote branch’s whole name, which a local branch would be taken for', () => {
-    expect(branchNameProblem('origin/main', branches)).toBe(
+    expect(branchNameProblem('origin/main', branches, REMOTES)).toBe(
       'origin/main is a remote branch: a local branch of that name would be taken for it',
     )
-    expect(branchNameProblem('Origin/Release/2.4', branches)).toBe(
+    expect(branchNameProblem('Origin/Release/2.4', branches, REMOTES)).toBe(
       'origin/release/2.4 is a remote branch: a local branch of that name would be taken for it',
     )
   })
 
   it('refuses a remote branch’s name without its remote, pointing to the remote branch', () => {
-    expect(branchNameProblem('release/2.4', branches)).toBe('origin/release/2.4 already exists: check it out to work on it')
-    expect(branchNameProblem('RELEASE/2.4', branches)).toBe('origin/release/2.4 already exists: check it out to work on it')
+    expect(branchNameProblem('release/2.4', branches, REMOTES)).toBe('origin/release/2.4 already exists: check it out to work on it')
+    expect(branchNameProblem('RELEASE/2.4', branches, REMOTES)).toBe('origin/release/2.4 already exists: check it out to work on it')
   })
 
   describe('where a remote’s name has a slash in it', () => {
     const onTeamSub: BranchLists = { local: [], remote: [{ name: 'team/sub/main', tipHash: HASH }] }
 
-    it('guesses the remote from the first segment when it isn’t told the remotes, as the dialog isn’t', () => {
-      expect(branchNameProblem('sub/main', onTeamSub)).toBe('team/sub/main already exists: check it out to work on it')
-      expect(branchNameProblem('main', onTeamSub)).toBeNull()
-    })
-
-    it('goes by the remotes’ real names when it is told them, as a data source is', () => {
+    it('goes by the remotes’ real names: team/sub/main is a twin of main, not of sub/main', () => {
       expect(branchNameProblem('main', onTeamSub, ['origin', 'team/sub'])).toBe('team/sub/main already exists: check it out to work on it')
       expect(branchNameProblem('sub/main', onTeamSub, ['origin', 'team/sub'])).toBeNull()
     })
@@ -95,10 +91,10 @@ describe('branchNameProblem', () => {
   })
 
   it('refuses a name that would make a branch a folder of another, or the other way round', () => {
-    expect(branchNameProblem('main/next', branches)).toBe(
+    expect(branchNameProblem('main/next', branches, REMOTES)).toBe(
       'main/next can’t exist alongside main: git keeps branches as files, and one would be a folder',
     )
-    expect(branchNameProblem('Feature', branches)).toBe(
+    expect(branchNameProblem('Feature', branches, REMOTES)).toBe(
       'Feature can’t exist alongside feature/login: git keeps branches as files, and one would be a folder',
     )
   })

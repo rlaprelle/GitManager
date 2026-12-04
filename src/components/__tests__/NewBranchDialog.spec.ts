@@ -34,6 +34,7 @@ type Props = Partial<{
   creating: boolean
   error: string | null
   branches: BranchLists
+  remotes: string[]
   commits: Commit[]
   currentBranch: string
   selectedCommit: string | null
@@ -47,6 +48,7 @@ async function mountDialog(props: Props = {}) {
       creating: false,
       error: null,
       branches: BRANCHES,
+      remotes: ['origin'],
       commits: COMMITS,
       currentBranch: 'main',
       selectedCommit: 'bbbbbbb2222',
@@ -215,6 +217,16 @@ describe('NewBranchDialog', () => {
     await nameInput(wrapper).setValue('my-branch')
     expect(nameInput(wrapper).attributes('aria-invalid')).toBe('false')
     expect(button(wrapper, 'Create branch').attributes('disabled')).toBeUndefined()
+  })
+
+  it('splits a remote branch’s name by the remotes it is given, so team/sub/feature is a twin of feature', async () => {
+    const branches: BranchLists = { local: BRANCHES.local, remote: [{ name: 'team/sub/feature', tipHash: 'ccccccc3333' }] }
+    const wrapper = await mountDialog({ branches, remotes: ['origin', 'team/sub'] })
+
+    await nameInput(wrapper).setValue('feature')
+    expect(wrapper.text()).toContain('team/sub/feature already exists: check it out to work on it')
+    await nameInput(wrapper).setValue('sub/feature')
+    expect(nameInput(wrapper).attributes('aria-invalid')).toBe('false')
   })
 
   it('asks for a name once Create is pressed without one, and after one is typed and cleared', async () => {
