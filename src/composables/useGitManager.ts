@@ -35,8 +35,9 @@ export const HISTORY_LIMIT = 200
 
 /**
  * How long the arrow keys must rest on a commit or a file before it is read: long enough that a key held
- * down, which repeats some thirty times a second, reads only the row it stops on, and short enough that
- * a single press doesn't feel held back.
+ * down, which repeats some thirty times a second, reads none of the rows it passes, and short enough that
+ * a single press doesn't feel held back. (A held key reads two rows, not one: the first, because a keyboard
+ * waits longer than this before it starts to repeat, and the one it stops on.)
  */
 export const KEYS_REST_MS = 100
 
@@ -288,7 +289,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /**
    * Loads the selected commit's files, then the selected file's diff. The files pane says it is loading
    * at once; with `'when-keys-stop'` the commit is read only if it is still the selected one once the
-   * arrow keys have rested, so holding a key through fifty commits reads one.
+   * arrow keys have rested, so a key held down through fifty commits doesn't read the ones it passes.
    */
   async function openCommit(timing: LoadTiming = 'at-once'): Promise<void> {
     const repo = repository.value

@@ -2,6 +2,7 @@ import { type Locator, type Page, expect, test } from '@playwright/test'
 import {
   contentSecurityPolicy,
   foreignResourceUrls,
+  historyRowClearance,
   injectionAttempts,
   policyViolationsOnReload,
   primaryFontsLoaded,
@@ -13,6 +14,9 @@ const status = (page: Page) => page.locator('footer [role="status"]')
 const header = (page: Page) => page.locator('header')
 const diffViewer = (page: Page) => page.getByRole('region', { name: 'Diff viewer' })
 const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Repositories and branches' })
+
+// The desktop app's minimum window content size (electron/main/index.ts).
+const SMALLEST_DESKTOP = { width: 1024, height: 640 }
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
@@ -474,18 +478,16 @@ test.describe('moving through the history and the changed files with the keyboar
 
   test('a commit the keys move up to is never left under the column headings', async ({ page }) => {
     await page.setViewportSize(SMALLEST_DESKTOP)
-    const history = page.getByRole('region', { name: 'Commit graph' })
     const rows = commits(page).getByRole('option')
     await rows.first().focus()
     await page.keyboard.press('End')
-    await expect(rows.last()).toBeInViewport({ ratio: 1 })
+    await expect(rows.last()).toBeFocused()
+    expect(await historyRowClearance(rows.last()), 'the last row is in sight').toBeGreaterThanOrEqual(-1)
 
     for (let index = 8; index >= 0; index--) {
       await page.keyboard.press('ArrowUp')
       await expect(rows.nth(index)).toBeFocused()
-      const headings = (await history.getByText('Description', { exact: true }).boundingBox())!
-      const row = (await rows.nth(index).boundingBox())!
-      expect(row.y, `row ${index} starts under the headings`).toBeGreaterThanOrEqual(headings.y + headings.height - 1)
+      expect(await historyRowClearance(rows.nth(index)), `row ${index} is in sight, under the headings`).toBeGreaterThanOrEqual(-1)
     }
   })
 
@@ -577,9 +579,6 @@ test('at phone width the panes stack without horizontal page scroll', async ({ p
   const historyBox = await page.getByRole('region', { name: 'Commit graph' }).boundingBox()
   expect(historyBox!.y).toBeGreaterThan(navBox!.y + navBox!.height - 1)
 })
-
-// The desktop app's minimum window content size (electron/main/index.ts).
-const SMALLEST_DESKTOP = { width: 1024, height: 640 }
 
 test('at the smallest desktop size the whole window fits without page scroll', async ({ page }) => {
   await page.setViewportSize(SMALLEST_DESKTOP)

@@ -24,6 +24,7 @@ import {
 import {
   contentSecurityPolicy,
   foreignResourceUrls,
+  historyRowClearance,
   injectionAttempts,
   policyViolationsOnReload,
   primaryFontsLoaded,
@@ -683,14 +684,14 @@ test('the keyboard moves through a long history a row or a screenful at a time, 
   expect(landedOn - 1).toBeGreaterThan(1)
   expect(landedOn - 1).toBeLessThanOrEqual(visibleRows)
   await expect(rows.nth(landedOn)).toBeFocused()
-  await expect(rows.nth(landedOn)).toBeInViewport({ ratio: 1 })
+  expect(await historyRowClearance(rows.nth(landedOn)), 'the row a page ends on is in sight').toBeGreaterThanOrEqual(-1)
   await expect(diffViewer()).toContainText(`· Commit ${230 - landedOn}`)
   await window.keyboard.press('PageUp')
   await expect(rows.nth(1)).toBeFocused()
 
   await window.keyboard.press('End')
   await expect(rows.nth(199)).toBeFocused()
-  await expect(rows.nth(199)).toBeInViewport({ ratio: 1 })
+  expect(await historyRowClearance(rows.nth(199)), 'the last row is in sight').toBeGreaterThanOrEqual(-1)
   await expect(diffViewer()).toContainText('· Commit 31')
 
   // The button is not a row: the arrow keys stop at the last commit, and Tab goes on to it.
@@ -702,7 +703,8 @@ test('the keyboard moves through a long history a row or a screenful at a time, 
   await expect(rows).toHaveCount(230)
   // The commit the keys were on is still the selected one, and the list goes on from it.
   expect(await selectedRow()).toBe(199)
-  await rows.nth(199).focus()
+  await window.keyboard.press('Shift+Tab')
+  await expect(rows.nth(199)).toBeFocused()
   await window.keyboard.press('ArrowDown')
   await expect(rows.nth(200)).toBeFocused()
   await expect(diffViewer()).toContainText('· Commit 30')
