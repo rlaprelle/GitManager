@@ -1,0 +1,90 @@
+# Drives the app through its screen on every pull request into dev or main: the browser suite on the
+# sample data, and the desktop suite on the built Electron app with real git. A change that breaks the
+# screen is then found before it merges, not weeks later when a release is cut (release.yml runs both
+# suites too).
+#
+# Two jobs, so that each suite is a check of its own and a failure says which one broke. No pull request
+# is left out for the files it changes: a required check that never starts would hold it for ever.
+#
+# Nothing is retried, here or in the Playwright configs, so a test that fails only now and then fails
+# its check. CONTRIBUTING.md says what to do about one. A failed run keeps its report, traces and
+# screenshots as an artifact on the run's page.
+#
+# On Windows, like the other checks: the app is Windows-only, and the desktop suite's Windows-only
+# behaviour (sign-in windows, process trees, drive letters) is tested nowhere else.
+#
+# The jobs' names are required checks in .github/branch-protection/*.json: rename one there too, or
+# every pull request waits for a check that never reports.
+name: Acceptance tests
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run for the older one.
+concurrency:
+  group: acceptance-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Browser acceptance tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npx playwright install chromium
+
+      - run: npm run test:e2e
+
+      - name: Keep the report, traces and screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-acceptance-tests
+          path: |
+            playwright-report/
+            test-results/
+          # A run that failed before any test started (npm ci, say) has nothing to keep.
+          if-no-files-found: ignore
+          retention-days: 14
+
+  desktop:
+    name: Desktop acceptance tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # No browser to install: this suite drives the Electron that npm ci brought.
+      - run: npm run test:e2e:app
+
+      - name: Keep the report, traces and screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-acceptance-tests
+          path: |
+            playwright-report/
+            test-results/
+          # A run that failed before any test started (npm ci, the build) has nothing to keep.
+          if-no-files-found: ignore
+          retention-days: 14

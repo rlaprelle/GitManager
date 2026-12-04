@@ -30,6 +30,7 @@ import {
 } from '../e2e/support/pageChecks'
 import { IpcChannel } from '../electron/shared/channels'
 import type { GitManagerBridge, IpcResult } from '../src/types/bridge'
+import { createFailureEvidence } from './support/failureEvidence'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with
 // the installed git. Each test gets its own data folder listing the fixture repository.
@@ -40,6 +41,8 @@ let fixtures: Fixtures
 let app: ElectronApplication | undefined
 let window: Page
 let userData: string
+// The trace and the window pictures a failed test keeps (Playwright's own settings don't reach Electron).
+const evidence = createFailureEvidence()
 
 test.beforeAll(async () => {
   fixtures = await createFixtures()
@@ -62,24 +65,35 @@ async function launch(repositories?: StoredRepository[], env: Record<string, str
 
 /** Closes the app and opens it again on the same data folder, as a user restarting it would. */
 async function relaunch(): Promise<void> {
-  await app?.close()
+  await closeApp()
   await start()
 }
 
 async function start(env: Record<string, string> = {}): Promise<void> {
-  app = await electron.launch({
-    args: ['.'],
-    env: {
-      ...process.env,
-      GIT_MANAGER_USER_DATA: userData,
-      // The app runs git with the user's config; an empty one keeps the developer's hooks and
-      // settings out of what the tests see.
-      GIT_CONFIG_GLOBAL: join(fixtures.root, 'empty.gitconfig'),
-      GIT_CONFIG_NOSYSTEM: '1',
-      ...env,
-    },
+  await open({
+    ...process.env,
+    GIT_MANAGER_USER_DATA: userData,
+    // The app runs git with the user's config; an empty one keeps the developer's hooks and
+    // settings out of what the tests see.
+    GIT_CONFIG_GLOBAL: join(fixtures.root, 'empty.gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    ...env,
   })
+}
+
+/** Starts the built app with exactly this environment, and records it in case the test fails. */
+async function open(env: Record<string, string>): Promise<void> {
+  app = await electron.launch({ args: ['.'], env })
+  await evidence.record(app)
   window = await app.firstWindow()
+}
+
+/** Closes the app if it is open, first putting aside what a failed test would want to keep of it. */
+async function closeApp(): Promise<void> {
+  if (!app) return
+  await evidence.collect(app, test.info())
+  await app.close()
+  app = undefined
 }
 
 /** Makes the native folder picker answer with this folder, as if the user had chosen it. */
@@ -119,9 +133,9 @@ async function savedRepositoryPaths(): Promise<string[]> {
   return saved.repositories.map((repo) => repo.path)
 }
 
-test.afterEach(async () => {
-  await app?.close()
-  app = undefined
+test.afterEach(async ({}, testInfo) => {
+  await closeApp()
+  await evidence.settle(testInfo)
   if (userData) await rm(userData, { recursive: true, force: true })
 })
 
@@ -500,8 +514,7 @@ test('on first run, clones a repository from its URL into the folder the user pi
     expect(await savedRepositoryPaths()).toEqual([join(parent, 'cloned')])
     expect(await readdir(join(parent, 'cloned'))).toContain('.git')
   } finally {
-    await app?.close()
-    app = undefined
+    await closeApp()
     await rm(parent, { recursive: true, force: true })
   }
 })
@@ -523,8 +536,7 @@ test('Esc can’t push the Clone dialog aside while a clone runs, so a failure i
     await expect(dialog.getByRole('alert')).toHaveText('made to fail for the test', { timeout: 10_000 })
     await expect(dialog.getByLabel('Repository URL')).toHaveValue('https://example.com/tools.git')
   } finally {
-    await app?.close()
-    app = undefined
+    await closeApp()
     await rm(parent, { recursive: true, force: true })
   }
 })
@@ -1095,11 +1107,7 @@ test('without git on the PATH, the app explains it needs Git for Windows', async
   // Keep everything but PATH; Windows spells it Path, and the two must not both survive.
   const withoutPath = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'))
   userData = await mkdtemp(join(tmpdir(), 'git-manager-userdata-'))
-  app = await electron.launch({
-    args: ['.'],
-    env: { ...withoutPath, PATH: join(tmpdir(), 'no-git-here'), GIT_MANAGER_USER_DATA: userData } as Record<string, string>,
-  })
-  window = await app.firstWindow()
+  await open({ ...withoutPath, PATH: join(tmpdir(), 'no-git-here'), GIT_MANAGER_USER_DATA: userData } as Record<string, string>)
   await expect(window.getByRole('heading', { name: 'Git Manager needs Git for Windows' })).toBeVisible()
   await expect(window.getByText('Git wasn’t found on this computer.')).toBeVisible()
 })

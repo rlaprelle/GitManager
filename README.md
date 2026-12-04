@@ -108,14 +108,17 @@ Because the installer is unsigned, an update is trusted by the SHA-512 checksum 
 
 ### Maintaining the repository
 
-`dev` and `main` accept changes only through pull requests. GitHub refuses a direct push to either, from everyone, admins included, and refuses force-pushes and deleting them. A pull request needs no approvals, so you can merge your own, but it can't merge until two checks pass, the same bar a release must clear:
+`dev` and `main` accept changes only through pull requests. GitHub refuses a direct push to either, from everyone, admins included, and refuses force-pushes and deleting them. A pull request needs no approvals, so you can merge your own, but every conversation on it must be resolved, and it can't merge until four checks pass, the same four a release runs:
 
 - **Unit tests under coverage** (`.github/workflows/unit-tests.yml`): the unit tests, failing below 99% coverage.
 - **Typecheck** (`.github/workflows/typecheck.yml`): `npm run typecheck`, since the unit tests strip types without checking them.
+- **Browser acceptance tests** and **Desktop acceptance tests** (`.github/workflows/acceptance-tests.yml`, a job each): the two Playwright suites, `npm run test:e2e` and `npm run test:e2e:app`. A failed run keeps its report, traces and screenshots as an artifact on the run's page. Nothing is retried; [CONTRIBUTING.md](CONTRIBUTING.md#4-run-all-four-checks) says what to do about a test that fails only now and then.
 
-Both run on Windows. A pull request whose check never appears is usually waiting for a job that was renamed: the checks' names are in both rule files.
+All four run on Windows. A pull request whose check never appears is usually waiting for a job that was renamed: the checks' names are in both rule files.
 
-Each branch's rule is a file, `.github/branch-protection/dev.json` and `main.json`, kept separate so the branches can get different rules later. The file is the source: change it in a pull request, then apply it (in PowerShell):
+The rules also ask for review by a code owner. That asks for nothing while the repository has no `CODEOWNERS` file.
+
+Each branch's rule is a file, `.github/branch-protection/dev.json` and `main.json`, kept separate so the branches can get different rules later. The file is the source: change it in a pull request, then apply it (in PowerShell). Apply a rule that names a new check only once the workflow that reports the check is on that branch: until then, a pull request from a branch without the workflow (a hotfix off `main`, say) would wait for a check that never reports.
 
 ```powershell
 gh api --method PUT repos/rlaprelle/GitManager/branches/dev/protection --input .github/branch-protection/dev.json

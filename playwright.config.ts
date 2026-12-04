@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test'
+import { reporters } from './e2e/support/reporters'
 
 // Uncommon port so the test server never collides with other local Vite apps.
 const PORT = 4317
@@ -6,10 +7,13 @@ const PORT = 4317
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
-  reporter: 'list',
+  reporter: reporters,
   use: {
     baseURL: `http://localhost:${PORT}`,
+    // What a failed test leaves to be read afterwards. Nothing is retried, so there is no second
+    // attempt to record instead.
     trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
   },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
