@@ -165,7 +165,7 @@ test.describe('merging a real repository', () => {
     repo = await createMergeRepository(fixtures, `e2e-merge-${++repositories}`)
     await launch([{ id: 'repo', path: repo }])
     // Not just "Ready", which shows before anything has loaded: F5 is ignored until the repository is open.
-    await expect(window.getByRole('button', { name: /Sessions last 30 minutes/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Sessions last 30 minutes/ })).toBeVisible()
   })
 
   async function pickBranch(branch: string) {
@@ -192,7 +192,7 @@ test.describe('merging a real repository', () => {
 
     await window.getByRole('button', { name: 'Complete merge' }).click()
     await expect(status()).toHaveText('Merged feature/login into main (1 commit)')
-    await expect(window.getByRole('button', { name: /Merge branch 'feature\/login'/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Merge branch 'feature\/login'/ })).toBeVisible()
     expect(await onDisk('session.ts')).toBe(MERGE_TEXT.feature)
     expect(await onDisk('login.ts')).toBe('export const login = () => true\n')
     expect(await onDisk('notes.txt')).toBe('my own untracked notes\n')
@@ -284,7 +284,7 @@ test.describe('merging a real repository', () => {
       { id: 'repo', path: repo },
       { id: 'second', path: second },
     ])
-    await expect(window.getByRole('button', { name: /Sessions last 30 minutes/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Sessions last 30 minutes/ })).toBeVisible()
     const first = await window.getByTestId('header-repo').innerText()
     const diverged = 'main and origin/main both have new commits, so Pull can’t just move main forward'
     await answerSlowly(IpcChannel.Pull, { ok: true, value: { message: diverged, mergeable: 'origin/main' } }, 1500)
@@ -393,22 +393,45 @@ test.describe('with git installed', () => {
   })
 
   test('browses a real repository: a merge, a binary file, a file’s diff and a branch', async () => {
-    await window.getByRole('button', { name: /Merge branch 'feature\/search'/ }).click()
+    await window.getByRole('option', { name: /Merge branch 'feature\/search'/ }).click()
     await expect(diffViewer()).toContainText('1 file changed')
     await expect(window.getByTestId('unified-diff')).toContainText('export const search = () => []')
 
-    await window.getByRole('button', { name: /Remove notes, add logo/ }).click()
+    await window.getByRole('option', { name: /Remove notes, add logo/ }).click()
     await expect(diffViewer()).toContainText('3 files changed')
-    await diffViewer().getByRole('button', { name: /no-newline\.txt/ }).click()
+    await diffViewer().getByRole('option', { name: /no-newline\.txt/ }).click()
     await expect(window.getByTestId('unified-diff')).toContainText('last line')
     // git's "\ No newline at end of file" is a note, not a numbered line of the file.
     await expect(window.locator('[data-kind="note"]')).toHaveText(/^\s*No newline at end of file\s*$/)
     await expect(window.locator('[data-kind="hunk"]')).toHaveText('@@ -0,0 +1,1 @@')
-    await diffViewer().getByRole('button', { name: /logo\.png/ }).click()
+    await diffViewer().getByRole('option', { name: /logo\.png/ }).click()
     await expect(diffViewer()).toContainText('No text changes to show: a binary file')
 
     await branchRow('feature/search').click()
     await expect(diffViewer()).toContainText('Add search')
+  })
+
+  test('the arrow keys move through a commit’s changed files, showing each one’s diff', async () => {
+    await window.getByRole('option', { name: /Remove notes, add logo/ }).click()
+    const files = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option')
+    await expect(files).toHaveCount(3)
+    await files.first().focus()
+
+    const shown: string[] = []
+    for (let index = 0; index < 3; index++) {
+      if (index > 0) await window.keyboard.press('ArrowDown')
+      await expect(files.nth(index)).toBeFocused()
+      await expect(files.nth(index)).toHaveAttribute('aria-selected', 'true')
+      shown.push(await files.nth(index).innerText())
+    }
+
+    // Whichever file the keys stop on is the one whose diff is on screen: go to the binary one and see.
+    const logo = shown.findIndex((file) => file.includes('logo.png'))
+    expect(logo).toBeGreaterThanOrEqual(0)
+    await window.keyboard.press('Home')
+    for (let step = 0; step < logo; step++) await window.keyboard.press('ArrowDown')
+    await expect(files.nth(logo)).toBeFocused()
+    await expect(diffViewer()).toContainText('No text changes to show: a binary file')
   })
 
   test('preload bridge returns the app version from the main process', async () => {
@@ -522,7 +545,7 @@ test('on first run, clones a repository from its URL into the folder the user pi
     await expect(status()).toHaveText('Cloned cloned')
     await expect(window.getByTestId('header-repo')).toHaveText('cloned')
     await expect(window.getByTestId('header-branch')).toHaveText('main')
-    await expect(window.getByRole('button', { name: /Work locally/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Work locally/ })).toBeVisible()
     expect(await savedRepositoryPaths()).toEqual([join(parent, 'cloned')])
     expect(await readdir(join(parent, 'cloned'))).toContain('.git')
   } finally {
@@ -609,12 +632,12 @@ test('shows commits and branch switches made outside the app, on F5 and when the
   const repo = await createScratchRepository(fixtures, 'refreshed')
   await launch([{ id: 'refreshed', path: repo }])
   await expect(status()).toHaveText('Ready')
-  await window.getByRole('button', { name: /Start/ }).click()
+  await window.getByRole('option', { name: /Start/ }).click()
 
   await commitInFixture(fixtures, repo, 'notes.md', 'outside\n', 'Committed in a terminal')
   await window.keyboard.press('F5')
   await expect(status()).toHaveText('Refreshed refreshed')
-  await expect(window.getByRole('button', { name: /Committed in a terminal/ })).toBeVisible()
+  await expect(window.getByRole('option', { name: /Committed in a terminal/ })).toBeVisible()
   // The commit the user was looking at stays selected.
   await expect(diffViewer()).toContainText('Start')
 
@@ -628,13 +651,61 @@ test('shows the newest 200 commits of a long history, and the rest on request', 
   await launch([{ id: 'long', path: repo }])
   const history = window.getByRole('region', { name: 'Commit graph' })
   await expect(history).toContainText('Showing the latest 200 commits · all branches')
-  await expect(history.locator('button[aria-pressed]')).toHaveCount(200)
+  await expect(history.getByRole('option')).toHaveCount(200)
 
   await history.getByRole('button', { name: 'Show more commits' }).click()
-  await expect(history.locator('button[aria-pressed]')).toHaveCount(230)
+  await expect(history.getByRole('option')).toHaveCount(230)
   await expect(history).toContainText('230 commits · all branches')
   await expect(history.getByRole('button', { name: 'Show more commits' })).toHaveCount(0)
   await expect(diffViewer()).toContainText('Commit 230')
+})
+
+test('the keyboard moves through a long history a row or a screenful at a time, and Show more commits comes after it', async () => {
+  const repo = await createLongRepository(fixtures, 'long-keys', 230)
+  await launch([{ id: 'long-keys', path: repo }])
+  const history = window.getByRole('region', { name: 'Commit graph' })
+  const rows = history.getByRole('option')
+  const selectedRow = () => rows.evaluateAll((all) => all.findIndex((row) => row.getAttribute('aria-selected') === 'true'))
+  await expect(rows).toHaveCount(200)
+  await expect(diffViewer()).toContainText('· Commit 230')
+
+  await rows.first().focus()
+  await window.keyboard.press('ArrowDown')
+  await expect(rows.nth(1)).toBeFocused()
+  await expect(diffViewer()).toContainText('· Commit 229')
+  await expect(window.getByTestId('unified-diff').locator('[data-kind="add"]')).toContainText('229')
+
+  // A screenful: further than a row, no further than the rows the pane shows, and onto a row left in view.
+  await window.keyboard.press('PageDown')
+  await expect(rows.nth(1)).not.toBeFocused()
+  const visibleRows = await history.locator('.overflow-auto').evaluate((pane) => Math.floor(pane.clientHeight / 32))
+  const landedOn = await selectedRow()
+  expect(landedOn - 1).toBeGreaterThan(1)
+  expect(landedOn - 1).toBeLessThanOrEqual(visibleRows)
+  await expect(rows.nth(landedOn)).toBeFocused()
+  await expect(rows.nth(landedOn)).toBeInViewport({ ratio: 1 })
+  await expect(diffViewer()).toContainText(`· Commit ${230 - landedOn}`)
+  await window.keyboard.press('PageUp')
+  await expect(rows.nth(1)).toBeFocused()
+
+  await window.keyboard.press('End')
+  await expect(rows.nth(199)).toBeFocused()
+  await expect(rows.nth(199)).toBeInViewport({ ratio: 1 })
+  await expect(diffViewer()).toContainText('· Commit 31')
+
+  // The button is not a row: the arrow keys stop at the last commit, and Tab goes on to it.
+  await window.keyboard.press('ArrowDown')
+  await expect(rows.nth(199)).toBeFocused()
+  await window.keyboard.press('Tab')
+  await expect(history.getByRole('button', { name: 'Show more commits' })).toBeFocused()
+  await window.keyboard.press('Enter')
+  await expect(rows).toHaveCount(230)
+  // The commit the keys were on is still the selected one, and the list goes on from it.
+  expect(await selectedRow()).toBe(199)
+  await rows.nth(199).focus()
+  await window.keyboard.press('ArrowDown')
+  await expect(rows.nth(200)).toBeFocused()
+  await expect(diffViewer()).toContainText('· Commit 30')
 })
 
 test('shows a renamed and edited file as one rename, diffed against its old self', async () => {
@@ -1061,7 +1132,7 @@ test.describe('fetching, pulling and pushing', () => {
 
     await headerButton('Pull').click()
     await expect(status()).toHaveText('Pulled 2 commits from origin/main')
-    await expect(window.getByRole('button', { name: /Colleague adds two\.txt/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Colleague adds two\.txt/ })).toBeVisible()
     await expect(window.getByRole('banner')).not.toContainText('vs origin')
     expect(await tipOf(repo, 'main')).toBe(await tipOf(colleague, 'main'))
   })
@@ -1083,7 +1154,7 @@ test.describe('fetching, pulling and pushing', () => {
     await expect(dialog.getByTestId('merge-conflicts')).toHaveText('No conflicts.')
     await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(status()).toHaveText('Merged origin/main into main (1 commit)')
-    await expect(window.getByRole('button', { name: /Merge remote-tracking branch 'origin\/main'/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Merge remote-tracking branch 'origin\/main'/ })).toBeVisible()
     expect(await fixtureGit(repo, 'log', '-1', '--format=%P').then((out) => out.trim())).toBe(`${mine} ${await tipOf(colleague, 'main')}`)
   })
 

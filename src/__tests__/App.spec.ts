@@ -6,6 +6,7 @@ import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { heldSource } from '@/composables/__tests__/heldSource'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
+import { KEYS_REST_MS } from '@/composables/useGitManager'
 import App from '../App.vue'
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
@@ -20,6 +21,11 @@ function statusText(wrapper: Awaited<ReturnType<typeof mountApp>>) {
 
 function buttonByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) {
   return wrapper.findAll('button').find((b) => b.text().includes(text))!
+}
+
+/** A row of the history or of the changed files: both are listboxes, and their rows options. */
+function rowByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) {
+  return wrapper.findAll('[role="option"]').find((row) => row.text().includes(text))!
 }
 
 /** A branch row in the sidebar, by its exact name. */
@@ -71,7 +77,7 @@ describe('App', () => {
 
   it('selecting a commit updates the diff panel', async () => {
     const wrapper = await mountApp()
-    await buttonByText(wrapper, 'Paginate GET /items').trigger('click')
+    await rowByText(wrapper, 'Paginate GET /items').trigger('click')
     expect(wrapper.text()).toContain('Changes in 18c4b6f · Paginate GET /items')
     expect(statusText(wrapper)).toBe('Viewing commit 18c4b6f')
   })
@@ -92,10 +98,56 @@ describe('App', () => {
 
   it('selecting a file shows that file’s diff', async () => {
     const wrapper = await mountApp()
-    await buttonByText(wrapper, 'application.yml').trigger('click')
+    await rowByText(wrapper, 'application.yml').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('src/main/resources/application.yml')
     expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+  })
+
+  describe('following the arrow keys', () => {
+    beforeEach(() => {
+      // Only the wait for the keys to rest is faked: flushPromises needs a real setImmediate.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const commitRows = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
+      wrapper.findAll('section[aria-label="Commit graph"] [role="option"]')
+    const fileRows = (wrapper: Awaited<ReturnType<typeof mountApp>>) => wrapper.findAll('[aria-label="Changed files"] [role="option"]')
+    const selected = (rows: ReturnType<typeof commitRows>) => rows.findIndex((row) => row.attributes('aria-selected') === 'true')
+
+    it('an arrow key in the history moves the highlight at once, and the commit is read when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await commitRows(wrapper)[0]!.trigger('keydown', { key: 'ArrowDown' })
+      await commitRows(wrapper)[1]!.trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(selected(commitRows(wrapper))).toBe(2)
+      expect(statusText(wrapper)).toBe('Viewing commit c81f5a3')
+      expect(wrapper.text()).toContain("Changes in c81f5a3 · Merge branch 'bugfix/sku-null-check'")
+      expect(fileRows(wrapper)).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(fileRows(wrapper).length).toBeGreaterThan(0)
+      expect(wrapper.find('[data-testid="unified-diff"]').exists()).toBe(true)
+    })
+
+    it('an arrow key in the changed files moves the highlight at once, and the diff follows when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await fileRows(wrapper)[0]!.trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(selected(fileRows(wrapper))).toBe(1)
+      expect(wrapper.get('[aria-label="Diff viewer"]').text()).not.toContain('hold-duration: 15m')
+
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+    })
   })
 
   it('checks out a branch and moves HEAD to it', async () => {
@@ -386,7 +438,7 @@ describe('App', () => {
       files: [],
     }))
     const wrapper = await mountApp(new MockGitDataSource([long]))
-    const rows = () => wrapper.findAll('section[aria-label="Commit graph"] button[aria-pressed]')
+    const rows = () => wrapper.findAll('section[aria-label="Commit graph"] [role="option"]')
     expect(rows()).toHaveLength(200)
     await wrapper.get('[data-testid="show-more-history"]').trigger('click')
     await flushPromises()
@@ -657,7 +709,7 @@ describe('App', () => {
     it('starts the branch from the commit selected in the history, and shows a refusal in the dialog', async () => {
       stubDialogs()
       const wrapper = await mountApp()
-      await buttonByText(wrapper, 'Reserve stock at checkout').trigger('click')
+      await rowByText(wrapper, 'Reserve stock at checkout').trigger('click')
       await flushPromises()
       await wrapper.get('button[aria-label="New branch…"]').trigger('click')
       const dialog = newBranchDialog(wrapper)

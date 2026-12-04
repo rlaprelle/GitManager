@@ -43,7 +43,7 @@ test('selecting a branch jumps to its tip, and Checkout moves HEAD', async ({ pa
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(header(page).getByTestId('header-branch')).toHaveText('main')
   await expect(status(page)).toHaveText('Switched to main; 3 uncommitted changes came along')
-  await expect(page.getByRole('button', { name: /HEAD → main/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /HEAD → main/ })).toBeVisible()
 })
 
 test('Checkout on a remote branch creates its local branch and switches to it', async ({ page }) => {
@@ -96,7 +96,7 @@ test.describe('deleting a branch', () => {
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(status(page)).toHaveText(`Deleted ${feature} (was 9f3a1c2)`)
     await expect(sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /Add reservation expiry job/ })).toHaveCount(0)
+    await expect(page.getByRole('option', { name: /Add reservation expiry job/ })).toHaveCount(0)
   })
 
   test('always asks about a remote branch, and can take its local copy too', async ({ page }) => {
@@ -250,7 +250,7 @@ test.describe('creating a branch', () => {
       'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
     )
     await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByRole('button', { name: /HEAD → feature\/new-search/ })).toBeVisible()
+    await expect(page.getByRole('option', { name: /HEAD → feature\/new-search/ })).toBeVisible()
   })
 
   test('a new branch is marked local only, in its row and in the header, until it is pushed', async ({ page }) => {
@@ -341,7 +341,7 @@ test.describe('creating a branch', () => {
   })
 
   test('creates a branch at an older commit without switching, and selects it there', async ({ page }) => {
-    await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+    await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
     await expect(diffViewer(page)).toContainText('Changes in 6b2f0e1')
     await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
     const dialog = newBranchDialog(page)
@@ -355,7 +355,7 @@ test.describe('creating a branch', () => {
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
     // A new branch tracks nothing, and its row's name goes on to say so.
     await expect(sidebar(page).getByRole('button', { name: /^spike\/boot\s/ })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByRole('button', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
+    await expect(page.getByRole('option', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
   })
 
   test('picking a remote branch from the dropdown starts the branch there', async ({ page }) => {
@@ -407,16 +407,110 @@ test('each branch shows its tip’s short hash, which follows the branch when a 
 })
 
 test('selecting a commit and a file shows that file’s git diff', async ({ page }) => {
-  await page.getByRole('button', { name: /Guard against null SKU in lookup/ }).click()
-  await diffViewer(page).getByRole('button', { name: /SkuLookupTest\.java/ }).click()
+  await page.getByRole('option', { name: /Guard against null SKU in lookup/ }).click()
+  await diffViewer(page).getByRole('option', { name: /SkuLookupTest\.java/ }).click()
 
   const diff = page.getByTestId('unified-diff')
   await expect(diff.locator('[data-kind="hunk"]')).toHaveText('@@ -41,3 +41,9 @@ class SkuLookupTest {')
   await expect(diff).toContainText('void returnsEmptyForNullOrBlankSku()')
 })
 
+test.describe('moving through the history and the changed files with the keyboard', () => {
+  const commits = (page: Page) => page.getByRole('listbox', { name: 'Commits' })
+  const changedFiles = (page: Page) => page.getByRole('listbox', { name: 'Changed files' })
+  const shortHashOf = (row: Locator) => row.locator('span.font-mono').last().innerText()
+
+  test('the history is one Tab stop, and the arrow keys, Home and End move through it, showing each commit', async ({ page }) => {
+    const rows = commits(page).getByRole('option')
+    await expect(rows).toHaveCount(10)
+    await expect(rows.first()).toHaveAttribute('aria-selected', 'true')
+    await rows.first().focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(rows.nth(1)).toBeFocused()
+    await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await expect(rows.first()).toHaveAttribute('aria-selected', 'false')
+    await expect(status(page)).toHaveText(`Viewing commit ${await shortHashOf(rows.nth(1))}`)
+    await expect(diffViewer(page)).toContainText(`Changes in ${await shortHashOf(rows.nth(1))}`)
+
+    // The end of the list is where the keys stop: there is no going round to the top.
+    await page.keyboard.press('End')
+    await expect(rows.last()).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(rows.last()).toBeFocused()
+    await expect(diffViewer(page)).toContainText(`Changes in ${await shortHashOf(rows.last())}`)
+    await expect(changedFiles(page).getByRole('option').first()).toBeVisible()
+
+    await page.keyboard.press('Home')
+    await expect(rows.first()).toBeFocused()
+    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2 · Add reservation expiry job')
+    await expect(page.getByTestId('unified-diff')).toContainText('public class ReservationExpiryJob')
+
+    // Tab leaves the list, and coming back lands on the selected commit, not the first row.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(commits(page).locator('[tabindex="0"]')).toHaveCount(1)
+    await page.keyboard.press('Tab')
+    await expect(commits(page).locator(':focus')).toHaveCount(0)
+    await page.keyboard.press('Shift+Tab')
+    await expect(rows.nth(2)).toBeFocused()
+  })
+
+  test('the row the keys are on shows the focus ring, and Enter on a row does what a click does', async ({ page }) => {
+    const rows = commits(page).getByRole('option')
+    await rows.first().focus()
+    await page.keyboard.press('ArrowDown')
+    const outline = await rows.nth(1).evaluate((row) => {
+      const style = getComputedStyle(row)
+      return { style: style.outlineStyle, width: style.outlineWidth }
+    })
+    expect(outline).toEqual({ style: 'solid', width: '2px' })
+
+    await rows.nth(4).focus()
+    await page.keyboard.press('Enter')
+    await expect(rows.nth(4)).toHaveAttribute('aria-selected', 'true')
+    await expect(status(page)).toHaveText(`Viewing commit ${await shortHashOf(rows.nth(4))}`)
+  })
+
+  test('a commit the keys move up to is never left under the column headings', async ({ page }) => {
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    const history = page.getByRole('region', { name: 'Commit graph' })
+    const rows = commits(page).getByRole('option')
+    await rows.first().focus()
+    await page.keyboard.press('End')
+    await expect(rows.last()).toBeInViewport({ ratio: 1 })
+
+    for (let index = 8; index >= 0; index--) {
+      await page.keyboard.press('ArrowUp')
+      await expect(rows.nth(index)).toBeFocused()
+      const headings = (await history.getByText('Description', { exact: true }).boundingBox())!
+      const row = (await rows.nth(index).boundingBox())!
+      expect(row.y, `row ${index} starts under the headings`).toBeGreaterThanOrEqual(headings.y + headings.height - 1)
+    }
+  })
+
+  test('the changed files are one Tab stop, and the arrow keys show each file’s diff', async ({ page }) => {
+    const files = changedFiles(page).getByRole('option')
+    await expect(files).toHaveCount(2)
+    await files.first().focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(files.nth(1)).toBeFocused()
+    await expect(files.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('unified-diff')).toContainText('hold-duration: 15m')
+
+    await page.keyboard.press('ArrowUp')
+    await expect(files.first()).toBeFocused()
+    await expect(page.getByTestId('unified-diff')).toContainText('public class ReservationExpiryJob')
+
+    await expect(changedFiles(page).locator('[tabindex="0"]')).toHaveCount(1)
+    await page.keyboard.press('Tab')
+    await expect(changedFiles(page).locator(':focus')).toHaveCount(0)
+  })
+})
+
 test('the simple diff shows the change side by side', async ({ page }) => {
-  await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+  await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
   await diffViewer(page).getByRole('button', { name: 'Simple diff' }).click()
 
   const diff = page.getByTestId('side-by-side-diff')
@@ -469,7 +563,7 @@ test('removing a repository takes it off the sidebar, keeping the open one', asy
 })
 
 test('F5 refreshes the open repository without leaving the selected commit', async ({ page }) => {
-  await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+  await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
   await page.keyboard.press('F5')
   await expect(status(page)).toHaveText('Refreshed inventory-service')
   await expect(diffViewer(page)).toContainText('Bump Spring Boot to 3.3.4')
@@ -744,7 +838,7 @@ test.describe('merging', () => {
 
     await expect(status(page)).toHaveText(`Merged bugfix/sku-null-check into ${INTO} (1 commit)`)
     await expect(mergeDialog(page)).toBeHidden()
-    await expect(page.getByRole('button', { name: new RegExp(`Merge branch 'bugfix/sku-null-check' into ${INTO}`) })).toBeVisible()
+    await expect(page.getByRole('option', { name: new RegExp(`Merge branch 'bugfix/sku-null-check' into ${INTO}`) })).toBeVisible()
   })
 
   test('a branch with nothing new says so and can’t be merged; Esc closes the dialog', async ({ page }) => {
@@ -804,7 +898,7 @@ test.describe('merging', () => {
     await expect(status(page)).toHaveText(`Merged main into ${INTO} (2 commits)`)
     await expect(resolver(page)).toBeHidden()
     await expect(sidebar(page)).toBeVisible()
-    await expect(page.getByRole('button', { name: new RegExp(`Merge branch 'main' into ${INTO}`) })).toBeVisible()
+    await expect(page.getByRole('option', { name: new RegExp(`Merge branch 'main' into ${INTO}`) })).toBeVisible()
   })
 
   test('ribbons are drawn from each changed side to the result', async ({ page }) => {

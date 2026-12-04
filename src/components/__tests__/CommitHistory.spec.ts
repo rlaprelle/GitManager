@@ -34,7 +34,7 @@ function mountHistory(
 }
 
 function rows(wrapper: ReturnType<typeof mountHistory>) {
-  return wrapper.findAll('button[aria-pressed]')
+  return wrapper.findAll<HTMLElement>('[role="option"]')
 }
 
 describe('CommitHistory', () => {
@@ -119,8 +119,81 @@ describe('CommitHistory', () => {
 
   it('marks the selected commit and emits the clicked index', async () => {
     const wrapper = mountHistory(3)
-    expect(rows(wrapper)[3]!.attributes('aria-pressed')).toBe('true')
+    expect(rows(wrapper).map((row) => row.attributes('aria-selected')).filter((selected) => selected === 'true')).toHaveLength(1)
+    expect(rows(wrapper)[3]!.attributes('aria-selected')).toBe('true')
     await rows(wrapper)[5]!.trigger('click')
     expect(wrapper.emitted('select')).toEqual([[5]])
+    expect(wrapper.emitted('move')).toBeUndefined()
+  })
+
+  it('is a listbox of options, so a screen reader says each commit’s place and leaves the arrow keys to the list', () => {
+    const wrapper = mountHistory()
+    const list = wrapper.get('[role="listbox"]')
+    expect(list.attributes('aria-label')).toBe('Commits')
+    expect(list.findAll('[role="option"]')).toHaveLength(10)
+    // Rows are no longer buttons; without commits there is no list to be empty.
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(mountHistory(0, { message: 'No commits yet' }).find('[role="listbox"]').exists()).toBe(false)
+  })
+
+  it('is one Tab stop: the selected commit', async () => {
+    const wrapper = mountHistory(3)
+    const tabStops = () => rows(wrapper).filter((row) => row.attributes('tabindex') === '0')
+    expect(tabStops()).toHaveLength(1)
+    expect(tabStops()[0]!.element).toBe(rows(wrapper)[3]!.element)
+    expect(rows(wrapper).filter((row) => row.attributes('tabindex') === '-1')).toHaveLength(9)
+
+    await wrapper.setProps({ selectedIndex: 6 })
+    expect(tabStops()[0]!.element).toBe(rows(wrapper)[6]!.element)
+  })
+
+  it('moves with the arrow keys, Home, End, Page Up and Page Down, saying where to rather than selecting', async () => {
+    const wrapper = mountHistory(3)
+    const from = async (index: number, key: string) => {
+      await wrapper.setProps({ selectedIndex: index })
+      await rows(wrapper)[index]!.trigger('keydown', { key })
+    }
+    await from(3, 'ArrowDown')
+    await from(4, 'ArrowUp')
+    await from(3, 'End')
+    await from(9, 'Home')
+    await from(0, 'PageDown')
+    await from(9, 'PageUp')
+    expect(wrapper.emitted('move')).toEqual([[4], [3], [9], [0], [9], [0]])
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
+  it('puts the focus on the commit a key moves to', async () => {
+    const wrapper = mount(CommitHistory, {
+      attachTo: document.body,
+      props: {
+        commits: inventoryCommits,
+        hasMore: false,
+        loadingMore: false,
+        message: null,
+        selectedIndex: 0,
+        currentBranch: inventory.currentBranch!,
+        remoteBranchNames: [],
+        now: new Date(),
+      },
+    })
+    rows(wrapper)[0]!.element.focus()
+    await rows(wrapper)[0]!.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
+    wrapper.unmount()
+  })
+
+  it('takes Enter and Space on a commit for a click on it', async () => {
+    const wrapper = mountHistory(2)
+    await rows(wrapper)[2]!.trigger('keydown', { key: 'Enter' })
+    await rows(wrapper)[2]!.trigger('keydown', { key: ' ' })
+    expect(wrapper.emitted('select')).toEqual([[2], [2]])
+  })
+
+  it('keeps Show more commits outside the list, as a button of its own after it', () => {
+    const wrapper = mountHistory(0, { hasMore: true })
+    const more = wrapper.get('button[data-testid="show-more-history"]')
+    expect(wrapper.get('[role="listbox"]').element.contains(more.element)).toBe(false)
+    expect(wrapper.findAll('button')).toHaveLength(1)
   })
 })

@@ -90,7 +90,9 @@ const {
   selectRepository,
   selectBranch,
   selectCommit,
+  moveToCommit,
   selectFile,
+  moveToFile,
   setDiffMode,
   openCompare,
   closeCompare,
@@ -351,6 +353,7 @@ onUnmounted(() => {
             :remote-branch-names="remoteBranchNames"
             :now="now"
             @select="selectCommit"
+            @move="moveToCommit"
             @show-more="showMoreHistory"
           />
           <PaneDivider
@@ -378,6 +381,7 @@ onUnmounted(() => {
             :compare-view="compareView"
             :compare-labels="compareLabels"
             @select-file="selectFile"
+            @move-to-file="moveToFile"
             @set-diff-mode="setDiffMode"
             @open-compare="openCompare"
             @close-compare="closeCompare"

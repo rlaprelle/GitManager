@@ -18,6 +18,12 @@ export interface LatestLoad<T> {
    * one arrives: for reloading what the user is already looking at. A failure empties it as `run` does.
    */
   refresh(load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean>
+  /**
+   * Like `run`, but `load` starts only once `delayMs` has passed with no newer load: for a selection
+   * that follows the arrow keys, where only the row the keys stop on is worth reading. The area
+   * empties and says it is loading at once, as with `run`.
+   */
+  runAfter(delayMs: number, load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean>
   clear(): void
 }
 
@@ -28,17 +34,31 @@ export function latestLoad<T>(empty: T): LatestLoad<T> {
   let latest = 0
 
   async function run(load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
-    value.value = empty
-    loading.value = true
-    return settle(++latest, load, onError)
+    return settle(startFromEmpty(), load, onError)
   }
 
   async function refresh(load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
+    failed.value = false
     return settle(++latest, load, onError)
   }
 
-  async function settle(request: number, load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
+  async function runAfter(delayMs: number, load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
+    const request = startFromEmpty()
+    await new Promise((resolve) => setTimeout(resolve, delayMs))
+    // A newer load, or `clear`, has taken the area over: this one was never worth starting.
+    if (request !== latest) return false
+    return settle(request, load, onError)
+  }
+
+  /** Empties the area and marks it loading, for a load that replaces what it showed; answers the load's number. */
+  function startFromEmpty(): number {
+    value.value = empty
+    loading.value = true
     failed.value = false
+    return ++latest
+  }
+
+  async function settle(request: number, load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
     try {
       const result = await load()
       if (request !== latest) return false
@@ -63,5 +83,5 @@ export function latestLoad<T>(empty: T): LatestLoad<T> {
     failed.value = false
   }
 
-  return { value, loading, failed, run, refresh, clear }
+  return { value, loading, failed, run, refresh, runAfter, clear }
 }

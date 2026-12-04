@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { expiryJobDiff, reservationConfigDiff, sampleCompareDiff, skuLookupDiff } from '@/data/sampleDiffs'
 import { invertHunks } from '@/lib/diff'
@@ -7,7 +7,7 @@ import type { SampleRepository } from '@/data/sampleTypes'
 import { noteText } from '@/lib/tracking'
 import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
-import { HISTORY_LIMIT, NO_TEXT_CHANGES, useGitManager } from '../useGitManager'
+import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
 
 function manager(source: GitDataSource = new MockGitDataSource()) {
@@ -1606,6 +1606,170 @@ describe('useGitManager saying why Fetch, Pull and Push can’t run', () => {
     await gm.pull()
     expect(gm.toasts.value.map((toast) => toast.message)).toContain('Failed: No branch is checked out')
     expect(reached).toEqual([])
+  })
+})
+
+describe('useGitManager following the arrow keys', () => {
+  /** The sample source, and what was read from it for a selection: a commit's files, or a file's diff. */
+  function recordingSource() {
+    const source = new MockGitDataSource()
+    const read: string[] = []
+    const getCommitFiles = source.getCommitFiles.bind(source)
+    source.getCommitFiles = (repoId, hash) => {
+      read.push(`files of ${hash}`)
+      return getCommitFiles(repoId, hash)
+    }
+    const getFileDiff = source.getFileDiff.bind(source)
+    source.getFileDiff = (repoId, hash, path) => {
+      read.push(`diff of ${path}`)
+      return getFileDiff(repoId, hash, path)
+    }
+    return { source, read }
+  }
+
+  /** A loaded manager, and the list of what it reads from here on. */
+  async function followingKeys() {
+    const { source, read } = recordingSource()
+    const gm = await loadedManager(source)
+    read.length = 0
+    return { gm, read }
+  }
+
+  const keysRest = () => vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('moving to a commit selects it at once, as a click would, and reads it only when the keys have rested', async () => {
+    const { gm, read } = await followingKeys()
+    await gm.selectFile(1)
+    await gm.openCompare()
+    read.length = 0
+
+    void gm.moveToCommit(3)
+    expect(gm.commit.value?.hash).toBe('2d6e914')
+    expect(gm.status.value).toBe('Viewing commit 2d6e914')
+    expect(gm.selectedFileIndex.value).toBe(0)
+    expect(gm.compareOpen.value).toBe(false)
+    expect(gm.filesLoading.value).toBe(true)
+    expect(gm.files.value).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(KEYS_REST_MS - 1)
+    expect(read).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(read).toEqual(['files of 2d6e914', 'diff of src/main/java/com/example/inventory/catalog/SkuLookup.java'])
+    expect(gm.filesLoading.value).toBe(false)
+    expect(gm.file.value?.path).toMatch(/SkuLookup\.java$/)
+    expect(gm.activeHunks.value).toEqual(skuLookupDiff)
+  })
+
+  it('reads only the commit the keys stop on, however many they passed', async () => {
+    const { gm, read } = await followingKeys()
+    for (const index of [1, 2, 3, 4]) {
+      void gm.moveToCommit(index)
+      // A key held down repeats well inside the time the keys must rest.
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS / 3)
+    }
+    await keysRest()
+
+    const stoppedOn = gm.commits.value[4]!.hash
+    expect(gm.commit.value?.hash).toBe(stoppedOn)
+    expect(read.filter((entry) => entry.startsWith('files of'))).toEqual([`files of ${stoppedOn}`])
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('a click while the keys rest is read at once, and the commit the keys were on never is', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToCommit(3)
+    await gm.selectCommit(1)
+    const clicked = gm.commits.value[1]!.hash
+    expect(read[0]).toBe(`files of ${clicked}`)
+
+    await keysRest()
+    expect(read).not.toContain('files of 2d6e914')
+    expect(gm.commit.value?.hash).toBe(clicked)
+    expect(gm.filesLoading.value).toBe(false)
+  })
+
+  it('a commit the keys left for another repository is never read into it', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToCommit(3)
+    await gm.selectRepository('storefront')
+    await keysRest()
+
+    expect(read).not.toContain('files of 2d6e914')
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('a refresh while the keys rest neither reads the commit early nor reads it twice', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToCommit(3)
+    await gm.refresh()
+    expect(read).toEqual([])
+    expect(gm.commit.value?.hash).toBe('2d6e914')
+
+    await keysRest()
+    expect(read.filter((entry) => entry.startsWith('files of'))).toEqual(['files of 2d6e914'])
+  })
+
+  it('ignores a move to a commit that isn’t in the history', async () => {
+    const { gm, read } = await followingKeys()
+    await gm.moveToCommit(99)
+    await keysRest()
+    expect(gm.commit.value?.hash).toBe('9f3a1c2')
+    expect(gm.status.value).toBe('Ready')
+    expect(read).toEqual([])
+  })
+
+  it('moving to a file selects it at once and reads its diff only when the keys have rested', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToFile(1)
+    expect(gm.file.value?.path).toBe('src/main/resources/application.yml')
+    expect(gm.diffLoading.value).toBe(true)
+    expect(gm.activeHunks.value).toEqual([])
+    expect(read).toEqual([])
+
+    await keysRest()
+    expect(read).toEqual(['diff of src/main/resources/application.yml'])
+    expect(gm.diffLoading.value).toBe(false)
+    expect(gm.activeHunks.value).toEqual(reservationConfigDiff)
+  })
+
+  it('reads only the file the keys stop on, and a clicked file at once', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToFile(1)
+    void gm.moveToFile(0)
+    await keysRest()
+    expect(read).toEqual(['diff of src/main/java/com/example/inventory/reservation/ReservationExpiryJob.java'])
+    expect(gm.activeHunks.value).toEqual(expiryJobDiff)
+
+    read.length = 0
+    void gm.moveToFile(0)
+    await gm.selectFile(1)
+    expect(read).toEqual(['diff of src/main/resources/application.yml'])
+    await keysRest()
+    expect(read).toHaveLength(1)
+    expect(gm.activeHunks.value).toEqual(reservationConfigDiff)
+  })
+
+  it('says so when the commit the keys stopped on can’t be read', async () => {
+    const { source } = recordingSource()
+    const gm = await loadedManager(source)
+    source.getCommitFiles = async () => {
+      throw new Error('object file is empty')
+    }
+    void gm.moveToCommit(3)
+    await keysRest()
+    expect(gm.status.value).toBe('Couldn’t load changed files: object file is empty')
+    expect(gm.filesLoading.value).toBe(false)
+    expect(gm.files.value).toEqual([])
   })
 })
 

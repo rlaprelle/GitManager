@@ -36,6 +36,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   selectFile: [index: number]
+  /** The arrow keys moved to a file in the list: its diff can wait until they stop. */
+  moveToFile: [index: number]
   setDiffMode: [mode: DiffMode]
   openCompare: []
   closeCompare: []
@@ -113,6 +115,7 @@ const toolbarButton =
         :class="fileListSized && sizedFileList"
         :selected-index="selectedFileIndex"
         @select="emit('selectFile', $event)"
+        @move="emit('moveToFile', $event)"
       />
       <PaneDivider
         v-if="!compareOpen"
