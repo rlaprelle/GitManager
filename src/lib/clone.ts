@@ -11,18 +11,26 @@ export function repositoryNameFromUrl(url: string): string {
   return last.replace(/\.git$/i, '')
 }
 
-/**
- * `scheme://[user@]host/path`. Neither the user nor the host may start with `-`: ssh would read
- * either as an option (`ssh://-oProxyCommand=…`). `(?!-)` refuses a host starting with one, and
- * `(?![^\s/]*@-)` a user (anything before the first `/` with `-` right after an `@`).
+/*
+ * In `scheme://[user@]host/path`, neither the user nor the host may start with `-`, or ssh could
+ * read it as an option (`ssh://-oProxyCommand=…`). Git unwraps a host in brackets (`[-o…]`) and
+ * decodes the user and host (`%2d` is `-`, `%40` is `@`), so each part is matched by what it may
+ * start with rather than by what it mustn't.
  */
-const URL_WITH_SCHEME = /^(https?|ssh|git|file):\/\/(?!-)(?![^\s/]*@-)[^\s/][^\s]*$|^file:\/\/\/[^\s]+$/i
+/** `user[:password]@`: starts with a word character, so never `-` or `%2d`. */
+const URL_USER = String.raw`\w[^\s/@?#]*@`
+/** Starts with a word character, or `[` and a hex digit (IPv6); no `%`, which could hide an `@-`. */
+const URL_HOST = String.raw`(?:\w|\[[0-9a-f])[^\s/@%?#]*`
+const URL_WITH_SCHEME = new RegExp(
+  String.raw`^(https?|ssh|git|file):\/\/(?:${URL_USER})?${URL_HOST}(?:[/?#]\S*)?$|^file:\/\/\/\S+$`,
+  'i',
+)
 /**
  * `[user@]host:path`, git's scp-like form. The user and the host each start with a word character,
  * never `-` (a dash inside either is fine), so nothing here can read as an option. A one-letter
  * host would be a Windows drive (`C:\repos`).
  */
-const SCP_LIKE = /^([\w.][\w.-]*@)?\w[\w.-]+:(?![\\/])[^\s]+$/
+const SCP_LIKE = /^(\w[\w.-]*@)?\w[\w.-]+:(?![\\/])[^\s]+$/
 
 /**
  * Why git shouldn't be given this URL, or null if it may. Only transports that fetch a repository:

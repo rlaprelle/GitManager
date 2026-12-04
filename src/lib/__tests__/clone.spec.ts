@@ -34,18 +34,37 @@ describe('cloneUrlProblem', () => {
       'host:path',
       'user.name@my-host.example:repo.git',
       'ssh://git@my-host.example/team/api.git',
+      'https://user:p%40ss@host/repo.git',
     ]) {
       expect(cloneUrlProblem(url), url).toBeNull()
     }
   })
 
-  it('refuses what git could read as an option, or run as a command', () => {
+  it('refuses what git could read as an option', () => {
     expect(cloneUrlProblem('--upload-pack=calc.exe')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('-u:foo')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('--config:x')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('-x@host:repo.git')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('ssh://-oProxyCommand=calc/repo.git')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('ssh://-u@host/repo.git')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('ssh://user@-oProxyCommand=calc/repo.git')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('user@-host:repo.git')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('.@host:repo.git')).toMatch(/isn’t a repository URL/)
+  })
+
+  it('refuses a dash git would unwrap from brackets or decode from %2d (%40 is an @)', () => {
+    for (const url of [
+      'ssh://[-oProxyCommand=calc]/repo.git',
+      'ssh://user@[-oProxyCommand=calc]/repo.git',
+      'ssh://%2doProxyCommand=calc/repo.git',
+      'ssh://user@%2doProxyCommand=calc/repo.git',
+      'ssh://user%40-oProxyCommand=calc/repo.git',
+    ]) {
+      expect(cloneUrlProblem(url), url).toMatch(/isn’t a repository URL/)
+    }
+  })
+
+  it('refuses what git could run as a command', () => {
     expect(cloneUrlProblem('ext::sh -c touch% /tmp/pwned')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('fd::17')).toMatch(/isn’t a repository URL/)
   })
