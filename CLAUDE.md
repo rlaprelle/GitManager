@@ -49,6 +49,7 @@ build/                      app icon artwork (SVG) and the generated, committed 
 e2e/, e2e-electron/         Playwright acceptance tests: browser, and the built Electron app; e2e/support/ holds what both share (page checks, how results are reported), e2e-electron/support/ what a failed desktop test keeps
 .github/workflows/          the checks every pull request runs, and the release
 .github/branch-protection/  each protected branch's rules: the PUT body for gh api, applied by hand (README)
+.github/dependabot.yml      which dependency updates arrive as pull requests into dev, and which packages are held back, each with its condition
 docs/                       ARCHITECTURE.md
 (root)                      index.html and desktop.html (the two entry pages), electron-builder.yml (installer), the Vite, electron-vite, Vitest and Playwright configs, one tsconfig per project reference
 ```
@@ -105,6 +106,8 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 ## Constraints / quirks
 
 - **TypeScript pinned `~6.0`.** TS 7 is the native compiler; `vue-tsc` 3 needs the JS compiler API. Don't bump without checking vue-tsc support.
+- **Some packages are held back on purpose** (`ignore` in `.github/dependabot.yml`, each entry with its condition): TypeScript, the major versions of the Vite family (`vite`, `vitest`, `@vitest/coverage-v8`, `electron-vite`, `@vitejs/plugin-vue`, which move together), and `@types/node`'s. Don't raise one unless its condition holds, and delete its entry when you do.
+- **`overrides.tar` in `package.json` is a security fix, not a preference**: `app-builder-lib` and `node-gyp` (both under `electron-builder`) ask for `tar` 7, and every 7 has a known vulnerability. Delete it once they ask for 8 themselves (`npm ls tar`). A fix for a vulnerable package goes on a branch off `dev` when it is tooling, and is a hotfix off `main` when the installer ships it (CONTRIBUTING.md, "Dependency updates").
 - **Tailwind v4 is CSS-configured** (`@theme`, `@utility`, `@layer base` in `src/style.css`). There is no `tailwind.config.js`.
 - **`toRaw(props.source)` in `App.vue` is required.** VTU/parents pass props as reactive proxies; `MockGitDataSource` uses `structuredClone`, which throws on proxies.
 - **Playwright `reuseExistingServer: false` on port 4317** on purpose — another local Vite app may own a common port; tests must never hit a foreign server.
@@ -145,7 +148,7 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 - **Desktop renderer entry is `desktop.html`** (`out/renderer/desktop.html`; dev URL + `/desktop.html`), not `index.html`.
 - `npm run dev` and `npm run dev:app` both use port 5173; run one at a time.
 - JetBrains Mono renders ligatures (`==`, `||`) in diffs — expected, matches the design.
-- `npm audit` moderate warnings come from `@vue/test-utils` (dev-only).
+- `npm audit`'s moderate warnings come from `@vue/test-utils` and `electron-builder` (tooling, neither shipped); the only fix either offers is a downgrade. Anything it rates higher gets fixed.
 
 ## Git workflow
 
@@ -161,7 +164,7 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 | File | Purpose | Audience | Out of scope |
 |------|---------|----------|-------------|
 | `README.md` | Product description: what, who, concepts, design principles, how to run and test; how to cut a release and maintain the repository | Humans discovering the project, the maintainer | Architecture internals, data model, agent conventions |
-| `CONTRIBUTING.md` | The path of a change: branches, checks before a PR, review, releases and hotfixes | Human contributors, the maintainer | Code conventions (here), release mechanics (README) |
+| `CONTRIBUTING.md` | The path of a change: branches, checks before a PR, review, releases and hotfixes; how dependency updates and vulnerability alerts are handled | Human contributors, the maintainer | Code conventions (here), release mechanics (README) |
 | `CLAUDE.md` | Commands, structure, rules, conventions, constraints, quirks | Coding agents | Narrative walkthrough, product marketing |
 | `docs/ARCHITECTURE.md` | Layers, data model, `GitDataSource` contract, state rules, rendering, theming, test layers | Both humans and agents | Product framing, dev setup instructions |
 

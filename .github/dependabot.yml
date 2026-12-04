@@ -1,0 +1,80 @@
+# Dependabot opens a pull request into dev when a package the project names (package.json), or an
+# action a workflow uses, has a new version. Each one runs the same four checks as any other pull
+# request. CONTRIBUTING.md ("Dependency updates") says what to do with them.
+#
+# GitHub reads this file from the default branch, main: a change here does nothing until it is there.
+#
+# Minor and patch versions arrive together, once a week: one pull request for the npm packages and one
+# for the actions. A major version is never grouped: it gets a pull request of its own.
+#
+# This file is about new versions only. A known vulnerability arrives as a Dependabot alert, and its
+# fix is made by hand: Dependabot's own security updates are switched off in the repository's
+# settings, because they are opened only against main, whatever target-branch says here.
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      npm-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+    # A major version waits three weeks after its release, so that its first patch releases are in
+    # before it is taken. This is for Electron, whose major versions are taken every time, in the sprint
+    # the pull request arrives; the other packages' major versions wait as long, for the same reason.
+    cooldown:
+      semver-major-days: 21
+    # Held back on purpose. Each entry says when to let it go; delete the entry then.
+    ignore:
+      # Stays on 6.0 until vue-tsc supports the next major version: TypeScript 7 is the native
+      # compiler, and vue-tsc needs the JavaScript compiler's API.
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+
+      # These five move to a new major version together, by hand, once electron-vite supports the new
+      # Vite: until then the desktop build can't use it.
+      - dependency-name: vite
+        update-types:
+          - version-update:semver-major
+      - dependency-name: vitest
+        update-types:
+          - version-update:semver-major
+      - dependency-name: '@vitest/coverage-v8'
+        update-types:
+          - version-update:semver-major
+      - dependency-name: electron-vite
+        update-types:
+          - version-update:semver-major
+      - dependency-name: '@vitejs/plugin-vue'
+        update-types:
+          - version-update:semver-major
+
+      # Follows the major version of Node in use (node-version in the workflows): raise both together.
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch

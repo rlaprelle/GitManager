@@ -130,3 +130,37 @@ git log --oneline v1.2.16..origin/main   # with the newest release's tag; nothin
    ```powershell
    git push -u origin hotfix/short-name-to-dev
    ```
+
+## Dependency updates
+
+This part is for the maintainer. README's [Dependency updates](README.md#dependency-updates) has the settings behind it.
+
+### New versions
+
+Dependabot opens pull requests into `dev`, on Mondays:
+
+- **Minor and patch versions** arrive together: one pull request for the npm packages, and one for the GitHub Actions.
+- **A major version** gets a pull request of its own. For an npm package it comes three weeks after the release, so that the first patch releases are in.
+- **Packages held back on purpose** get none. `.github/dependabot.yml` lists them, each with the condition for letting it go.
+
+Each one runs the same four checks as any other pull request: merge it when they pass. One that fails is a change like any other. Close it, and make the update by hand on a branch off `dev`, with whatever the new version needs.
+
+### A known vulnerability
+
+It arrives as a Dependabot alert, the day it is published, with no pull request: the fix is made by hand. Where it starts depends on whether the installer ships the package:
+
+- **Shipped:** Electron itself, and what the build bundles into `out/`: `vue`, `electron-updater`, the two fonts, and the packages those bring with them. The fix is a [hotfix](#hotfixes), off `main`.
+- **Tooling:** every other package (the build, the tests, the installer's builder). The fix goes on a branch off `dev`, like any change.
+
+`npm ls <package>` shows which packages bring an indirect one in, and so which of the two it is.
+
+For a package that `package.json` names, raise its version there. For an indirect one, `npm update <package>` moves it as far as the packages that use it allow, and changes only `package-lock.json`. If none of the versions they allow has the fix, an `overrides` entry in `package.json` forces one that does. `npm audit` then says whether the fix is in.
+
+An override is a debt: it puts a package under code that never asked for that version. Check what uses the package by hand (for the installer's builder, `npm run dist`), and delete the entry once `npm ls <package>` shows the fixed version without it. `tar` has one today: `electron-builder`'s packages ask for `tar` 7, and every 7 has a known vulnerability.
+
+### A major version of Electron
+
+It is taken every time, in the sprint its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
+
+1. **The installed build.** On the pull request's branch, run `npm run dist` and install what it leaves in `release\`. The app starts, opens a repository and shows its history, and Ctrl+R and Ctrl+Shift+I do nothing.
+2. **The update.** The next release is the first with the new Electron. With the release before it installed, publish the new one and start the installed app: the status bar offers **Restart now**, and the app comes back as the new version.

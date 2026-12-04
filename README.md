@@ -138,6 +138,22 @@ If you ever must push directly, an admin can untick **Do not allow bypassing the
 
 For how the code is organised, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+### Dependency updates
+
+Dependabot watches the npm packages `package.json` names and the GitHub Actions the workflows use, and opens a pull request into `dev` when one has a new version. [CONTRIBUTING.md](CONTRIBUTING.md#dependency-updates) says when they arrive and what to do with each. What it watches, and what it leaves alone, is in `.github/dependabot.yml`. GitHub reads that file from `main`, so a change to it does nothing until a `dev` → `main` pull request has carried it there.
+
+Two of the repository's settings go with the file. Dependabot alerts are on, so that a known vulnerability in any package, the indirect ones included, reaches you the day it is published:
+
+```powershell
+gh api --method PUT repos/rlaprelle/GitManager/vulnerability-alerts
+```
+
+Dependabot's security updates are off, so an alert's fix is made by hand. Dependabot would open each one against `main`, whatever the file says, and most vulnerable packages are build and test tooling, whose fix belongs on `dev`:
+
+```powershell
+gh api --method DELETE repos/rlaprelle/GitManager/automated-security-fixes
+```
+
 ### Real repositories
 
 The interface talks to git through a single TypeScript interface, `GitDataSource` (`src/services/GitDataSource.ts`). It asks only for what the screen shows (a repository's branches, a page of history, one commit's files, one file's diff), so large repositories never have to be read in full: the history shows the newest 200 commits, and **Show more commits** at the end of the list adds 200 at a time.
