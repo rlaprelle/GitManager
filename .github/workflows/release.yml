@@ -1,7 +1,7 @@
 # Cuts a release from main when someone presses "Run workflow" (Actions → Release).
 #
 # The version is worked out, never edited by hand: pick patch, minor or major, and the run raises the
-# newest published release's (its tag) by that step: 1.2.16 → 1.2.17, 1.3.0 or 2.0.0. It goes into
+# highest published release's (its tag, compared by number) by that step: 1.2.16 → 1.2.17, 1.3.0 or 2.0.0. It goes into
 # package.json on the runner only; the repository's says 0.0.0-dev. Every test suite must pass before
 # anything is made, and the unit tests must still cover 99% of the code. A run that fails leaves
 # nothing behind: no tag, no release.

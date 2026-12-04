@@ -4,7 +4,7 @@ A calm, dark-themed git client that puts the questions you ask most often on one
 
 Git Manager is for developers who juggle several repositories and want a quick visual answer without reaching for the command line. That might be a service, its API client, a front end and a dotfiles repo all at once.
 
-> **Status:** the Windows desktop app works on your real repositories with your installed Git for Windows: add or clone repositories, browse their branches, history and diffs, create, check out and delete branches, fetch, pull and push, and merge branches, resolving conflicts on screen. The browser version runs on built-in sample repositories, where every button works against sample data. See [Real repositories](#real-repositories).
+> **Status:** the Windows desktop app works on your real repositories with your installed Git for Windows: add or clone repositories, browse their branches, history and diffs, create, check out and delete branches, fetch, pull and push, and merge branches, resolving conflicts on screen. The browser version runs on built-in sample repositories, where the buttons work against sample data (Add repository only says what the desktop app would ask for). See [Real repositories](#real-repositories).
 
 ## What you can do
 
@@ -23,18 +23,18 @@ Git Manager is for developers who juggle several repositories and want a quick v
 - **Fetch, pull and push** from the header. The button you clicked says what's happening ("Fetching…") until git finishes, and the status bar says what happened:
   - **Fetch** updates every remote and drops branches deleted there: "Fetched: 2 branches updated, 1 new, 1 removed". The ↑/↓ counts and "Last fetch" update with it.
   - **Pull** brings the checked-out branch up to its remote branch, but only when that is a plain fast-forward: "Pulled 3 commits from origin/main". If you and the remote both have new commits, your branch stays where it is and the Merge dialog offers to merge the remote branch. (If you've opened another repository by the time the pull finishes, a notification says so instead; pull again there to get the offer.) Uncommitted changes that would be overwritten are named, as with Checkout.
-  - **Push** sends the checked-out branch to the remote branch it tracks: "Pushed 2 commits to origin/feature". It never forces: if the remote has commits you don't, it says to pull first. A branch that tracks nothing yet is published to `origin` and tracks it from then on.
+  - **Push** sends the checked-out branch to the remote branch it tracks: "Pushed 2 commits to origin/feature". It never forces: if the remote has commits you don't, it says to pull first. A branch that tracks nothing yet is published to `origin` (or to the repository's only remote) and tracks it from then on.
   - **Signing in** uses git's own windows: Git Credential Manager for HTTPS, and Git for Windows' password window for an SSH passphrase or a server's unknown host key.
-  - **A stalled connection fails with git's reason**: after 20 seconds trying to connect, or a minute with nothing moving. A slow transfer that keeps moving is never cut off.
+  - **A stalled connection fails with git's reason**: an SSH connection that can't be made within 20 seconds, or any transfer with nothing moving for a minute. A slow transfer that keeps moving is never cut off.
 - **Merge a branch, with nothing on disk changing until you're done.** **Merge…** in the header merges a branch you pick into the checked-out one (to merge somewhere else, check that branch out first). The dialog says beforehand what will happen: how many commits come in, whether the branch just moves forward or gets a merge commit (following git's default and your `merge.ff` setting), and which files conflict. A merge with no conflicts completes straight away. With conflicts, the merge screen opens:
   - **Three panes, lined up:** *Ours* (your branch), the *Result*, and *Theirs* (the branch coming in). Changes only one side made are already in; their arrow takes them back out.
   - **Arrows bring in a side.** Each conflict has an arrow from each side. Use one or both: they stack in the order you click, and clicking again takes a side back. The conflict also shows what the lines were before either branch changed them, and what each branch did. **Edit by hand** opens a box for just that conflict, for when the answer is a mix of both; until you press Done or Cancel, Complete merge and the file list wait, so nothing you typed is left behind. **Use neither side** drops the lines.
   - **Finishing:** **Mark resolved** is an optional checkpoint for your own tracking; it stages nothing. **Complete merge** makes the merge commit and only then updates your files. **Discard merge** walks away, and there's nothing to undo because nothing changed. Merge commits are signed if your git signs commits, but commit hooks don’t run. Close the app halfway and your choices are still there next time. (If a merge is ever too large to be kept that way, a notification says so while you work, so you can finish before closing.) One unfinished merge is kept per repository: if one is waiting for its branch to be checked out again and you start another that has conflicts, the Merge dialog says so and asks before replacing it. If a branch moves meanwhile, the merge is worked out again and your choices are kept for the files that came out the same.
-  - **Left to a terminal:** files deleted on one side, binary files, Git LFS files, files that aren't UTF-8 text, links, and files both branches added with only one of them executable can't be resolved here, and the dialog says so before anything starts. Files the merge would overwrite (uncommitted changes, or untracked and ignored files in the way) must be committed, stashed or moved first; other uncommitted work is left alone. A merge, rebase or cherry-pick already under way outside the app gets a notice and is left for you to finish there.
+  - **Left to a terminal:** files deleted on one side, binary files, Git LFS files, files that aren't UTF-8 text, links, and files both branches added with only one of them executable can't be resolved here, and the dialog says so before anything starts. Files the merge would overwrite (uncommitted changes, or untracked and ignored files in the way) must be committed, stashed or moved first; other uncommitted work is left alone. A merge, rebase, cherry-pick or revert already under way outside the app gets a notice and is left for you to finish there.
 
 ## Core concepts
 
-- **Current branch vs. selected branch.** The *current* branch is the one checked out (`HEAD`). The *selected* branch is the one you're looking at in the history. Browsing a branch never checks it out. Only the Checkout button does.
+- **Current branch vs. selected branch.** The *current* branch is the one checked out (`HEAD`). The *selected* branch is the one you're looking at in the history. Browsing a branch never checks it out. Only Checkout does, or New branch with **Check out the new branch** ticked.
 - **Git diff vs. simple diff.** A git diff is about one commit: what that commit did to a file. A simple diff only compares two pieces of text. Comparing two unrelated files only makes sense as a simple diff, so in compare mode the git diff view is turned off.
 - **The status bar is the activity log.** Every action reports its outcome along the bottom of the window, including failures. What you mustn't miss also comes as a notification.
 
@@ -69,6 +69,7 @@ To contribute a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```powershell
 npm test               # unit and component tests (Vitest)
+npm run test:watch     # the same tests, run again as files change
 npm run test:coverage  # the same tests with coverage; fails below 99%, and writes a report to coverage/
 npm run test:e2e       # acceptance tests that drive the UI in a real browser (Playwright)
 npm run test:e2e:app   # builds the desktop app, then drives it with Playwright's Electron support
@@ -87,7 +88,7 @@ npm run icon           # regenerate build/icon.ico after editing build/icon.svg 
 
 ### Cutting a release
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. You never edit the version: the workflow works it out from the newest published release.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`), started by hand, from `main`. You never edit the version: the workflow works it out from the highest-numbered published release.
 
 1. Get what you want released into `main`: a pull request from `dev` for a major or minor release, or a [hotfix](CONTRIBUTING.md#hotfixes) for a patch.
 2. On GitHub, open **Actions → Release → Run workflow**, on `main`, and pick which number to raise:
@@ -98,7 +99,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`), started 
    | `minor` | 1.3.0 |
    | `major` | 2.0.0 |
 
-   The workflow refuses a version that already has a release, including an unpublished draft. Then it runs typecheck and all four test suites, the unit tests under coverage (below 99% fails the run), builds the installer with that version, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
+   The workflow refuses a version that already has a release, including an unpublished draft. Then it runs all four checks (typecheck, the unit tests under coverage, where below 99% fails the run, and both Playwright suites), builds the installer with that version, and makes a **draft** release, aimed at the commit it tested, with the installer and `latest.yml` (what installed apps check). If anything fails, it leaves nothing behind.
 3. Open the draft on the Releases page, add notes, and **Publish release**. Publishing creates the tag (say `v1.2.17`), so a tag always means a published release, and the next run counts from it. Installed apps see the release only once it's published.
 
 `package.json` in the repository says `0.0.0-dev`, which is what development runs and a local `npm run dist` installer show; only a released build has a real version. Don't create releases or push `v*` tags by hand: the next run would count from that tag, and that release would have no installer.

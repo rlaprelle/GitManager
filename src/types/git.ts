@@ -2,8 +2,8 @@
 export type FileStatus = 'A' | 'M' | 'D' | 'R'
 
 /**
- * One hunk of a diff. Each line starts with '+', '-' or ' ' (context),
- * exactly as in `git diff` output.
+ * One hunk of a diff. Each line starts with '+', '-' or ' ' (context), exactly as in `git diff`
+ * output, or with '\' for git's "\ No newline at end of file" note about the line before it.
  */
 export interface Hunk {
   oldStart: number
@@ -44,7 +44,7 @@ export interface Commit {
   author: string
   /** Author date, ISO 8601. The UI formats it ('Today 11:42'). */
   date: string
-  /** Branch names pointing at this commit; remote ones start with 'origin/'. */
+  /** Branch names pointing at this commit, as the branch list names them ('main', 'origin/main'). */
   refs: string[]
   graph: GraphRow
 }
