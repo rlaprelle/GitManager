@@ -19,7 +19,8 @@ import { destinationOf, remotesToCheckOut } from '@/lib/checkout'
 import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
 import { divergedElsewhereMessage } from '@/lib/merge'
-import { headLabel as describeHead, pluralize, shortHash, splitPath, syncLabel } from '@/lib/format'
+import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
+import { type TrackingNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { useDeleteFlow } from './deleteFlow'
 import { latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
@@ -66,7 +67,7 @@ interface CheckoutRequest {
   options: CheckoutOptions
 }
 
-const NO_BRANCHES: Branches = { local: [], remote: [] }
+const NO_BRANCHES: Branches = { local: [], remote: [], remotes: [] }
 const NO_HISTORY: HistoryPage = { commits: [], hasMore: false }
 
 export function useGitManager(source: GitDataSource, options: GitManagerOptions) {
@@ -155,11 +156,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** What the header and status bar call HEAD: the branch, or 'detached HEAD'. */
   const headLabel = computed(() => describeHead(repository.value?.currentBranch ?? null))
 
-  /** '↑2 vs origin' for the checked-out branch, or null when it's in sync. */
-  const headerSyncLabel = computed<string | null>(() => {
+  /**
+   * What the header says beside the checked-out branch: '↑2 vs origin/main', or why it has no counts
+   * ('local only'). Null when there is nothing to say, or no branch is checked out.
+   */
+  const headerSync = computed<TrackingNote | null>(() => {
     const local = branches.value.local.find((b) => b.name === currentBranch.value)
-    const label = local ? syncLabel(local) : ''
-    return label ? `${label} vs origin` : null
+    return local ? headerTracking(local, trackingOf(local, branches.value)) : null
   })
 
   /** What the history pane says instead of rows: loading, couldn't load, or no commits; null when it has rows. */
@@ -1000,7 +1003,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     file,
     currentBranch,
     headLabel,
-    headerSyncLabel,
+    headerSync,
     historyMessage,
     diffMode,
     activeHunks,

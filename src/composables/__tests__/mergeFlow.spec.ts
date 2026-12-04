@@ -39,7 +39,7 @@ const STRAY_TIP = '2d6e914'
 /** Sample data in which someone has made a local branch called 'origin/main', the remote branch's name too. */
 function sourceWithSharedName(): MockGitDataSource {
   const repositories = structuredClone(sampleRepositories)
-  repositories.find((repo) => repo.id === 'inventory')!.localBranches.push({ name: 'origin/main', ahead: 0, behind: 0, tipHash: STRAY_TIP })
+  repositories.find((repo) => repo.id === 'inventory')!.localBranches.push({ name: 'origin/main', ahead: 0, behind: 0, tipHash: STRAY_TIP, upstream: null })
   return new MockGitDataSource(repositories)
 }
 

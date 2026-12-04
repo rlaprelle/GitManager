@@ -1,4 +1,4 @@
-import type { ConflictFile } from '@/types/git'
+import type { ConflictFile, TrackedBranch } from '@/types/git'
 import type { SampleCommit, SampleFileChange, SampleRepository } from './sampleTypes'
 import {
   checkoutServiceDiff,
@@ -30,6 +30,11 @@ function daysAgo(days: number, time: string): string {
 
 function minutesAgo(minutes: number): string {
   return new Date(LOADED_AT.getTime() - minutes * 60_000).toISOString()
+}
+
+/** What a sample branch tracks: origin's branch of its own name, as the branches of a clone do. */
+function origin(branch: string): TrackedBranch {
+  return { name: `origin/${branch}`, kind: 'remote', gone: false }
 }
 
 type LinearCommit = Omit<SampleCommit, 'parents'>
@@ -101,9 +106,9 @@ const inventoryService: SampleRepository = {
   lastFetch: minutesAgo(12),
   mergeConflicts: { main: MAIN_INTO_RESERVATIONS },
   localBranches: [
-    { name: 'feature/stock-reservations', ahead: 2, behind: 0, tipHash: '9f3a1c2' },
-    { name: 'main', ahead: 0, behind: 0, tipHash: 'c81f5a3' },
-    { name: 'bugfix/sku-null-check', ahead: 0, behind: 0, tipHash: '2d6e914' },
+    { name: 'feature/stock-reservations', ahead: 2, behind: 0, tipHash: '9f3a1c2', upstream: origin('feature/stock-reservations') },
+    { name: 'main', ahead: 0, behind: 0, tipHash: 'c81f5a3', upstream: origin('main') },
+    { name: 'bugfix/sku-null-check', ahead: 0, behind: 0, tipHash: '2d6e914', upstream: origin('bugfix/sku-null-check') },
   ],
   remoteBranches: [
     { name: 'origin/main', tipHash: 'c81f5a3', isDefault: true },
@@ -249,7 +254,7 @@ const pricingApi: SampleRepository = {
   currentBranch: 'main',
   changedFileCount: 0,
   lastFetch: minutesAgo(12),
-  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '7c1d2e0' }],
+  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '7c1d2e0', upstream: origin('main') }],
   remoteBranches: [
     { name: 'origin/main', tipHash: '7c1d2e0', isDefault: true },
     { name: 'origin/develop', tipHash: 'd24c8e7' },
@@ -306,8 +311,8 @@ const storefrontWeb: SampleRepository = {
   changedFileCount: 1,
   lastFetch: minutesAgo(12),
   localBranches: [
-    { name: 'develop', ahead: 1, behind: 0, tipHash: '5f8c2a4' },
-    { name: 'main', ahead: 0, behind: 0, tipHash: '92d0f6c' },
+    { name: 'develop', ahead: 1, behind: 0, tipHash: '5f8c2a4', upstream: origin('develop') },
+    { name: 'main', ahead: 0, behind: 0, tipHash: '92d0f6c', upstream: origin('main') },
   ],
   remoteBranches: [
     { name: 'origin/develop', tipHash: 'b3e7d10' },
@@ -348,7 +353,7 @@ const buildTools: SampleRepository = {
   currentBranch: 'main',
   changedFileCount: 0,
   lastFetch: minutesAgo(12),
-  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2' }],
+  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: origin('main') }],
   remoteBranches: [{ name: 'origin/main', tipHash: '4c6b9e2', isDefault: true }],
   commits: linearHistory([
     {
@@ -385,7 +390,7 @@ const dotfiles: SampleRepository = {
   currentBranch: 'main',
   changedFileCount: 0,
   lastFetch: minutesAgo(12),
-  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8' }],
+  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8', upstream: origin('main') }],
   remoteBranches: [{ name: 'origin/main', tipHash: '6d2a0f8', isDefault: true }],
   commits: linearHistory([
     {

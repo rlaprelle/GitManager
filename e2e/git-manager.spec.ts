@@ -115,6 +115,29 @@ test.describe('deleting a branch', () => {
     await expect(branch(page, 'bugfix/sku-null-check')).toHaveCount(0)
   })
 
+  test('a branch whose remote branch was deleted says so, in its row and in the header once it is checked out', async ({ page }) => {
+    const row = sidebar(page).getByRole('button', { name: /^bugfix\/sku-null-check/ })
+    await expect(row.getByTestId('branch-tracking')).toHaveCount(0)
+
+    await branch(page, 'origin/bugfix/sku-null-check').click()
+    await deleteButton(page, 'origin/bugfix/sku-null-check').click()
+    const dialog = page.getByRole('dialog', { name: 'Delete origin/bugfix/sku-null-check?' })
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText('Deleted origin/bugfix/sku-null-check (was 2d6e914)')
+
+    await expect(row.getByTestId('branch-tracking')).toHaveText('remote deleted')
+    await expect(row.getByTestId('branch-tracking')).toHaveAttribute('data-kind', 'warning')
+    // The mark is for the eye: the row's name and its tooltip say it as a sentence.
+    const sentence = 'origin/bugfix/sku-null-check, which this branch tracks, was deleted'
+    await expect(row).toHaveAccessibleName(`bugfix/sku-null-check ${sentence}`)
+    await expect(row).toHaveAttribute('title', sentence)
+
+    await row.click()
+    await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('bugfix/sku-null-check')
+    await expect(header(page).getByTestId('header-sync')).toHaveText('origin/bugfix/sku-null-check was deleted')
+  })
+
   test('the checked-out branch’s name can be read beside its badge and bin, at the smallest desktop size too', async ({ page }) => {
     const row = sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })
     for (const size of [
@@ -204,6 +227,56 @@ test.describe('creating a branch', () => {
     await expect(page.getByRole('button', { name: /HEAD → feature\/new-search/ })).toBeVisible()
   })
 
+  test('a new branch is marked local only, in its row and in the header, until it is pushed', async ({ page }) => {
+    await openNewBranchDialog(page)
+    await newBranchDialog(page).getByLabel('Branch name').fill('feature/new-search')
+    await newBranchDialog(page).getByRole('button', { name: 'Create branch' }).click()
+
+    const row = sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })
+    await expect(row.getByTestId('branch-tracking')).toHaveText('local only')
+    await expect(row.getByTestId('branch-tracking')).toHaveAttribute('data-kind', 'muted')
+    const sentence = 'This branch is local only: it tracks no branch on a remote'
+    await expect(row).toHaveAccessibleName(`feature/new-search HEAD ${sentence}`)
+    await expect(row).toHaveAttribute('title', sentence)
+    await expect(header(page).getByTestId('header-sync')).toHaveText('local only')
+
+    await header(page).getByRole('button', { name: 'Push' }).click()
+    await expect(status(page)).toHaveText('Published feature/new-search to origin; it now tracks origin/feature/new-search')
+    await expect(row.getByTestId('branch-tracking')).toHaveCount(0)
+    await expect(row).toHaveAccessibleName('feature/new-search HEAD')
+    await expect(header(page).getByTestId('header-sync')).toHaveCount(0)
+  })
+
+  test('the mark sits beside a short name, and goes under a name it would otherwise squeeze', async ({ page }) => {
+    const create = async (name: string) => {
+      await openNewBranchDialog(page)
+      await newBranchDialog(page).getByLabel('Branch name').fill(name)
+      await newBranchDialog(page).getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+      await newBranchDialog(page).getByRole('button', { name: 'Create branch' }).click()
+      await expect(newBranchDialog(page)).toBeHidden()
+    }
+    const placesIn = async (branch: string) => {
+      const row = sidebar(page).getByRole('button', { name: new RegExp(`^${branch}\\s`) })
+      await expect(row.getByTestId('branch-tracking')).toHaveText('local only')
+      return {
+        name: (await row.getByTitle(branch, { exact: true }).boundingBox())!,
+        mark: (await row.getByTestId('branch-tracking').boundingBox())!,
+      }
+    }
+    const longName = 'feature/a-much-longer-name-than-fits-the-row'
+    await create('spike')
+    await create(longName)
+
+    const short = await placesIn('spike')
+    expect(short.mark.x).toBeGreaterThan(short.name.x + short.name.width)
+    expect(short.mark.y).toBeLessThan(short.name.y + short.name.height)
+
+    const long = await placesIn(longName)
+    expect(long.mark.y).toBeGreaterThanOrEqual(long.name.y + long.name.height - 1)
+    // The row is the selected one, so Checkout and Delete are beside it too: the name still has its room.
+    expect(long.name.width).toBeGreaterThan(50)
+  })
+
   test('creates a branch at an older commit without switching, and selects it there', async ({ page }) => {
     await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
     await expect(diffViewer(page)).toContainText('Changes in 6b2f0e1')
@@ -217,7 +290,8 @@ test.describe('creating a branch', () => {
 
     await expect(status(page)).toHaveText('Created spike/boot from 6b2f0e1')
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
-    await expect(sidebar(page).getByRole('button', { name: 'spike/boot', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    // A new branch tracks nothing, and its row's name goes on to say so.
+    await expect(sidebar(page).getByRole('button', { name: /^spike\/boot\s/ })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('button', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
   })
 

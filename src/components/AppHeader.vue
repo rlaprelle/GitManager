@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ALL_OPERATIONS, type RepositoryOperation } from '@/services/GitDataSource'
+import type { TrackingNote } from '@/lib/tracking'
 import GmIcon from './GmIcon.vue'
 
 const props = withDefaults(
   defineProps<{
     repoName: string
     currentBranch: string
-    /** e.g. '↑2 vs origin'; null hides it. */
-    syncLabel: string | null
+    /** How the checked-out branch stands with what it tracks ('↑2 vs origin/main', 'local only'); null hides it. */
+    sync: TrackingNote | null
     /** The operations the host offers; Fetch, Pull, Merge and Push show only when listed. */
     operations?: readonly RepositoryOperation[]
     /** The operation running now, if any: every button is disabled, and that one says so. */
@@ -52,7 +53,9 @@ const secondaryButton =
         <GmIcon name="branch" :size="14" />
         {{ currentBranch }}
       </span>
-      <span v-if="syncLabel" class="text-[12px] text-gm-warn">{{ syncLabel }}</span>
+      <span v-if="sync" class="text-[12px]" :class="sync.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn'" data-testid="header-sync">
+        {{ sync.text }}
+      </span>
     </div>
 
     <div v-if="offersOperations" class="ml-auto flex flex-wrap gap-2">

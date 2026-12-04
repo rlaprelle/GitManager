@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { Branches } from '@/types/git'
+import type { BranchLists } from '@/types/git'
 import { branchNameProblem, createdBranchMessage, startLabel } from '../newBranch'
 
 const HASH = '0123456789abcdef0123456789abcdef01234567'
 
-const branches: Branches = {
+const branches: BranchLists = {
   local: [
-    { name: 'main', ahead: 0, behind: 0, tipHash: HASH },
-    { name: 'feature/login', ahead: 0, behind: 0, tipHash: HASH },
+    { name: 'main', ahead: 0, behind: 0, tipHash: HASH, upstream: null },
+    { name: 'feature/login', ahead: 0, behind: 0, tipHash: HASH, upstream: null },
   ],
   remote: [
     { name: 'origin/main', tipHash: HASH },
@@ -77,7 +77,7 @@ describe('branchNameProblem', () => {
   })
 
   describe('where a remote’s name has a slash in it', () => {
-    const onTeamSub: Branches = { local: [], remote: [{ name: 'team/sub/main', tipHash: HASH }] }
+    const onTeamSub: BranchLists = { local: [], remote: [{ name: 'team/sub/main', tipHash: HASH }] }
 
     it('guesses the remote from the first segment when it isn’t told the remotes, as the dialog isn’t', () => {
       expect(branchNameProblem('sub/main', onTeamSub)).toBe('team/sub/main already exists: check it out to work on it')

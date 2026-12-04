@@ -4,12 +4,15 @@ import type { ListedBranch, LocalBranch, RemoteBranch } from '@/types/git'
 import { checkedOutRefusal } from '@/lib/deleteBranch'
 import { shortHash, syncLabel } from '@/lib/format'
 import { remoteNamesOf } from '@/lib/refs'
+import { trackingLine, trackingMark, trackingOf, trackingSentence } from '@/lib/tracking'
 import GmIcon from './GmIcon.vue'
 
 const props = withDefaults(
   defineProps<{
     localBranches: LocalBranch[]
     remoteBranches: RemoteBranch[]
+    /** The repository's remotes, by name: a branch that tracks nothing is only remarked on where there is one. */
+    remotes: string[]
     currentBranch: string
     selectedBranch: string | null
     /** False hides Checkout (a host that can't switch branches). */
@@ -76,6 +79,17 @@ const deleteLabel = (kind: ListedBranch['kind'], name: string) =>
 const remoteNames = computed(() => remoteNamesOf(props.remoteBranches).join(', '))
 
 /**
+ * Each local branch with what its row says about tracking: a mark where its counts would be ('local only'),
+ * or a second line for what takes a branch's name to say ('tracks team/main'), and the sentence behind either.
+ */
+const localRows = computed(() =>
+  props.localBranches.map((branch) => {
+    const tracking = trackingOf(branch, { remote: props.remoteBranches, remotes: props.remotes })
+    return { branch, mark: trackingMark(tracking), line: trackingLine(tracking), sentence: trackingSentence(tracking) }
+  }),
+)
+
+/**
  * Same muted mono as the history's hash column, so a branch can be matched to its commit by eye. Where the
  * selected row's buttons squeeze it, the hash gives way: the name says which branch they are about.
  */
@@ -118,27 +132,54 @@ const checkoutButton =
     <h3 v-if="localBranches.length" class="mt-1 mb-1 px-2 text-[12px] font-semibold text-gm-soft">Local</h3>
     <div class="flex flex-col gap-0.5">
       <div
-        v-for="(branch, index) in localBranches"
+        v-for="({ branch, mark, line, sentence }, index) in localRows"
         :key="branch.name"
         class="flex items-center gap-1 rounded-lg"
         :class="branch.name === selectedBranch ? 'bg-gm-selected' : 'bg-transparent'"
       >
+        <!--
+          What the row says about tracking is words for the eye (the mark, the second line) and a whole
+          sentence for a screen reader and the tooltip, so the words themselves are kept out of the name.
+        -->
         <button
           type="button"
           class="gm-row-hover @container flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-text"
           :aria-pressed="branch.name === selectedBranch"
           :aria-describedby="hashId('local', index)"
+          :title="sentence ?? undefined"
           @click="$emit('select', branch.name)"
         >
           <GmIcon name="branch" :size="14" class="flex-none text-gm-muted" />
-          <span class="truncate font-mono text-[12px]" :title="branch.name">{{ branch.name }}</span>
-          <span
-            v-if="branch.name === currentBranch"
-            class="flex-none rounded bg-gm-accent px-1.5 py-px text-[10px] font-bold tracking-[0.04em] text-gm-on-accent"
-          >
-            HEAD
+          <!--
+            The name, and the mark where the counts would be. The mark never squeezes the name: where the two
+            don't fit side by side it goes under the name, which is where the second line always is.
+          -->
+          <span class="flex min-w-0 flex-auto flex-wrap items-center justify-between gap-x-2">
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="truncate font-mono text-[12px]" :title="branch.name">{{ branch.name }}</span>
+              <span
+                v-if="branch.name === currentBranch"
+                class="flex-none rounded bg-gm-accent px-1.5 py-px text-[10px] font-bold tracking-[0.04em] text-gm-on-accent"
+              >
+                HEAD
+              </span>
+            </span>
+            <span
+              v-if="mark"
+              class="flex-none text-[11px]"
+              :class="mark.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn'"
+              aria-hidden="true"
+              data-testid="branch-tracking"
+              :data-kind="mark.tone"
+            >
+              {{ mark.text }}
+            </span>
+            <span v-if="line" class="basis-full truncate text-[11px] text-gm-muted" aria-hidden="true" data-testid="branch-tracking">
+              {{ line }}
+            </span>
           </span>
-          <span class="ml-auto flex-none text-[11px] text-gm-warn">{{ syncLabel(branch) }}</span>
+          <span v-if="!mark" class="flex-none text-[11px] text-gm-warn">{{ syncLabel(branch) }}</span>
+          <span v-if="sentence" class="sr-only">{{ sentence }}</span>
           <span
             :id="hashId('local', index)"
             data-testid="branch-hash"

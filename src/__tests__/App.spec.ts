@@ -519,6 +519,23 @@ describe('App', () => {
       expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
     })
 
+    it('marks the local copy of a deleted remote branch, in its row and, once it is checked out, in the header', async () => {
+      const wrapper = await mountApp()
+      const tracking = (name: string) => branchRow(wrapper, name).find('[data-testid="branch-tracking"]')
+      expect(tracking('bugfix/sku-null-check').exists()).toBe(false)
+
+      await selectAndDelete(wrapper, 'origin/bugfix/sku-null-check')
+      await questionOf(wrapper).answer('Delete')
+      await flushPromises()
+      expect(tracking('bugfix/sku-null-check').text()).toBe('remote deleted')
+      expect(tracking('bugfix/sku-null-check').attributes('data-kind')).toBe('warning')
+
+      await branchRow(wrapper, 'bugfix/sku-null-check').trigger('click')
+      await buttonByText(wrapper, 'Checkout').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="header-sync"]').text()).toBe('origin/bugfix/sku-null-check was deleted')
+    })
+
     it('says on the button that a delete is running, once it is more than a look at the branch', async () => {
       const held = heldSource()
       const wrapper = await mountApp(held.source)
@@ -592,6 +609,23 @@ describe('App', () => {
       expect(branchRow(wrapper, 'topic').attributes('aria-pressed')).toBe('true')
     })
 
+    it('marks the new branch local only, in its row and in the header, until it is pushed', async () => {
+      stubDialogs()
+      const wrapper = await mountApp()
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      await newBranchDialog(wrapper).get('input[type="text"]').setValue('topic')
+      await newBranchDialog(wrapper).get('form').trigger('submit')
+      await flushPromises()
+      const tracking = () => branchRow(wrapper, 'topic').find('[data-testid="branch-tracking"]')
+      expect(tracking().text()).toBe('local only')
+      expect(wrapper.get('[data-testid="header-sync"]').text()).toBe('local only')
+
+      await buttonByText(wrapper, 'Push').trigger('click')
+      await flushPromises()
+      expect(tracking().exists()).toBe(false)
+      expect(wrapper.find('[data-testid="header-sync"]').exists()).toBe(false)
+    })
+
     it('starts the branch from the commit selected in the history, and shows a refusal in the dialog', async () => {
       stubDialogs()
       const wrapper = await mountApp()
@@ -638,7 +672,7 @@ describe('App', () => {
         return (await mountApp(source)).find('button[aria-label="New branch…"]')
       }
       const noHistory = (source: MockGitDataSource) => (source.getHistory = async () => ({ commits: [], hasMore: false }))
-      const noBranches = (source: MockGitDataSource) => (source.getBranches = async () => ({ local: [], remote: [] }))
+      const noBranches = (source: MockGitDataSource) => (source.getBranches = async () => ({ local: [], remote: [], remotes: [] }))
 
       expect((await newBranchButton(noHistory)).exists()).toBe(true)
       expect((await newBranchButton(noBranches)).exists()).toBe(true)

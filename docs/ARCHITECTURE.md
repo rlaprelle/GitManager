@@ -74,7 +74,8 @@ Each type is what one `GitDataSource` call returns, so a real repository is read
 
 ```
 Repository    one row of the repository list                              listRepositories()
-Branches      the local and the remote branches, each with its tip        getBranches(repo)
+Branches      the local and the remote branches, each with its tip;       getBranches(repo)
+              what each local branch tracks; the remotes' names
 HistoryPage   commits, newest first, each with its graph row; hasMore     getHistory(repo, limit)
 FileChange[]  what one commit changed                                     getCommitFiles(repo, hash)
 Hunk[]        one file's diff                                             getFileDiff(repo, hash, path)
@@ -86,6 +87,7 @@ The sample data is stored whole (`src/data/sampleTypes.ts`: a repository holding
 
 Decisions that shape this model:
 
+- **What a branch tracks is data, not a guess from its name.** A `LocalBranch` carries `upstream`: the branch git has it track (`{ name, kind: 'local' | 'remote', gone }`), or `null` when it tracks nothing. `gone` is an upstream git still names though it no longer exists, as of the last fetch. `Branches.remotes` lists the repository's remotes by name, since a remote may have no branches yet, and may be called `team/sub`. What the screen makes of the two is one function, `trackingOf` (see [What a branch tracks](#what-a-branch-tracks-srclibtrackingts)).
 - **Branches point at commits by hash, not by index.** To select a branch, the composable looks up the commit whose `hash` equals the branch's `tipHash`. If no commit matches, it falls back to the newest commit.
 - **The graph layout comes with the data.** Each commit carries a `GraphRow`, and the UI never assigns lanes itself. Both data sources compute it with the same function, `layoutLanes` (see [Commit graph](#commit-graph)), from each commit's parents. A row lists, by lane number, its straight lines in the top and bottom halves, the lanes that curve into its dot (branches joining their parent) and the lanes its dot curves out to (a merge's extra parents). Lanes go up to `MAX_LANES`.
 - **Hashes are whole.** Data sources never shorten a hash (the samples' are short stand-ins); the UI shows the short form (`shortHash`).
@@ -101,7 +103,7 @@ Decisions that shape this model:
 | Method | Returns | Mock (browser) | Real git (desktop, `GitCliDataSource`) |
 |---|---|---|---|
 | `listRepositories()` | `Repository[]` | Summaries of the sample repos. | Per stored repository: `symbolic-ref HEAD` (branch, read as a full ref and shortened here: `--short` answers `heads/main` when a tag is called `main` too), `status --porcelain` (changed files), `FETCH_HEAD`'s time (last fetch). A missing folder or a git error becomes `problem`. |
-| `getBranches(repoId)` | `Branches` | The sample repo's branches. | `for-each-ref` over `refs/heads` and `refs/remotes`, ahead/behind from the upstream; `origin/HEAD` left out. |
+| `getBranches(repoId)` | `Branches` | The sample repo's branches, each local one tracking origin's branch of its name; one remote, `origin`. | `for-each-ref` over `refs/heads` and `refs/remotes`: each local branch's upstream (`%(upstream)`), whether it is gone and the ahead/behind counts against it (`%(upstream:track)`); `origin/HEAD` left out. The remotes from `git remote`. |
 | `getHistory(repoId, limit)` | `HistoryPage` | The newest `limit` sample commits, without files. | `log HEAD --branches --remotes --date-order`, `limit + 1` commits to know `hasMore`; labels are branches only (no tags), local first; laid out with `layoutLanes`. |
 | `getCommitFiles(repoId, hash)` | `FileChange[]` | The commit's paths and statuses. | `diff-tree --name-status -M` against the first parent (`--root` for a root commit): a moved file is one R entry with its `oldPath` (git's default 50% similarity). A type change counts as M. |
 | `getFileDiff(repoId, hash, path)` | `Hunk[]` | That file's sample hunks. | `diff-tree -p -M` the same way, with both paths of a renamed file in the pathspec so git pairs them; parsed by `parseUnifiedDiff`. A binary file, or a rename without edits, has no hunks. |
@@ -189,7 +191,7 @@ The selected repository id and the user's chosen diff mode are kept internally.
 | `commits`, `historyHasMore` | The loaded history page, and whether the repository has older commits. |
 | `commit`, `files`, `file` | The selected commit, its changed files and the selected file. Indexes are clamped to the list length. |
 | `currentBranch`, `headLabel` | The checked-out branch ('' when detached), and what the header calls HEAD ('detached HEAD' then). |
-| `headerSyncLabel` | `'↑2 vs origin'` for the checked-out branch, or `null` when it's in sync. |
+| `headerSync` | What the header says of the checked-out branch and what it tracks, with its tone: `'↑2 vs origin/main'`, `'local only'`, `'origin/x was deleted'` (`headerTracking`); `null` when it is level with the usual branch, or nothing is checked out. |
 | `historyMessage` | What the history pane says instead of rows: 'Loading history…', 'Couldn’t load history' or 'No commits yet'; `null` when it has rows. |
 | `diffMessage` | What the diff area says instead of lines: no text changes to show (a binary file, an empty one, a move without edits), 'The two files are the same', or that the diff or comparison couldn’t load; `null` while loading or when there are lines. Empty lines alone can't tell these apart. |
 | `diffMode` | `'simple'` whenever compare is open, otherwise the mode the user chose. |
@@ -216,6 +218,23 @@ Behavioural rules the composable enforces. Tests cover each of them, so change t
 11. **Creating a branch** (`newBranchDialogOpen`, `newBranchError`, `openNewBranchDialog`, `closeNewBranchDialog`, `createBranch`) runs as the `createBranch` operation ("Creating *x*…"), after a refresh already running. On success it closes the dialog, sets `currentBranch` when it checked the branch out, re-reads everything as a refresh does, and selects the new branch, moving to its tip commit when the history has it and isn't already there. Opening another repository or closing the last one closes the dialog and forgets its failure. In the dialog, Branch and Commit are offered only when there is something to choose, and a start counts only while the repository still lists it, so a refresh that takes the chosen one away disables Create instead of leaving git to refuse it. A failure stays in the dialog (`newBranchError`, reported with `alreadyShown`), and the dialog can't be closed while the branch is being created. `alreadyShown` holds only while the dialog is open: if a refresh that was already running found the repository gone (taken off the list in another window of the app) and opened another, closing the dialog, the failure is raised as a toast naming the repository it was about. `App` offers the button only when the host lists the `createBranch` operation and there is somewhere to start: a branch the repository lists, or a commit of the history on screen. Either is enough, so the button doesn't wait for the history and is there when it couldn't be read; the dialog then starts from a branch.
 
 ## Rendering
+
+### What a branch tracks (`src/lib/tracking.ts`)
+
+`trackingOf(branch, { remote, remotes })` reads a local branch's `upstream` against the repository's remote branches and remotes, and answers one of six states. Everything shown about tracking is worded from that state, so the branch list and the header can't disagree:
+
+| State | When | Branch row | Header, for the checked-out branch |
+|---|---|---|---|
+| `usual` | It tracks the branch of its own name on the usual remote | the counts (`↑2 ↓1`), or nothing when level | `↑2 ↓1 vs origin/main`, or nothing |
+| `other` | It tracks anything else | the counts, and a second line "tracks team/main" | `↑2 vs team/main`, or "tracks team/main" when level |
+| `local-only` | It tracks nothing | "local only", muted | "local only" |
+| `not-tracking` | It tracks nothing, and the usual remote has a branch of its name | a second line "not tracking origin/x" | "not tracking origin/x" |
+| `deleted` | Its upstream is `gone` | "remote deleted", in the warning colour ("upstream deleted" for a local upstream) | "origin/x was deleted" |
+| `no-remote` | It tracks nothing and the repository has no remote | nothing | nothing |
+
+The **usual remote** (`usualRemoteOf`) is the one a first push goes to: `origin`, or the only remote, or none when there are several and none is called `origin`. `GitCliDataSource` pushes a new branch to the same remote, by the same function.
+
+In a row, "local only" and "remote deleted" sit beside the name, where the counts would be, when both fit; otherwise the mark goes under the name, so it never shortens it (a flex wrap, so the row's own width decides). The words are `aria-hidden`: the row's accessible name and its tooltip carry a whole sentence instead (`trackingSentence`: "This branch is local only: it tracks no branch on a remote"). A marked row's name therefore goes on after the branch, and tests find a row by the start of its name.
 
 ### Diffs (`src/lib/diff.ts`)
 

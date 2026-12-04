@@ -44,12 +44,14 @@ import type {
   PickedFile,
   RemoteBranch,
   Repository,
+  TrackedBranch,
   UnfinishedOperation,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
 
-/** The sample repositories have one remote. */
-const SAMPLE_REMOTES = ['origin']
+/** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
+const SAMPLE_REMOTE = 'origin'
+const SAMPLE_REMOTES = [SAMPLE_REMOTE]
 
 /** Where the browser's pretend clones go: the samples' own folder. */
 export const SAMPLE_CLONE_FOLDER = 'C:\\dev'
@@ -164,7 +166,7 @@ export class MockGitDataSource implements GitDataSource {
 
   async getBranches(repoId: string): Promise<Branches> {
     const repo = this.repository(repoId)
-    return structuredClone({ local: repo.localBranches, remote: repo.remoteBranches })
+    return structuredClone({ local: repo.localBranches, remote: repo.remoteBranches, remotes: SAMPLE_REMOTES })
   }
 
   async getHistory(repoId: string, limit: number): Promise<HistoryPage> {
@@ -230,18 +232,21 @@ export class MockGitDataSource implements GitDataSource {
     const name = localNameOf(remote.name, SAMPLE_REMOTES)
     if (name === null) throw new Error(`${remote.name} belongs to no remote`)
     if (repo.localBranches.some((branch) => branch.name === name)) throw new Error(`A local branch ${name} already exists`)
-    repo.localBranches.push({ name, ahead: 0, behind: 0, tipHash: remote.tipHash })
+    repo.localBranches.push({ name, ahead: 0, behind: 0, tipHash: remote.tipHash, upstream: tracking(remote.name) })
     repo.currentBranch = name
     return { kind: 'switched', branch: name, message: switchedMessage(name, repo.changedFileCount, remote.name) }
   }
 
-  /** Adds the branch, labelled on its start commit; the samples have no detached HEAD, so a switch never leaves commits. */
+  /**
+   * Adds the branch, labelled on its start commit. Like real git's source it tracks nothing, wherever it starts.
+   * The samples have no detached HEAD, so a switch never leaves commits.
+   */
   async createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const problem = branchNameProblem(request.name, { local: repo.localBranches, remote: repo.remoteBranches }, SAMPLE_REMOTES)
     if (problem) throw new Error(problem)
     const tipHash = this.startCommit(repo, request.start)
-    repo.localBranches.push({ name: request.name, ahead: 0, behind: 0, tipHash })
+    repo.localBranches.push({ name: request.name, ahead: 0, behind: 0, tipHash, upstream: null })
     labelAsLocal(repo, request.name, tipHash)
     if (request.checkout) repo.currentBranch = request.name
     const carried = request.checkout ? repo.changedFileCount : 0
@@ -296,32 +301,33 @@ export class MockGitDataSource implements GitDataSource {
     if (repo.currentBranch === null) throw new Error('no branch is checked out')
     if (repo.currentBranch !== branch) throw new Error(`${branch} isn’t checked out; ${repo.currentBranch} is`)
     const local = this.localBranch(repo, branch)
-    if (!repo.remoteBranches.some((remote) => remote.name === `origin/${branch}`)) {
-      throw new Error(`${branch} has no upstream branch to pull from`)
-    }
+    const upstream = local.upstream
+    if (upstream === null) throw new Error(`${branch} has no upstream branch to pull from`)
+    if (upstream.gone) throw new Error(`${upstream.name} no longer exists on ${SAMPLE_REMOTE}`)
     if (local.ahead > 0 && local.behind > 0) {
-      return { message: divergedMessage(branch, `origin/${branch}`), mergeable: `origin/${branch}` }
+      return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
     const pulled = local.behind
     local.behind = 0
-    return { message: pulledMessage(pulled, `origin/${branch}`) }
+    return { message: pulledMessage(pulled, upstream.name) }
   }
 
-  /** Moves origin's copy of the branch (and its label in the history) to the branch; publishes one origin lacks. */
+  /**
+   * Moves the branch's upstream (and its label in the history) to the branch, creating it again if it was
+   * deleted. A branch that tracks nothing goes to origin under its own name, and tracks that from then on.
+   */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const local = this.localBranch(repo, branch)
-    const upstreamName = `origin/${branch}`
-    const upstream = repo.remoteBranches.find((remote) => remote.name === upstreamName)
+    const firstPush = local.upstream === null
+    const upstreamName = local.upstream?.name ?? `${SAMPLE_REMOTE}/${branch}`
     const pushed = local.ahead
-    local.ahead = 0
+    Object.assign(local, { ahead: 0, upstream: tracking(upstreamName) })
     moveLabel(repo, upstreamName, local.tipHash)
-    if (upstream) {
-      upstream.tipHash = local.tipHash
-      return { message: pushedMessage(pushed, upstreamName) }
-    }
-    repo.remoteBranches.push({ name: upstreamName, tipHash: local.tipHash })
-    return { message: publishedMessage(branch, 'origin') }
+    const onRemote = repo.remoteBranches.find((remote) => remote.name === upstreamName)
+    if (onRemote) onRemote.tipHash = local.tipHash
+    else repo.remoteBranches.push({ name: upstreamName, tipHash: local.tipHash })
+    return { message: firstPush ? publishedMessage(branch, SAMPLE_REMOTE) : pushedMessage(pushed, upstreamName) }
   }
 
   /** Nothing happens to the samples outside the app. */
@@ -476,10 +482,13 @@ function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<
   return new Set([...reachedBy(everyBranch.filter(isDeleted))].filter((hash) => !kept.has(hash)))
 }
 
-/** The samples don't store upstreams: a branch tracks origin's branch of its own name. */
+/**
+ * The local branch that tracks `remote`. In the samples that is only ever the branch of its name: Checkout
+ * and a first push are the only ways a branch comes to track one, and both give it that name.
+ */
 function localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | null {
   const name = localNameOf(remote.name, SAMPLE_REMOTES)
-  const local = repo.localBranches.find((candidate) => candidate.name === name)
+  const local = repo.localBranches.find((candidate) => candidate.name === name && candidate.upstream?.name === remote.name)
   if (!local) return null
   const checkedOut = local.name === repo.currentBranch
   // HEAD keeps a checked-out branch's commits, and it can't be deleted anyway.
@@ -487,11 +496,20 @@ function localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | 
   return { name: local.name, tipHash: local.tipHash, checkedOut, commitsLost }
 }
 
-/** Takes a branch off the sample remote; its local copy then has nothing to be ahead of or behind. */
+/**
+ * Takes a branch off the sample remote. A local branch that tracked it goes on tracking it, as in real git:
+ * its upstream is gone, and it has nothing to be ahead of or behind.
+ */
 function dropRemoteBranch(repo: SampleRepository, name: string): void {
   repo.remoteBranches = repo.remoteBranches.filter((candidate) => candidate.name !== name)
-  const copy = repo.localBranches.find((candidate) => candidate.name === localNameOf(name, SAMPLE_REMOTES))
-  if (copy) Object.assign(copy, { ahead: 0, behind: 0 })
+  for (const local of repo.localBranches.filter((candidate) => candidate.upstream?.name === name)) {
+    Object.assign(local, { ahead: 0, behind: 0, upstream: { ...tracking(name), gone: true } })
+  }
+}
+
+/** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */
+function tracking(remoteBranch: string): TrackedBranch {
+  return { name: remoteBranch, kind: 'remote', gone: false }
 }
 
 /** Exactly one resolution per conflicted file, as real git's source insists. */

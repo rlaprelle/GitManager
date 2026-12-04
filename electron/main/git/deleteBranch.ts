@@ -7,7 +7,7 @@ import {
   movedOnRemote,
   movedSincePreview,
 } from '../../../src/lib/deleteBranch'
-import type { Branches, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
+import type { BranchLists, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
 import { networkAccessFor } from './network'
 import { LOCAL_BRANCH_PREFIX, PUSH_FLAG, REMOTE_BRANCH_PREFIX, deletedTipIn, localBranchRef, parsePushPorcelain } from './parse'
 import { GitError, runGit } from './runGit'
@@ -23,7 +23,7 @@ import { GitError, runGit } from './runGit'
 /** What the app needs to know about the repository; GitCliDataSource reads it once per call. */
 export interface DeleteContext {
   folder: string
-  branches: Branches
+  branches: BranchLists
   /** The checked-out branch, or null when HEAD is detached. */
   currentBranch: string | null
   /** False for a HEAD with no commits (a new or orphan branch): it keeps nothing. */

@@ -8,10 +8,12 @@ import { layoutLanes, primaryBranchTip } from '../../../src/lib/laneLayout'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import { divergedMessage } from '../../../src/lib/merge'
 import { fetchedMessage, publishedMessage, pulledMessage, pushedMessage, remoteChanges } from '../../../src/lib/remoteOperations'
+import { usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
   AddRepositoryResult,
   BranchStart,
+  BranchLists,
   Branches,
   CheckoutOptions,
   CheckoutResult,
@@ -91,9 +93,6 @@ export type ChooseFolder = (title: string) => Promise<string | null>
 export type ChooseFile = () => Promise<string | null>
 
 const FOLDER_NOT_FOUND = 'Folder not found'
-
-/** The remote a new branch is published to when there is more than one. */
-const DEFAULT_REMOTE = 'origin'
 
 /** What git gives as the remote of an upstream branch in the same repository. */
 const THIS_REPOSITORY = '.'
@@ -197,7 +196,9 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   async getBranches(repoId: string): Promise<Branches> {
-    return this.branchesAt(await this.folderOf(repoId))
+    const folder = await this.folderOf(repoId)
+    const [lists, remotes] = await Promise.all([this.branchesAt(folder), remotesOf(folder)])
+    return { ...lists, remotes }
   }
 
   async getHistory(repoId: string, limit: number): Promise<HistoryPage> {
@@ -438,7 +439,7 @@ export class GitCliDataSource implements GitDataSource {
     }
   }
 
-  private async branchesAt(folder: string): Promise<Branches> {
+  private async branchesAt(folder: string): Promise<BranchLists> {
     return parseBranches(await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, ...BRANCH_REFS]))
   }
 
@@ -518,18 +519,18 @@ interface SwitchPlan {
   tracking?: string
 }
 
-async function switchPlan(folder: string, branches: Branches, target: CheckoutTarget): Promise<SwitchPlan> {
+async function switchPlan(folder: string, branches: BranchLists, target: CheckoutTarget): Promise<SwitchPlan> {
   return 'local' in target ? localSwitchPlan(branches, target.local) : remoteSwitchPlan(folder, branches, target.remote)
 }
 
-function localSwitchPlan(branches: Branches, name: string): SwitchPlan {
+function localSwitchPlan(branches: BranchLists, name: string): SwitchPlan {
   if (!hasBranchNamed(branches.local, name)) throw new GitError(`Unknown branch: ${name}`)
   // --no-guess: never create a branch from a remote one of the same name; only a remote target does that.
   return { args: ['--no-guess', name], branch: name }
 }
 
 /** A new local branch, named as the remote one without its remote, tracking it. */
-async function remoteSwitchPlan(folder: string, branches: Branches, remoteBranch: string): Promise<SwitchPlan> {
+async function remoteSwitchPlan(folder: string, branches: BranchLists, remoteBranch: string): Promise<SwitchPlan> {
   if (!hasBranchNamed(branches.remote, remoteBranch)) throw new GitError(`Unknown branch: ${remoteBranch}`)
   const name = localNameOf(remoteBranch, await remotesOf(folder))
   if (name === null) throw new GitError(`${remoteBranch} belongs to no remote`)
@@ -561,7 +562,7 @@ function leavesCommitsRefusal(branch: string, commitsLeft: number): string {
  * What git is given as a new branch's start: a listed branch by its full ref (a local branch may be
  * named like a remote one), or a commit's full hash.
  */
-async function startRefOf(folder: string, branches: Branches, start: BranchStart): Promise<string> {
+async function startRefOf(folder: string, branches: BranchLists, start: BranchStart): Promise<string> {
   if (start.kind === 'commit') return commitNamed(folder, start.hash)
   const listed = start.kind === 'local' ? branches.local : branches.remote
   if (!hasBranchNamed(listed, start.name)) throw new GitError(`Unknown branch: ${start.name}`)
@@ -623,17 +624,11 @@ async function commitCount(folder: string, range: string, ...exclude: string[]):
 async function publish(folder: string, branch: string): Promise<OperationResult> {
   const remotes = await remotesOf(folder)
   if (remotes.length === 0) throw new GitError('this repository has no remote to push to')
-  const remote = publishRemoteOf(remotes)
+  const remote = usualRemoteOf(remotes)
   if (remote === null) throw new GitError(`${branch} tracks no branch yet, and there’s no remote called origin to publish it to`)
   const refspec = `${localBranchRef(branch)}:${localBranchRef(branch)}`
   await pushRef(folder, { remote, refspec, branch, upstreamName: `${remote}/${branch}`, options: ['--set-upstream'] })
   return { message: publishedMessage(branch, remote) }
-}
-
-/** origin when there is one, else the only remote; null when there are several and none is origin. */
-function publishRemoteOf(remotes: string[]): string | null {
-  if (remotes.includes(DEFAULT_REMOTE)) return DEFAULT_REMOTE
-  return remotes.length === 1 ? remotes[0]! : null
 }
 
 /** Commits the push will send. A deleted upstream is pushed again, so count what the remote has on no branch. */

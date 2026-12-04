@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
+import type { LocalBranch, TrackedBranch } from '@/types/git'
 import BranchList from '../BranchList.vue'
 
 const inventory = sampleRepositories[0]!
@@ -10,6 +11,7 @@ function mountList(selectedBranch: string | null = 'feature/stock-reservations',
     props: {
       localBranches: inventory.localBranches,
       remoteBranches: inventory.remoteBranches,
+      remotes: ['origin'],
       currentBranch: 'feature/stock-reservations',
       selectedBranch,
       checkoutableRemotes: ['origin/release/2.4'],
@@ -124,6 +126,86 @@ describe('BranchList', () => {
     expect(current.text()).toContain('↑2')
   })
 
+  describe('what a local branch tracks', () => {
+    const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
+    const local = (name: string, upstream: TrackedBranch | null, ahead = 0): LocalBranch => ({
+      name,
+      ahead,
+      behind: 0,
+      tipHash: 'a1b2c3d4e5f6',
+      upstream,
+    })
+
+    /** A list of one local branch, in a repository with these remote branches and remotes. */
+    function rowFor(branch: LocalBranch, remoteBranches: string[], remotes: string[]) {
+      const wrapper = mountList(null, {
+        localBranches: [branch],
+        remoteBranches: remoteBranches.map((name) => ({ name, tipHash: 'b2' })),
+        remotes,
+        currentBranch: 'main',
+      })
+      return rowOf(wrapper, branch.name)
+    }
+
+    const words = (row: ReturnType<typeof rowFor>) => row.find('[data-testid="branch-tracking"]')
+    const sentence = (row: ReturnType<typeof rowFor>) => row.find('.sr-only')
+
+    it('says nothing more of a branch that tracks its own name on the usual remote: its counts, as before', () => {
+      const row = rowFor(local('topic', onRemote('origin/topic'), 2), ['origin/topic'], ['origin'])
+      expect(words(row).exists()).toBe(false)
+      expect(sentence(row).exists()).toBe(false)
+      expect(row.attributes('title')).toBeUndefined()
+      expect(row.text()).toContain('↑2')
+    })
+
+    it('marks a branch that tracks nothing as local only, quietly, beside its name where there is room', () => {
+      const row = rowFor(local('topic', null), ['origin/main'], ['origin'])
+      expect(words(row).text()).toBe('local only')
+      expect(words(row).classes()).toContain('text-gm-muted')
+      // Not a line of its own: it only goes under the name where the two don't fit side by side (checked in Playwright).
+      expect(words(row).classes()).not.toContain('basis-full')
+    })
+
+    it('marks a branch whose remote branch was deleted, in the warning colour', () => {
+      const row = rowFor(local('topic', onRemote('origin/topic', true)), ['origin/main'], ['origin'])
+      expect(words(row).text()).toBe('remote deleted')
+      expect(words(row).classes()).toContain('text-gm-warn')
+      expect(words(row).classes()).not.toContain('text-gm-muted')
+    })
+
+    it('names what a branch tracks on a second line when that isn’t the usual branch, and keeps its counts', () => {
+      const row = rowFor(local('topic', onRemote('team/main'), 2), ['origin/main', 'team/main'], ['origin', 'team'])
+      expect(words(row).text()).toBe('tracks team/main')
+      expect(words(row).classes()).toContain('basis-full')
+      expect(row.text()).toContain('↑2')
+    })
+
+    it('says a branch isn’t tracking the branch of its name on the usual remote, which isn’t local only', () => {
+      const row = rowFor(local('topic', null), ['origin/topic'], ['origin'])
+      expect(words(row).text()).toBe('not tracking origin/topic')
+      expect(row.text()).not.toContain('local only')
+    })
+
+    it('marks no branch in a repository with no remote', () => {
+      const row = rowFor(local('topic', null), [], [])
+      expect(words(row).exists()).toBe(false)
+      expect(sentence(row).exists()).toBe(false)
+    })
+
+    it('gives the words as a whole sentence in the row’s tooltip and its name, where the words themselves are left out', () => {
+      const said = 'This branch is local only: it tracks no branch on a remote'
+      const row = rowFor(local('topic', null), ['origin/main'], ['origin'])
+      expect(row.attributes('title')).toBe(said)
+      expect(sentence(row).text()).toBe(said)
+      expect(words(row).attributes('aria-hidden')).toBe('true')
+
+      const elsewhere = rowFor(local('topic', onRemote('team/main')), ['team/main'], ['origin', 'team'])
+      expect(elsewhere.attributes('title')).toBe('This branch tracks team/main')
+      expect(sentence(elsewhere).text()).toBe('This branch tracks team/main')
+      expect(words(elsewhere).attributes('aria-hidden')).toBe('true')
+    })
+  })
+
   it('offers Checkout only for a selected local branch that is not checked out', () => {
     expect(checkoutButtons(mountList('feature/stock-reservations'))).toHaveLength(0)
     expect(checkoutButtons(mountList('main'))).toHaveLength(1)
@@ -228,7 +310,7 @@ describe('BranchList’s New branch button', () => {
 describe('BranchList with no branches yet', () => {
   it('leaves out the Local and Remote headings when there is nothing under them', () => {
     const wrapper = mount(BranchList, {
-      props: { localBranches: [], remoteBranches: [], currentBranch: 'main', selectedBranch: 'main' },
+      props: { localBranches: [], remoteBranches: [], remotes: [], currentBranch: 'main', selectedBranch: 'main' },
     })
     expect(wrapper.text()).not.toContain('Local')
     expect(wrapper.text()).not.toContain('Remote')

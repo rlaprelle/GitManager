@@ -315,13 +315,15 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     expect(detached!.currentBranch).toBeNull()
   })
 
-  it('lists branches with ahead/behind against the upstream, and remote branches without origin/HEAD', async () => {
-    const { local, remote } = await sample().getBranches('sample')
+  it('lists branches with what each tracks and how far it is from that, the remotes, and remote branches without origin/HEAD', async () => {
+    const { local, remote, remotes } = await sample().getBranches('sample')
     expect(local).toEqual([
-      { name: 'feature/search', ahead: 0, behind: 0, tipHash: await hashOf('feature/search') },
-      { name: 'main', ahead: 1, behind: 0, tipHash: await hashOf('main') },
+      // origin has a branch of this name, but nothing made this one track it.
+      { name: 'feature/search', ahead: 0, behind: 0, tipHash: await hashOf('feature/search'), upstream: null },
+      { name: 'main', ahead: 1, behind: 0, tipHash: await hashOf('main'), upstream: { name: 'origin/main', kind: 'remote', gone: false } },
     ])
     expect(remote.map((branch) => branch.name)).toEqual(['origin/feature/search', 'origin/main'])
+    expect(remotes).toEqual(['origin'])
   })
 
   it('returns full hashes, ISO dates and branch labels, newest first', async () => {
@@ -1082,6 +1084,71 @@ describe('GitCliDataSource adding repositories', () => {
     const plainFolder = join(fixtures.root, 'not-a-repository')
     await mkdir(plainFolder, { recursive: true })
     await expect(choosing(plainFolder).addRepository()).rejects.toThrow(`${plainFolder} isn’t inside a git repository`)
+  })
+})
+
+describe('GitCliDataSource saying what each branch tracks', () => {
+  const upstreamOf = async (source: GitCliDataSource, branch: string) =>
+    (await source.getBranches('repo')).local.find((candidate) => candidate.name === branch)!.upstream
+
+  it('has no remotes, and no branch that tracks anything, in a repository without a remote', async () => {
+    const folder = await createScratchRepository(fixtures, 'tracking-no-remote')
+    const { local, remotes } = await sourceFor({ id: 'repo', path: folder }).getBranches('repo')
+    expect(remotes).toEqual([])
+    expect(local.map((branch) => branch.upstream)).toEqual([null])
+  })
+
+  it('lists every remote, whatever it is called', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'team/sub', originOf(fixtures, name))
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'backup', originOf(fixtures, name))
+    expect((await source.getBranches('repo')).remotes.sort()).toEqual(['backup', 'origin', 'team/sub'])
+  })
+
+  it('says a branch tracks nothing, although a remote has a branch of its name', async () => {
+    const { source } = await checkoutRepository()
+    expect((await source.getBranches('repo')).remote.map((branch) => branch.name)).toContain('origin/feature/local')
+    expect(await upstreamOf(source, 'feature/local')).toBeNull()
+  })
+
+  it('names the remote branch a branch tracks, when that isn’t the one of its own name', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=origin/main', 'feature/local')
+    expect(await upstreamOf(source, 'feature/local')).toEqual({ name: 'origin/main', kind: 'remote', gone: false })
+    const local = (await source.getBranches('repo')).local.find((branch) => branch.name === 'feature/local')
+    // The counts are against what it tracks: its one commit isn't on origin/main.
+    expect(local).toMatchObject({ ahead: 1, behind: 0 })
+  })
+
+  it('names a branch on another remote', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'team/sub', originOf(fixtures, name))
+    await gitInFixture(fixtures, folder, 'fetch', '--quiet', 'team/sub')
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=team/sub/feature/local', 'feature/local')
+    expect(await upstreamOf(source, 'feature/local')).toEqual({ name: 'team/sub/feature/local', kind: 'remote', gone: false })
+  })
+
+  it('goes on naming a remote branch that a fetch found deleted, as gone', async () => {
+    const { source, name } = await checkoutRepository()
+    await source.checkout('repo', { remote: 'origin/feature/remote' })
+    const colleague = await cloneOriginInFixture(fixtures, name)
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
+    expect(await upstreamOf(source, 'feature/remote')).toEqual({ name: 'origin/feature/remote', kind: 'remote', gone: false })
+
+    await source.fetch('repo')
+    expect(await upstreamOf(source, 'feature/remote')).toEqual({ name: 'origin/feature/remote', kind: 'remote', gone: true })
+    const local = (await source.getBranches('repo')).local.find((branch) => branch.name === 'feature/remote')
+    expect(local).toMatchObject({ ahead: 0, behind: 0 })
+  })
+
+  it('names a local branch that a branch tracks, and says when that has gone', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', 'stacked', 'feature/local')
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=feature/local', 'stacked')
+    expect(await upstreamOf(source, 'stacked')).toEqual({ name: 'feature/local', kind: 'local', gone: false })
+
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'feature/local')
+    expect(await upstreamOf(source, 'stacked')).toEqual({ name: 'feature/local', kind: 'local', gone: true })
   })
 })
 

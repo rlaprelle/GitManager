@@ -49,11 +49,24 @@ export interface Commit {
   graph: GraphRow
 }
 
+/** The branch a local branch tracks: where Pull brings commits from, and what its counts are measured against. */
+export interface TrackedBranch {
+  /** The tracked branch, as the branch list names it ('origin/main'), whether or not it still exists. */
+  name: string
+  /** A remote's branch, or (git allows it) another local branch of this repository. */
+  kind: ListedBranch['kind']
+  /** The tracked branch no longer exists. For a remote's branch that means deleted there, as of the last fetch. */
+  gone: boolean
+}
+
 export interface LocalBranch {
   name: string
+  /** Commits it has that its upstream doesn't, and the other way round; both 0 when it tracks nothing. */
   ahead: number
   behind: number
   tipHash: string
+  /** What it tracks, or null when it tracks nothing. */
+  upstream: TrackedBranch | null
 }
 
 export interface RemoteBranch {
@@ -81,9 +94,16 @@ export interface Repository {
   problem: string | null
 }
 
-export interface Branches {
+/** A repository's branches. */
+export interface BranchLists {
   local: LocalBranch[]
   remote: RemoteBranch[]
+}
+
+/** What the branch list shows: the branches, and the repository's remotes by name ('origin'). */
+export interface Branches extends BranchLists {
+  /** Every remote, including one that has no branch here yet. */
+  remotes: string[]
 }
 
 /** The newest commits of a repository, newest first. */

@@ -46,8 +46,8 @@ describe('useGitManager', () => {
       expect(gm.files.value.map((file) => file.status)).toEqual(['A', 'M'])
     })
 
-    it('reports how far the checked-out branch is ahead of origin', () => {
-      expect(gm.headerSyncLabel.value).toBe('↑2 vs origin')
+    it('reports how far the checked-out branch is ahead of the branch it tracks, by name', () => {
+      expect(gm.headerSync.value).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
     })
 
     it('asks for at most HISTORY_LIMIT commits and passes on whether there are more', async () => {
@@ -74,9 +74,22 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Opened storefront-web')
     })
 
-    it('hides the sync label for a repository that is level with origin', async () => {
+    it('says nothing in the header for a branch that is level with origin’s branch of its name', async () => {
       await gm.selectRepository('pricing')
-      expect(gm.headerSyncLabel.value).toBeNull()
+      expect(gm.headerSync.value).toBeNull()
+    })
+
+    it('says in the header that a new branch is local only, once it is the one checked out', async () => {
+      await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: false })
+      expect(gm.headerSync.value).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
+      await gm.checkoutBranch('topic')
+      expect(gm.headerSync.value).toEqual({ text: 'local only', tone: 'muted' })
+    })
+
+    it('says in the header that the branch the checked-out one tracks was deleted', async () => {
+      await gm.deleteBranch({ kind: 'remote', name: 'origin/feature/stock-reservations' })
+      await gm.confirmDelete(false)
+      expect(gm.headerSync.value).toEqual({ text: 'origin/feature/stock-reservations was deleted', tone: 'warning' })
     })
 
     it('selecting a local branch jumps to its tip commit', async () => {
@@ -226,7 +239,7 @@ describe('useGitManager', () => {
       expect(failing.status.value).toBe(message)
       expect(failing.repository.value?.name).toBe('inventory-service')
       expect(failing.historyLoading.value || failing.filesLoading.value || failing.diffLoading.value).toBe(false)
-      if (method === 'getBranches') expect(failing.branches.value).toEqual({ local: [], remote: [] })
+      if (method === 'getBranches') expect(failing.branches.value).toEqual({ local: [], remote: [], remotes: [] })
       if (method === 'getHistory') expect(failing.commits.value).toEqual([])
       if (method === 'getCommitFiles') expect(failing.files.value).toEqual([])
       if (method === 'getFileDiff') expect(failing.activeHunks.value).toEqual([])
@@ -441,7 +454,7 @@ describe('useGitManager', () => {
         id,
         name: id,
         currentBranch: 'main',
-        localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: commits[0]!.hash }],
+        localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: commits[0]!.hash, upstream: null }],
         remoteBranches: [],
         commits,
       }
@@ -805,7 +818,7 @@ describe('useGitManager', () => {
       expect(gm.repositories.value).toEqual([])
       expect(gm.repository.value).toBeUndefined()
       expect(gm.commits.value).toEqual([])
-      expect(gm.branches.value).toEqual({ local: [], remote: [] })
+      expect(gm.branches.value).toEqual({ local: [], remote: [], remotes: [] })
     })
   })
 
@@ -944,7 +957,7 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Already up to date with origin/feature/stock-reservations')
       await gm.push()
       expect(gm.status.value).toBe('Pushed 2 commits to origin/feature/stock-reservations')
-      expect(gm.headerSyncLabel.value).toBeNull()
+      expect(gm.headerSync.value).toBeNull()
       expect(gm.branches.value.local.find((branch) => branch.name === 'feature/stock-reservations')!.ahead).toBe(0)
     })
 
@@ -1014,7 +1027,7 @@ describe('useGitManager', () => {
       source.listRepositories = async () => (await listRepositories()).map((repo) => ({ ...repo, currentBranch: null }))
       const detached = await loadedManager(source)
       expect(detached.headLabel.value).toBe('detached HEAD')
-      expect(detached.headerSyncLabel.value).toBeNull()
+      expect(detached.headerSync.value).toBeNull()
       await detached.pull()
       expect(detached.status.value).toBe('Failed: no branch is checked out')
       await detached.push()

@@ -51,7 +51,7 @@ describe('localNameOf', () => {
 })
 
 describe('remotesToCheckOut', () => {
-  const local = (name: string) => ({ name, ahead: 0, behind: 0, tipHash: 'a1' })
+  const local = (name: string) => ({ name, ahead: 0, behind: 0, tipHash: 'a1', upstream: null })
   const remote = (name: string) => ({ name, tipHash: 'b2' })
 
   it('offers the remote branches that have no local branch of their name', () => {

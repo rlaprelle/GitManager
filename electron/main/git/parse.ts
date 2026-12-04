@@ -1,5 +1,5 @@
 import { pluralWord } from '../../../src/lib/format'
-import type { Branches, FileChange, FileStatus } from '../../../src/types/git'
+import type { BranchLists, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
 // Parsers for the machine-readable git output GitCliDataSource asks for. Each documents the
 // exact format string it expects; the commands that produce it live in GitCliDataSource.
@@ -38,11 +38,11 @@ export function deletedTipIn(stdout: string): string | null {
 /** The `for-each-ref` patterns for every branch parseBranches reads: local and remote-tracking. */
 export const BRANCH_REFS = [LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX]
 
-/** `for-each-ref --format=%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)`. */
-export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)'
+/** `for-each-ref --format=%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)`. */
+export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)'
 
-export function parseBranches(output: string): Branches {
-  const branches: Branches = { local: [], remote: [] }
+export function parseBranches(output: string): BranchLists {
+  const branches: BranchLists = { local: [], remote: [] }
   const lines = output.split('\n')
   for (const line of lines) addBranch(branches, line)
   for (const line of lines) markDefault(branches, line)
@@ -50,7 +50,7 @@ export function parseBranches(output: string): Branches {
 }
 
 /** A remote's HEAD (refs/remotes/origin/HEAD, a symbolic ref) names its default branch. */
-function markDefault(branches: Branches, line: string): void {
+function markDefault(branches: BranchLists, line: string): void {
   const [refname = '', , , symref = ''] = line.split(NUL)
   if (!refname.startsWith(REMOTE_BRANCH_PREFIX) || !refname.endsWith('/HEAD')) return
   const named = branches.remote.find((branch) => `${REMOTE_BRANCH_PREFIX}${branch.name}` === symref)
@@ -58,11 +58,12 @@ function markDefault(branches: Branches, line: string): void {
 }
 
 /** Adds one BRANCH_FORMAT line's branch. Symbolic refs (origin/HEAD) aren't branches: see markDefault. */
-function addBranch(branches: Branches, line: string): void {
-  const [refname = '', tipHash = '', track = '', symref = ''] = line.split(NUL)
+function addBranch(branches: BranchLists, line: string): void {
+  const [refname = '', tipHash = '', track = '', symref = '', upstream = ''] = line.split(NUL)
   if (!refname || symref) return
   if (refname.startsWith(LOCAL_BRANCH_PREFIX)) {
-    branches.local.push({ name: refname.slice(LOCAL_BRANCH_PREFIX.length), ...parseTrack(track), tipHash })
+    const name = refname.slice(LOCAL_BRANCH_PREFIX.length)
+    branches.local.push({ name, ...parseTrack(track), tipHash, upstream: trackedBranch(upstream, track) })
   }
   if (refname.startsWith(REMOTE_BRANCH_PREFIX)) {
     branches.remote.push({ name: refname.slice(REMOTE_BRANCH_PREFIX.length), tipHash })
@@ -76,6 +77,21 @@ const TRACK_GONE = 'gone'
 function parseTrack(track: string): { ahead: number; behind: number } {
   const count = (word: string) => Number(new RegExp(`${word} (\\d+)`).exec(track)?.[1] ?? 0)
   return { ahead: count('ahead'), behind: count('behind') }
+}
+
+/**
+ * What a local branch tracks, from its `%(upstream)` (a full ref, or '' when it tracks nothing) and its
+ * `%(upstream:track)`. Git goes on naming an upstream that no longer exists, and says 'gone' of it.
+ */
+function trackedBranch(upstreamRef: string, track: string): TrackedBranch | null {
+  const gone = track === TRACK_GONE
+  if (upstreamRef.startsWith(REMOTE_BRANCH_PREFIX)) {
+    return { name: upstreamRef.slice(REMOTE_BRANCH_PREFIX.length), kind: 'remote', gone }
+  }
+  if (upstreamRef.startsWith(LOCAL_BRANCH_PREFIX)) {
+    return { name: upstreamRef.slice(LOCAL_BRANCH_PREFIX.length), kind: 'local', gone }
+  }
+  return null
 }
 
 /** `log -z --format=%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%D`: one NUL-terminated record per commit. */

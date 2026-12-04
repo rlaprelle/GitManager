@@ -1,4 +1,4 @@
-import type { BranchStart, Branches } from '@/types/git'
+import type { BranchStart, BranchLists } from '@/types/git'
 import { localNameOf } from './checkout'
 import { pluralize, shortHash } from './format'
 import { splitRemoteBranch } from './refs'
@@ -47,7 +47,7 @@ function nestsWith(name: string, existing: string): boolean {
  * the remotes' real names, since one may hold a slash ('team/sub'); the dialog, which is told only the
  * branches, leaves it out and takes the first segment, as elsewhere in the UI (`splitRemoteBranch`).
  */
-export function branchNameProblem(name: string, branches: Branches, remotes?: string[]): string | null {
+export function branchNameProblem(name: string, branches: BranchLists, remotes?: string[]): string | null {
   if (name === '') return 'Enter a name for the branch'
   const broken = NAME_RULES.find((rule) => rule.breaks(name))
   if (broken) return `"${name}" can’t be a branch name: ${broken.reason}`

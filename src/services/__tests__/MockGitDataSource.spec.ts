@@ -146,12 +146,32 @@ describe('MockGitDataSource fetch, pull and push', () => {
     expect(remote.find((branch) => branch.name === 'origin/feature/stock-reservations')!.tipHash).toBe('9f3a1c2')
   })
 
-  it('publishes a branch origin doesn’t have', async () => {
-    const repositories = structuredClone(sampleRepositories)
-    repositories[0]!.remoteBranches = repositories[0]!.remoteBranches.filter((branch) => branch.name !== 'origin/main')
-    const withoutOriginMain = new MockGitDataSource(repositories)
-    expect(await withoutOriginMain.push('inventory', 'main')).toEqual({ message: 'Published main to origin; it now tracks origin/main' })
-    expect((await withoutOriginMain.getBranches('inventory')).remote.map((branch) => branch.name)).toContain('origin/main')
+  it('publishes a branch that tracks nothing, which then tracks origin’s new branch', async () => {
+    const localOnly = sourceWithInventory((inventory) => {
+      inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/main')
+      inventory.localBranches[1]!.upstream = null
+    })
+    expect(await localOnly.push('inventory', 'main')).toEqual({ message: 'Published main to origin; it now tracks origin/main' })
+    const { local, remote } = await localOnly.getBranches('inventory')
+    expect(remote.map((branch) => branch.name)).toContain('origin/main')
+    expect(local[1]).toMatchObject({ name: 'main', upstream: { name: 'origin/main', kind: 'remote', gone: false } })
+  })
+
+  it('pushes a branch whose remote branch was deleted, which is there again', async () => {
+    const source = new MockGitDataSource()
+    const bugfix = await source.previewDelete('inventory', { kind: 'remote', name: 'origin/bugfix/sku-null-check' })
+    await source.deleteBranch('inventory', { branch: bugfix.branch, tipHash: bugfix.tipHash })
+    const gone = (await source.getBranches('inventory')).local.find((candidate) => candidate.name === 'bugfix/sku-null-check')
+    expect(gone?.upstream).toEqual({ name: 'origin/bugfix/sku-null-check', kind: 'remote', gone: true })
+
+    await source.push('inventory', 'bugfix/sku-null-check')
+    const { local, remote } = await source.getBranches('inventory')
+    expect(remote.map((candidate) => candidate.name)).toContain('origin/bugfix/sku-null-check')
+    expect(local.find((candidate) => candidate.name === 'bugfix/sku-null-check')?.upstream).toEqual({
+      name: 'origin/bugfix/sku-null-check',
+      kind: 'remote',
+      gone: false,
+    })
   })
 
   it('pulls nothing new from the sample remote', async () => {
@@ -177,12 +197,23 @@ describe('MockGitDataSource fetch, pull and push', () => {
     expect((await source.getBranches('inventory')).local[1]).toMatchObject({ name: 'main', behind: 0 })
   })
 
-  it('refuses to pull a branch that origin doesn’t have', async () => {
+  it('refuses to pull a branch that tracks nothing', async () => {
     const source = sourceWithInventory((inventory) => {
       inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/feature/stock-reservations')
+      inventory.localBranches[0]!.upstream = null
     })
     await expect(source.pull('inventory', 'feature/stock-reservations')).rejects.toThrow(
       'feature/stock-reservations has no upstream branch to pull from',
+    )
+  })
+
+  it('refuses to pull a branch whose remote branch was deleted', async () => {
+    const source = sourceWithInventory((inventory) => {
+      inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/feature/stock-reservations')
+      inventory.localBranches[0]!.upstream = { name: 'origin/feature/stock-reservations', kind: 'remote', gone: true }
+    })
+    await expect(source.pull('inventory', 'feature/stock-reservations')).rejects.toThrow(
+      'origin/feature/stock-reservations no longer exists on origin',
     )
   })
 

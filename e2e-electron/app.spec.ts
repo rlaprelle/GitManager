@@ -145,6 +145,12 @@ test.afterEach(async ({}, testInfo) => {
 
 const status = () => window.locator('footer [role="status"]')
 const sidebar = () => window.getByRole('navigation', { name: 'Repositories and branches' })
+/**
+ * A branch's row in the sidebar. Its name starts with the branch and may go on (HEAD, how far it is from what
+ * it tracks, a sentence saying it tracks nothing), so it is matched from the start: no other button's name
+ * begins with a branch's.
+ */
+const branchRow = (branch: string) => sidebar().getByRole('button', { name: new RegExp(`^${branch}(\\s|$)`) })
 const diffViewer = () => window.getByRole('region', { name: 'Diff viewer' })
 
 test.describe('merging a real repository', () => {
@@ -338,7 +344,7 @@ test.describe('with git installed', () => {
   })
 
   test('offers Checkout on another branch, and Fetch, Pull and Push', async () => {
-    await sidebar().getByRole('button', { name: 'feature/search', exact: true }).click()
+    await branchRow('feature/search').click()
     await expect(diffViewer()).toContainText('Add search')
     await expect(sidebar().getByRole('button', { name: 'Checkout', exact: true })).toBeVisible()
     for (const label of ['Fetch', 'Pull', 'Push']) {
@@ -348,7 +354,7 @@ test.describe('with git installed', () => {
 
   test('refuses to check out a branch that would overwrite uncommitted changes, naming the file', async () => {
     // The sample has README.md edited but not committed, and feature/search has another README.
-    await sidebar().getByRole('button', { name: 'feature/search', exact: true }).click()
+    await branchRow('feature/search').click()
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     const refusal = 'Failed: your changes to README.md would be overwritten by switching to feature/search. Commit or stash them first.'
     await expect(status()).toHaveText(refusal)
@@ -399,7 +405,7 @@ test.describe('with git installed', () => {
     await diffViewer().getByRole('button', { name: /logo\.png/ }).click()
     await expect(diffViewer()).toContainText('No text changes to show: a binary file')
 
-    await sidebar().getByRole('button', { name: 'feature/search', exact: true }).click()
+    await branchRow('feature/search').click()
     await expect(diffViewer()).toContainText('Add search')
   })
 
@@ -657,7 +663,7 @@ test.describe('checking out branches', () => {
 
   test('switches to a local branch', async () => {
     await launch([{ id: 'repo', path: repo }])
-    await sidebar().getByRole('button', { name: 'feature/local', exact: true }).click()
+    await branchRow('feature/local').click()
     await checkoutButton().click()
     await expect(status()).toHaveText('Switched to feature/local')
     await expect(window.getByTestId('header-branch')).toHaveText('feature/local')
@@ -810,7 +816,7 @@ test.describe('deleting branches', () => {
 
   /** Selects a branch and presses its Delete button. */
   async function pressDelete(label: string): Promise<void> {
-    await branch(label).click()
+    await branchRow(label).click()
     await branch(`Delete ${label}`).click()
   }
 
@@ -820,7 +826,7 @@ test.describe('deleting branches', () => {
     await expect(branch('Delete main')).toBeDisabled()
     await pressDelete('feature/local')
     await expect(status()).toHaveText(`Deleted feature/local (was ${tip.slice(0, 7)})`)
-    await expect(branch('feature/local')).toHaveCount(0)
+    await expect(branchRow('feature/local')).toHaveCount(0)
     expect(await hasRef(repo, 'refs/heads/feature/local')).toBe(false)
     expect(await tipOf(originOf(fixtures, name), 'feature/local')).toBe(tip)
   })
@@ -988,8 +994,7 @@ test.describe('fetching, pulling and pushing', () => {
 
   test('each branch shows its tip’s short hash, and a fetch moves the remote branch’s hash', async () => {
     await launch([{ id: 'repo', path: repo }])
-    const branchHash = (name: string) =>
-      sidebar().getByRole('button', { name: new RegExp(`^${name}(\\s|$)`) }).getByTestId('branch-hash')
+    const branchHash = (name: string) => branchRow(name).getByTestId('branch-hash')
     const tip = (await tipOf(repo, 'main')).slice(0, 7)
     await expect(branchHash('main')).toHaveText(tip)
     await expect(branchHash('origin/main')).toHaveText(tip)
@@ -999,6 +1004,53 @@ test.describe('fetching, pulling and pushing', () => {
     await expect(status()).toHaveText('Fetched: 1 branch updated')
     await expect(branchHash('origin/main')).toHaveText((await tipOf(colleague, 'main')).slice(0, 7))
     await expect(branchHash('main')).toHaveText(tip)
+  })
+
+  test('says what each branch tracks: nothing though origin has its name, another branch, and one a colleague deleted', async () => {
+    // feature/local was never made to track origin/feature/local. 'release' tracks a branch that isn't called release.
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--track', 'release', 'origin/main')
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--track', 'feature/remote', 'origin/feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    const tracking = (branch: string) => branchRow(branch).getByTestId('branch-tracking')
+
+    await expect(tracking('feature/local')).toHaveText('not tracking origin/feature/local')
+    await expect(branchRow('feature/local')).toHaveAccessibleName(
+      'feature/local This branch isn’t tracking origin/feature/local, though it has the same name',
+    )
+    await expect(tracking('release')).toHaveText('tracks origin/main')
+    await expect(tracking('feature/remote')).toHaveCount(0)
+    await expect(tracking('main')).toHaveCount(0)
+
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
+    await headerButton('Fetch').click()
+    await expect(status()).toHaveText('Fetched: 1 branch removed')
+    await expect(tracking('feature/remote')).toHaveText('remote deleted')
+    await expect(tracking('feature/remote')).toHaveAttribute('data-kind', 'warning')
+
+    // The header says the same of the checked-out branch, and names the branch it is compared with.
+    const headerSync = window.getByTestId('header-sync')
+    const checkOut = async (branch: string) => {
+      await branchRow(branch).click()
+      await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
+      await expect(window.getByTestId('header-branch')).toHaveText(branch)
+    }
+    await checkOut('feature/remote')
+    await expect(headerSync).toHaveText('origin/feature/remote was deleted')
+    await checkOut('feature/local')
+    await expect(headerSync).toHaveText('not tracking origin/feature/local')
+    await commitInFixture(fixtures, repo, 'release.txt', 'release\n', 'Release work')
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--force', 'release', 'feature/local')
+    await checkOut('release')
+    await expect(headerSync).toHaveText('↑2 vs origin/main')
+  })
+
+  test('in a repository with no remote, no branch is marked and the header says nothing of tracking', async () => {
+    const alone = await createScratchRepository(fixtures, `no-remote-e2e-${repositories}`)
+    await gitInFixture(fixtures, alone, 'branch', '--quiet', 'topic')
+    await launch([{ id: 'alone', path: alone }])
+    await expect(sidebar().getByRole('button', { name: 'topic', exact: true })).toBeVisible()
+    await expect(sidebar().getByTestId('branch-tracking')).toHaveCount(0)
+    await expect(window.getByTestId('header-sync')).toHaveCount(0)
   })
 
   test('Pull fast-forwards the checked-out branch, and the new commits show', async () => {

@@ -80,7 +80,7 @@ const {
   files,
   currentBranch,
   headLabel,
-  headerSyncLabel,
+  headerSync,
   historyMessage,
   diffMode,
   activeHunks,
@@ -240,7 +240,7 @@ onUnmounted(() => {
       <AppHeader
         :repo-name="repository.name"
         :current-branch="headLabel"
-        :sync-label="headerSyncLabel"
+        :sync="headerSync"
         :operations="operations"
         :running="runningOperation"
         :locked="mergeSession !== null"
@@ -309,6 +309,7 @@ onUnmounted(() => {
           <BranchList
             :local-branches="branches.local"
             :remote-branches="branches.remote"
+            :remotes="branches.remotes"
             :current-branch="currentBranch"
             :selected-branch="selectedBranch"
             :can-checkout="canCheckout"
