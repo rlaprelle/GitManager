@@ -341,7 +341,7 @@ describe('BranchList with the keyboard', () => {
   const tabStops = (wrapper: ReturnType<typeof mountList>) =>
     wrapper
       .findAll('[role="grid"] button')
-      .filter((button) => (button.attributes('tabindex') ?? '0') === '0')
+      .filter((button) => button.attributes('tabindex') === '0')
       .map((button) => {
         const name = button.find('span.font-mono')
         return button.attributes('aria-label') ?? (name.exists() ? name.text() : button.text())

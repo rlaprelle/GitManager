@@ -574,6 +574,28 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(repositories(page).getByRole('row')).toHaveCount(4)
   })
 
+  test('Home brings a list’s heading and its buttons back into sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
+    // At the smallest desktop size the five repositories don't fit in their pane.
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    const heading = sidebar(page).getByRole('heading', { name: 'Repositories', exact: true })
+    const add = sidebar(page).getByRole('button', { name: 'Add repository' })
+    await repository(page, 'inventory-service').focus()
+
+    await page.keyboard.press('End')
+    await expect(repository(page, 'dotfiles')).toBeFocused()
+    await expect(heading).not.toBeInViewport()
+
+    // Nothing is below the last row: the focus stays on its Remove.
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowDown')
+    await expect(removeOf(page, 'dotfiles')).toBeFocused()
+
+    await page.keyboard.press('Home')
+    await expect(repository(page, 'inventory-service')).toBeFocused()
+    await expect(heading).toBeInViewport()
+    await expect(add).toBeInViewport()
+  })
+
   test('the branches are one list for the keys, Local then Remote, and moving selects the branch', async ({ page }) => {
     await expect(localBranches(page).getByRole('row')).toHaveCount(3)
     await expect(remoteBranches(page).getByRole('row')).toHaveCount(4)

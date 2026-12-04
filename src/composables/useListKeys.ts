@@ -17,6 +17,9 @@ import { isPressKey, rowAfterKey, rowsPerPage, stopAfterKey } from '@/lib/listKe
  */
 export const LIST_ROW = 'data-list-row'
 
+/** The row at the top of a list, under whatever heads it. */
+const FIRST_ROW = 0
+
 export interface ListKeysOptions {
   /** How many rows the list has. */
   count: () => number
@@ -107,10 +110,15 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
   function moveTo(event: KeyboardEvent, row: HTMLElement, index: number): void {
     event.preventDefault()
     if (index !== options.selected()) options.move(index)
+    // The first row brings back what heads the list (its heading, the buttons beside it): showing the
+    // row alone would leave them scrolled out of sight, where the keys went down the list and came back.
+    if (index === FIRST_ROW && scroller.value) scroller.value.scrollTop = 0
     // Scrolled only as far as it takes to show the row ("nearest"): a focus that scrolls by itself may
     // centre it, and the list would jump half a page each time the keys reached its edge.
     row.scrollIntoView?.({ block: 'nearest' })
-    stopsOf(row)[0]?.focus({ preventScroll: true })
+    // At an end of the list a key leads to the row it was pressed in: the focus stays on whichever of
+    // the row's buttons has it, rather than going back to the first.
+    if (!row.contains(event.target as Node)) stopsOf(row)[0]?.focus({ preventScroll: true })
   }
 
   function onFocusin(event: FocusEvent): void {

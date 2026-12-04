@@ -41,6 +41,31 @@ function mountList(count: number, selectedAtFirst = 0) {
   return { wrapper, selected, moved, pressed, row, tabStops }
 }
 
+/**
+ * A list of thirty rows inside the element they scroll in, the way a pane with a heading over its list
+ * uses the composable: the pane is bound as `scroller`, and the keydown is on the list inside it.
+ */
+function mountScrolling() {
+  const moved: number[] = []
+  const Scrolling = defineComponent({
+    setup() {
+      const keys = useListKeys({ count: () => 30, selected: () => 0, move: (index) => moved.push(index), press: () => {} })
+      return { keys }
+    },
+    render() {
+      return h('div', { ref: (element) => (this.keys.scroller.value = element as HTMLElement | null) }, [
+        h(
+          'div',
+          { 'data-testid': 'list', onKeydown: this.keys.onKeydown },
+          Array.from({ length: 30 }, () => h('div', { [LIST_ROW]: '', tabindex: -1 })),
+        ),
+      ])
+    },
+  })
+  const wrapper = mount(Scrolling, { attachTo: document.body })
+  return { moved, rows: wrapper.findAll<HTMLElement>(`[${LIST_ROW}]`), scroller: wrapper.element as HTMLElement }
+}
+
 describe('useListKeys', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -91,6 +116,7 @@ describe('useListKeys', () => {
 
   it('stays put at the end of the list without selecting the row again', async () => {
     const { moved, row } = mountList(3, 2)
+    row(2).element.focus()
     await row(2).trigger('keydown', { key: 'ArrowDown' })
     await row(2).trigger('keydown', { key: 'End' })
     expect(moved).toEqual([])
@@ -106,29 +132,23 @@ describe('useListKeys', () => {
   })
 
   it('measures a page from the element the rows scroll in, when it is told which', async () => {
-    const moved: number[] = []
-    const Scrolling = defineComponent({
-      setup() {
-        const keys = useListKeys({ count: () => 30, selected: () => 0, move: (index) => moved.push(index), press: () => {} })
-        return { keys }
-      },
-      render() {
-        return h('div', { ref: (element) => (this.keys.scroller.value = element as HTMLElement | null) }, [
-          h(
-            'div',
-            { 'data-testid': 'list', onKeydown: this.keys.onKeydown },
-            Array.from({ length: 30 }, () => h('div', { [LIST_ROW]: '', tabindex: -1 })),
-          ),
-        ])
-      },
-    })
-    const wrapper = mount(Scrolling, { attachTo: document.body })
-    const rows = wrapper.findAll(`[${LIST_ROW}]`)
+    const { moved, rows, scroller } = mountScrolling()
     // jsdom lays nothing out: say what a browser would measure. Six rows fit, so a page is five.
-    Object.defineProperty(wrapper.element, 'clientHeight', { value: 192 })
+    Object.defineProperty(scroller, 'clientHeight', { value: 192 })
     Object.defineProperty(rows[0]!.element, 'offsetHeight', { value: 32 })
     await rows[0]!.trigger('keydown', { key: 'PageDown' })
     expect(moved).toEqual([5])
+  })
+
+  it('goes back to the top of what the rows scroll in with the first row, so that what heads the list is in sight again', async () => {
+    const { rows, scroller } = mountScrolling()
+    // Down the list, the heading above the rows has scrolled away.
+    scroller.scrollTop = 48
+    await rows[29]!.trigger('keydown', { key: 'ArrowUp' })
+    expect(scroller.scrollTop).toBe(48)
+
+    await rows[28]!.trigger('keydown', { key: 'Home' })
+    expect(scroller.scrollTop).toBe(0)
   })
 
   it('starts from the row that has the focus, wherever in the row the focus is', async () => {
@@ -285,6 +305,22 @@ describe('useListKeys in a list whose rows have buttons of their own', () => {
     await press('Remove 0', 'ArrowDown')
     expect(moved).toEqual([1])
     expect(focused()).toBe('Row 1')
+  })
+
+  it('leaves the focus on the button it is on when a key leads nowhere: Down on the last row, Up on the first', async () => {
+    const { moved, focused, press, button } = mountGrid({ selectedAtFirst: 3 })
+    button('Remove 3').element.focus()
+    const down = await press('Remove 3', 'ArrowDown')
+    expect(focused()).toBe('Remove 3')
+    // Still the list's key: nothing else is to scroll for it.
+    expect(down.defaultPrevented).toBe(true)
+
+    await press('Remove 3', 'Home')
+    expect(focused()).toBe('Row 0')
+    button('Remove 0').element.focus()
+    await press('Remove 0', 'ArrowUp')
+    expect(focused()).toBe('Remove 0')
+    expect(moved).toEqual([0])
   })
 
   it('moves along a row with Right and Left, staying at its ends and selecting nothing', async () => {

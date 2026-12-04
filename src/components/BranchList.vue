@@ -50,7 +50,8 @@ const emit = defineEmits<{
 /**
  * Local and Remote are one list for the keys, the local branches first: Down from the last local branch
  * goes to the first remote one, and the selected branch, wherever it is, is the one Tab stop. They share
- * one selection, so two lists would leave one of them with a Tab stop that meant nothing.
+ * one selection, so two lists would leave one of them with a Tab stop that meant nothing. Every button
+ * of a row takes the row's tabindex, Checkout and Delete too, though they are only on the selected row.
  */
 const rowNames = computed(() => [...props.localBranches, ...props.remoteBranches].map((branch) => branch.name))
 const remoteRow = (index: number) => props.localBranches.length + index
@@ -228,13 +229,20 @@ const deleteCell = 'mr-1 flex flex-none'
             </button>
           </div>
           <div v-if="offersLocalCheckout(branch.name)" role="gridcell" :class="checkoutCell">
-            <button type="button" :class="checkoutButton" :disabled="busy" @click="$emit('checkout', branch.name)">
+            <button
+              type="button"
+              :tabindex="tabindexOf(index)"
+              :class="checkoutButton"
+              :disabled="busy"
+              @click="$emit('checkout', branch.name)"
+            >
               {{ switching ? 'Switching…' : 'Checkout' }}
             </button>
           </div>
           <div v-if="offersDelete(branch.name)" role="gridcell" :class="deleteCell">
             <button
               type="button"
+              :tabindex="tabindexOf(index)"
               :aria-label="whyLocalStays(branch) ? `Delete ${branch.name}` : deleteLabel('local', branch.name)"
               :title="whyLocalStays(branch) ?? deleteLabel('local', branch.name)"
               :class="iconButton"
@@ -284,6 +292,7 @@ const deleteCell = 'mr-1 flex flex-none'
           <div v-if="offersRemoteCheckout(branch.name)" role="gridcell" :class="checkoutCell">
             <button
               type="button"
+              :tabindex="tabindexOf(remoteRow(index))"
               :class="checkoutButton"
               :disabled="busy"
               :title="`Create a local branch that tracks ${branch.name}, and switch to it`"
@@ -295,6 +304,7 @@ const deleteCell = 'mr-1 flex flex-none'
           <div v-if="offersDelete(branch.name)" role="gridcell" :class="deleteCell">
             <button
               type="button"
+              :tabindex="tabindexOf(remoteRow(index))"
               :aria-label="deleteLabel('remote', branch.name)"
               :title="deleteLabel('remote', branch.name)"
               :class="iconButton"
