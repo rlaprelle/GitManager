@@ -126,6 +126,12 @@ describe('BranchList', () => {
     expect(heading.text()).toBe('Remote · team/sub')
   })
 
+  it('heads the remote branches Remote alone when no listed remote owns them', () => {
+    // A ref left behind by a remote that has since been removed.
+    const remoteBranches = [{ name: 'gone/main', tipHash: 'a'.repeat(40) }]
+    expect(mountList('main', { remoteBranches, remotes: ['origin'] }).get('h3:last-of-type').text()).toBe('Remote')
+  })
+
   it('tags the checked-out branch with HEAD and its sync state', () => {
     const current = branchButton(mountList(), 'feature/stock-reservations')
     expect(current.text()).toContain('HEAD')

@@ -421,7 +421,6 @@ onUnmounted(() => {
         :creating="runningOperation === 'createBranch'"
         :error="newBranchError"
         :branches="branches"
-        :remotes="branches.remotes"
         :commits="commits"
         :current-branch="currentBranch"
         :selected-commit="commit?.hash ?? null"

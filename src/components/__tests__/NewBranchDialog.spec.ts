@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { BranchLists, Commit } from '@/types/git'
+import type { Branches, Commit } from '@/types/git'
 import NewBranchDialog from '../NewBranchDialog.vue'
 
 // jsdom has no showModal/close; the real modal behaviour is covered in Playwright.
@@ -21,20 +21,20 @@ function commit(hash: string, message: string): Commit {
 
 const COMMITS = [commit('aaaaaaa1111', 'Newest'), commit('bbbbbbb2222', 'Older'), commit('ccccccc3333', 'Oldest')]
 
-const BRANCHES: BranchLists = {
+const BRANCHES: Branches = {
   local: [
     { name: 'main', ahead: 0, behind: 0, tipHash: 'aaaaaaa1111', upstream: null },
     { name: 'feature/login', ahead: 0, behind: 0, tipHash: 'bbbbbbb2222', upstream: null },
   ],
   remote: [{ name: 'origin/release/2.4', tipHash: 'ccccccc3333' }],
+  remotes: ['origin'],
 }
 
 type Props = Partial<{
   open: boolean
   creating: boolean
   error: string | null
-  branches: BranchLists
-  remotes: string[]
+  branches: Branches
   commits: Commit[]
   currentBranch: string
   selectedCommit: string | null
@@ -48,7 +48,6 @@ async function mountDialog(props: Props = {}) {
       creating: false,
       error: null,
       branches: BRANCHES,
-      remotes: ['origin'],
       commits: COMMITS,
       currentBranch: 'main',
       selectedCommit: 'bbbbbbb2222',
@@ -109,7 +108,7 @@ describe('NewBranchDialog', () => {
   })
 
   it('leaves out a group with no branches', async () => {
-    const wrapper = await mountDialog({ branches: { local: BRANCHES.local, remote: [] } })
+    const wrapper = await mountDialog({ branches: { local: BRANCHES.local, remote: [], remotes: BRANCHES.remotes } })
     expect(branchSelect(wrapper).findAll('optgroup').map((group) => group.attributes('label'))).toEqual(['Local'])
   })
 
@@ -150,13 +149,13 @@ describe('NewBranchDialog', () => {
   })
 
   it('offers the newest commit when none is selected, and a remote branch when there is no local one', async () => {
-    const wrapper = await mountDialog({ currentBranch: '', selectedCommit: null, branches: { local: [], remote: BRANCHES.remote } })
+    const wrapper = await mountDialog({ currentBranch: '', selectedCommit: null, branches: { local: [], remote: BRANCHES.remote, remotes: BRANCHES.remotes } })
     expect(selectedText(commitSelect(wrapper))).toBe('aaaaaaa · Newest')
     expect(selectedText(branchSelect(wrapper))).toBe('origin/release/2.4')
   })
 
   it('won’t create a branch with nowhere to start, offering neither kind of start', async () => {
-    const wrapper = await mountDialog({ currentBranch: '', selectedCommit: null, commits: [], branches: { local: [], remote: [] } })
+    const wrapper = await mountDialog({ currentBranch: '', selectedCommit: null, commits: [], branches: { local: [], remote: [], remotes: [] } })
     await nameInput(wrapper).setValue('topic')
     for (const control of [radio(wrapper, 'branch'), branchSelect(wrapper), radio(wrapper, 'commit'), commitSelect(wrapper)]) {
       expect(control.attributes('disabled')).toBeDefined()
@@ -166,7 +165,7 @@ describe('NewBranchDialog', () => {
   })
 
   it('offers only the kind of start there is something to choose from', async () => {
-    const noBranches = await mountDialog({ currentBranch: '', branches: { local: [], remote: [] } })
+    const noBranches = await mountDialog({ currentBranch: '', branches: { local: [], remote: [], remotes: [] } })
     expect(radio(noBranches, 'branch').attributes('disabled')).toBeDefined()
     expect(branchSelect(noBranches).attributes('disabled')).toBeDefined()
     expect(radio(noBranches, 'commit').attributes('disabled')).toBeUndefined()
@@ -187,7 +186,7 @@ describe('NewBranchDialog', () => {
   it('waits for another choice when a refresh takes the chosen branch or commit away', async () => {
     const wrapper = await mountDialog()
     await nameInput(wrapper).setValue('topic')
-    await wrapper.setProps({ branches: { local: BRANCHES.local.slice(1), remote: BRANCHES.remote } })
+    await wrapper.setProps({ branches: { local: BRANCHES.local.slice(1), remote: BRANCHES.remote, remotes: BRANCHES.remotes } })
     expect(button(wrapper, 'Create branch').attributes('disabled')).toBeDefined()
     expect(await submit(wrapper)).toBeUndefined()
     await choose(branchSelect(wrapper), 'feature/login')
@@ -220,8 +219,8 @@ describe('NewBranchDialog', () => {
   })
 
   it('splits a remote branch’s name by the remotes it is given, so team/sub/feature is a twin of feature', async () => {
-    const branches: BranchLists = { local: BRANCHES.local, remote: [{ name: 'team/sub/feature', tipHash: 'ccccccc3333' }] }
-    const wrapper = await mountDialog({ branches, remotes: ['origin', 'team/sub'] })
+    const remote = [{ name: 'team/sub/feature', tipHash: 'ccccccc3333' }]
+    const wrapper = await mountDialog({ branches: { local: BRANCHES.local, remote, remotes: ['origin', 'team/sub'] } })
 
     await nameInput(wrapper).setValue('feature')
     expect(wrapper.text()).toContain('team/sub/feature already exists: check it out to work on it')

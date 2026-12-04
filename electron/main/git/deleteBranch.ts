@@ -1,4 +1,5 @@
 import { localNameOf } from '../../../src/lib/checkout'
+import { splitRemoteBranch } from '../../../src/lib/refs'
 import {
   checkedOutRefusal,
   defaultBranchRefusal,
@@ -137,9 +138,9 @@ async function deleteRemote({ folder }: DeleteContext, remoteBranch: string, tip
 
 /** The remote a remote branch is on, and its name there. */
 async function ownerOf(folder: string, remoteBranch: string): Promise<{ remote: string; branch: string }> {
-  const branch = localNameOf(remoteBranch, await remotesOf(folder))
-  if (branch === null) throw new GitError(`${remoteBranch} belongs to no remote`)
-  return { remote: remoteBranch.slice(0, -(branch.length + 1)), branch }
+  const owner = splitRemoteBranch(remoteBranch, await remotesOf(folder))
+  if (owner === null) throw new GitError(`${remoteBranch} belongs to no remote`)
+  return owner
 }
 
 /** The branch HEAD points at in `ls-remote --symref` output ('ref: refs/heads/main\tHEAD'), or null when it points at none. */
