@@ -30,7 +30,7 @@ const props = defineProps<{
   compareLabels: { left: string; right: string }
   /** Shown instead of the diff: no text changes, files that are the same, or a failed load. */
   diffMessage?: string | null
-  /** True once the file list has a dragged width (App publishes it as --gm-file-list-size). */
+  /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
 }>()
 

@@ -205,6 +205,34 @@ describe('App', () => {
     expect(wrapper.text()).not.toContain('↑2 vs origin')
   })
 
+  it('a button that can’t work says why on the button and, when pressed, in the status bar', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const inventory = repositories[0]!
+    inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/feature/stock-reservations')
+    Object.assign(inventory.localBranches[0]!, { ahead: 0, behind: 0, upstream: null })
+    const wrapper = await mountApp(new MockGitDataSource(repositories))
+
+    const pull = buttonByText(wrapper, 'Pull')
+    expect(pull.attributes('aria-disabled')).toBe('true')
+    expect(pull.attributes('title')).toBe('feature/stock-reservations is local only, so there is nothing to pull')
+    await pull.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe('feature/stock-reservations is local only, so there is nothing to pull')
+
+    const push = buttonByText(wrapper, 'Push')
+    expect(push.attributes('aria-disabled')).toBeUndefined()
+    expect(push.attributes('title')).toBe('Push will create origin/feature/stock-reservations and track it')
+    await push.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe(
+      'Pushed feature/stock-reservations to origin as a new branch; it now tracks origin/feature/stock-reservations',
+    )
+    // The branch tracks origin's now, so there is something to pull from and nothing unusual about a push.
+    expect(buttonByText(wrapper, 'Pull').attributes('aria-disabled')).toBeUndefined()
+    expect(buttonByText(wrapper, 'Pull').attributes('title')).toBeUndefined()
+    expect(buttonByText(wrapper, 'Push').attributes('title')).toBeUndefined()
+  })
+
   it('shows a fetch running on its button, with every write button waiting', async () => {
     const held = heldSource()
     const wrapper = await mountApp(held.source)

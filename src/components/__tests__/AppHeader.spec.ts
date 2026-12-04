@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import type { ButtonState, RemoteButtons } from '@/lib/remoteButtons'
 import type { HeaderNote } from '@/lib/tracking'
 import type { RepositoryOperation } from '@/services/GitDataSource'
 import AppHeader from '../AppHeader.vue'
@@ -9,7 +10,11 @@ interface HeaderOptions {
   running?: RepositoryOperation | null
   locked?: boolean
   canMerge?: boolean
+  remoteButtons?: RemoteButtons
 }
+
+const AVAILABLE: ButtonState = { available: true, note: null }
+const unavailable = (note: string): ButtonState => ({ available: false, note })
 
 const AHEAD: HeaderNote = { tone: 'warning', before: '↑2 vs ', branch: 'origin/main', after: '' }
 const LOCAL_ONLY: HeaderNote = { tone: 'muted', before: 'local only', branch: '', after: '' }
@@ -20,6 +25,13 @@ function mountHeader(sync: HeaderNote | null = AHEAD, more: HeaderOptions = {}) 
 }
 
 const labels = (wrapper: ReturnType<typeof mountHeader>) => wrapper.findAll('button').map((b) => b.text())
+const buttonCalled = (wrapper: ReturnType<typeof mountHeader>, label: string) =>
+  wrapper.findAll('button').find((button) => button.text() === label)!
+/** What a button says of itself: whether it is marked unavailable, and its tooltip. */
+const saidBy = (wrapper: ReturnType<typeof mountHeader>, label: string) => {
+  const button = buttonCalled(wrapper, label)
+  return { unavailable: button.attributes('aria-disabled') === 'true', title: button.attributes('title') ?? null }
+}
 
 describe('AppHeader', () => {
   it('shows the repository and checked-out branch', () => {
@@ -85,6 +97,47 @@ describe('AppHeader', () => {
     expect(labels(mountHeader(null, { running: 'merge' }))).toEqual(['Fetch', 'Pull', 'Merging…', 'Push'])
     expect(labels(mountHeader(null, { running: 'push' }))).toEqual(['Fetch', 'Pull', 'Merge…', 'Pushing…'])
     expect(labels(mountHeader(null, { running: 'checkout' }))).toEqual(['Fetch', 'Pull', 'Merge…', 'Push'])
+  })
+
+  it('says nothing of Fetch, Pull and Push until it is told how they stand', () => {
+    const wrapper = mountHeader()
+    for (const label of ['Fetch', 'Pull', 'Push']) expect(saidBy(wrapper, label), label).toEqual({ unavailable: false, title: null })
+  })
+
+  it('marks a button that can’t work here unavailable and says why, and says what an unusual push will do', () => {
+    const wrapper = mountHeader(LOCAL_ONLY, {
+      remoteButtons: {
+        fetch: AVAILABLE,
+        pull: unavailable('main is local only, so there is nothing to pull'),
+        push: { available: true, note: 'Push will create origin/main and track it' },
+      },
+    })
+    expect(saidBy(wrapper, 'Fetch')).toEqual({ unavailable: false, title: null })
+    expect(saidBy(wrapper, 'Pull')).toEqual({ unavailable: true, title: 'main is local only, so there is nothing to pull' })
+    expect(saidBy(wrapper, 'Push')).toEqual({ unavailable: false, title: 'Push will create origin/main and track it' })
+  })
+
+  it('keeps an unavailable button in reach of the keyboard: it is never disabled, and pressing it still asks', async () => {
+    const reason = unavailable('This repository has no remote')
+    const wrapper = mountHeader(null, { remoteButtons: { fetch: reason, pull: reason, push: reason } })
+    for (const [label, event] of [
+      ['Fetch', 'fetch'],
+      ['Pull', 'pull'],
+      ['Push', 'push'],
+    ] as const) {
+      expect(saidBy(wrapper, label), label).toEqual({ unavailable: true, title: 'This repository has no remote' })
+      expect(buttonCalled(wrapper, label).attributes('disabled'), label).toBeUndefined()
+      await buttonCalled(wrapper, label).trigger('click')
+      expect(wrapper.emitted(event), label).toHaveLength(1)
+    }
+    // Merge is no part of it.
+    expect(buttonCalled(wrapper, 'Merge…').attributes('aria-disabled')).toBeUndefined()
+  })
+
+  it('is disabled outright while something runs, whatever else is said of a button', () => {
+    const reason = unavailable('This repository has no remote')
+    const wrapper = mountHeader(null, { running: 'checkout', remoteButtons: { fetch: reason, pull: reason, push: reason } })
+    for (const label of ['Fetch', 'Pull', 'Push']) expect(buttonCalled(wrapper, label).attributes('disabled'), label).toBeDefined()
   })
 
   it.each([

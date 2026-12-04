@@ -20,6 +20,7 @@ import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
+import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { useDeleteFlow } from './deleteFlow'
 import { latestLoad } from './latestLoad'
@@ -163,6 +164,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const headerSync = computed<HeaderNote | null>(() => {
     const local = branches.value.local.find((b) => b.name === currentBranch.value)
     return local ? headerTracking(local, trackingOf(local, branches.value)) : null
+  })
+
+  /**
+   * Whether Fetch, Pull and Push can work in the open repository, and what each button says of itself.
+   * Until its branches are known (they are loading, or couldn't be read) nothing is held back, and
+   * the data source has the last word.
+   */
+  const remoteButtons = computed<RemoteButtons>(() => {
+    const repo = repository.value
+    const branchesKnown = !branchesLoad.loading.value && !branchesLoad.failed.value
+    return repo && branchesKnown ? remoteButtonsFor(branches.value, repo.currentBranch) : REMOTE_BUTTONS_UNKNOWN
   })
 
   /** What the history pane says instead of rows: loading, couldn't load, or no commits; null when it has rows. */
@@ -642,12 +654,20 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * Everything is re-read afterwards even when it failed: a pull refused after fetching, or a
    * fetch that failed for one remote of several, still moved remote branches. The last fetch
    * time comes back from the source with the rest.
+   *
+   * One that can't work here doesn't reach the source: its button stays usable so that pressing it
+   * can say why, as the bin of a branch that can't be deleted does.
    */
   async function runRemoteOperation(
-    name: RepositoryOperation,
+    name: keyof RemoteButtons,
     progress: string,
     operation: (repo: Repository) => Promise<OperationResult>,
   ): Promise<void> {
+    const button = remoteButtons.value[name]
+    if (!button.available) {
+      report.info(button.note)
+      return
+    }
     await runOperation(name, progress, async (repo) => {
       await attempt(() => reportRemoteOperation(repo, operation), repo)
       await reload()
@@ -1004,6 +1024,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     currentBranch,
     headLabel,
     headerSync,
+    remoteButtons,
     historyMessage,
     diffMode,
     activeHunks,
@@ -1049,7 +1070,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 }
 
 function checkedOutBranch(repo: Repository): string {
-  if (repo.currentBranch === null) throw new Error('no branch is checked out')
+  if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
   return repo.currentBranch
 }
 

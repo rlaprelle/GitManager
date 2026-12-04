@@ -146,14 +146,25 @@ describe('MockGitDataSource fetch, pull and push', () => {
     expect(remote.find((branch) => branch.name === 'origin/feature/stock-reservations')!.tipHash).toBe('9f3a1c2')
   })
 
-  it('publishes a branch that tracks nothing, which then tracks origin’s new branch', async () => {
+  it('pushes a branch that tracks nothing to origin as a new branch, which it then tracks', async () => {
     const localOnly = sourceWithInventory((inventory) => {
       inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/main')
       inventory.localBranches[1]!.upstream = null
     })
-    expect(await localOnly.push('inventory', 'main')).toEqual({ message: 'Published main to origin; it now tracks origin/main' })
+    expect(await localOnly.push('inventory', 'main')).toEqual({
+      message: 'Pushed main to origin as a new branch; it now tracks origin/main',
+    })
     const { local, remote } = await localOnly.getBranches('inventory')
     expect(remote.map((branch) => branch.name)).toContain('origin/main')
+    expect(local[1]).toMatchObject({ name: 'main', upstream: { name: 'origin/main', kind: 'remote', gone: false } })
+  })
+
+  it('pushes a branch that isn’t tracking origin’s branch of its name onto that branch, which it then tracks', async () => {
+    const notTracking = sourceWithInventory((inventory) => (inventory.localBranches[1]!.upstream = null))
+    const remoteBranches = (await notTracking.getBranches('inventory')).remote.length
+    expect(await notTracking.push('inventory', 'main')).toEqual({ message: 'Pushed main to origin/main, which it now tracks' })
+    const { local, remote } = await notTracking.getBranches('inventory')
+    expect(remote).toHaveLength(remoteBranches)
     expect(local[1]).toMatchObject({ name: 'main', upstream: { name: 'origin/main', kind: 'remote', gone: false } })
   })
 
@@ -180,13 +191,20 @@ describe('MockGitDataSource fetch, pull and push', () => {
     expect((await source.getBranches('inventory')).local[1]).toMatchObject({ name: 'main', behind: 0 })
   })
 
-  it('refuses to pull a branch that tracks nothing', async () => {
+  it('refuses to pull a branch that is local only, in its Pull button’s words', async () => {
     const source = sourceWithInventory((inventory) => {
       inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/feature/stock-reservations')
       inventory.localBranches[0]!.upstream = null
     })
     await expect(source.pull('inventory', 'feature/stock-reservations')).rejects.toThrow(
-      'feature/stock-reservations has no upstream branch to pull from',
+      'feature/stock-reservations is local only, so there is nothing to pull',
+    )
+  })
+
+  it('refuses to pull a branch that isn’t tracking origin’s branch of its name', async () => {
+    const source = sourceWithInventory((inventory) => (inventory.localBranches[0]!.upstream = null))
+    await expect(source.pull('inventory', 'feature/stock-reservations')).rejects.toThrow(
+      'feature/stock-reservations isn’t tracking origin/feature/stock-reservations, so there is nothing to pull',
     )
   })
 
@@ -196,13 +214,13 @@ describe('MockGitDataSource fetch, pull and push', () => {
       inventory.localBranches[0]!.upstream = { name: 'origin/feature/stock-reservations', kind: 'remote', gone: true }
     })
     await expect(source.pull('inventory', 'feature/stock-reservations')).rejects.toThrow(
-      'origin/feature/stock-reservations no longer exists on origin',
+      'origin/feature/stock-reservations was deleted',
     )
   })
 
   it('refuses to pull when no branch is checked out', async () => {
     const detached = sourceWithInventory((inventory) => (inventory.currentBranch = null))
-    await expect(detached.pull('inventory', 'main')).rejects.toThrow('no branch is checked out')
+    await expect(detached.pull('inventory', 'main')).rejects.toThrow('No branch is checked out')
   })
 
   it('never changes the sample data', async () => {

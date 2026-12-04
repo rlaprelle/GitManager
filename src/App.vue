@@ -81,6 +81,7 @@ const {
   currentBranch,
   headLabel,
   headerSync,
+  remoteButtons,
   historyMessage,
   diffMode,
   activeHunks,
@@ -193,7 +194,7 @@ const pendingCommits = computed(() => pluralize(pendingCheckout.value?.commitsLe
 
 const accentStyle = computed(() => (props.accent ? { '--color-gm-accent': props.accent } : {}))
 
-/** Sizes the user dragged the panes to; published as CSS variables on the root for the panes below. */
+/** Sizes the user dragged the panes to; set as CSS variables on the root for the panes below. */
 const { sizes: paneSizes, paneVars, setPaneSize, resetPaneSize } = usePaneSizes()
 const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
 
@@ -241,6 +242,7 @@ onUnmounted(() => {
         :repo-name="repository.name"
         :current-branch="headLabel"
         :sync="headerSync"
+        :remote-buttons="remoteButtons"
         :operations="operations"
         :running="runningOperation"
         :locked="mergeSession !== null"

@@ -1220,9 +1220,7 @@ describe('GitCliDataSource talking to a remote', () => {
 
   it('says when there is no remote to fetch from', async () => {
     const folder = await createScratchRepository(fixtures, 'no-remote')
-    await expect(sourceFor({ id: 'repo', path: folder }).fetch('repo')).rejects.toThrow(
-      'this repository has no remote to fetch from',
-    )
+    await expect(sourceFor({ id: 'repo', path: folder }).fetch('repo')).rejects.toThrow('This repository has no remote')
   })
 
   it('pulls by fast-forwarding the checked-out branch to what the remote has now', async () => {
@@ -1279,7 +1277,7 @@ describe('GitCliDataSource talking to a remote', () => {
 
   it('pulls only into a branch that is checked out, never onto a detached HEAD', async () => {
     const source = sourceFor(...allFixtures())
-    await expect(source.pull('detached', 'main')).rejects.toThrow('no branch is checked out')
+    await expect(source.pull('detached', 'main')).rejects.toThrow('No branch is checked out')
     const { source: onMain } = await checkoutRepository()
     await expect(onMain.pull('repo', 'feature/local')).rejects.toThrow('feature/local isn’t checked out; main is')
   })
@@ -1308,10 +1306,26 @@ describe('GitCliDataSource talking to a remote', () => {
     expect((await source.listRepositories())[0]!.lastFetch).toBeNull()
   })
 
-  it('pulls only into a branch with an upstream', async () => {
-    const { source } = await checkoutRepository()
+  it('refuses to pull a branch that tracks nothing, in its Pull button’s words', async () => {
+    const { source, folder } = await checkoutRepository()
+    // Origin has a branch of this name, which the local one was never set to track.
     await source.checkout('repo', { local: 'feature/local' })
-    await expect(source.pull('repo', 'feature/local')).rejects.toThrow('feature/local has no upstream branch to pull from')
+    await expect(source.pull('repo', 'feature/local')).rejects.toThrow(
+      'feature/local isn’t tracking origin/feature/local, so there is nothing to pull',
+    )
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', 'feature/fresh')
+    await expect(source.pull('repo', 'feature/fresh')).rejects.toThrow('feature/fresh is local only, so there is nothing to pull')
+
+    const alone = await createScratchRepository(fixtures, 'nowhere-to-pull-from')
+    await expect(sourceFor({ id: 'alone', path: alone }).pull('alone', 'main')).rejects.toThrow('This repository has no remote')
+  })
+
+  it('says a local branch that another tracks was deleted, naming no remote', async () => {
+    const folder = await createScratchRepository(fixtures, 'local-upstream-deleted')
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', 'base')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--track', '-c', 'stacked', 'base')
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'base')
+    await expect(sourceFor({ id: 'repo', path: folder }).pull('repo', 'stacked')).rejects.toThrow(/^base was deleted$/)
   })
 
   it('says when the upstream branch was deleted on the remote, and pushes it back when asked', async () => {
@@ -1319,7 +1333,7 @@ describe('GitCliDataSource talking to a remote', () => {
     await source.checkout('repo', { remote: 'origin/feature/remote' })
     await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
 
-    await expect(source.pull('repo', 'feature/remote')).rejects.toThrow('origin/feature/remote no longer exists on origin')
+    await expect(source.pull('repo', 'feature/remote')).rejects.toThrow('origin/feature/remote was deleted')
     expect(await source.push('repo', 'feature/remote')).toEqual({ message: 'Pushed feature/remote, creating origin/feature/remote again' })
     expect(await tipOf(originOf(fixtures, name), 'feature/remote')).toBe(await tipOf(folder, 'feature/remote'))
   })
@@ -1390,32 +1404,44 @@ describe('GitCliDataSource talking to a remote', () => {
     await expect(source.push('repo', 'main')).rejects.toThrow('the remote refused the push: pre-receive hook declined')
   })
 
-  it('publishes a branch that tracks nothing yet, and it tracks origin from then on', async () => {
+  const upstreamNameOf = async (folder: string, branch: string) =>
+    (await fixtureGit(folder, 'rev-parse', '--abbrev-ref', `${branch}@{upstream}`)).trim()
+
+  it('pushes a branch that tracks nothing to origin as a new branch, and it tracks that from then on', async () => {
     const { source, folder, name } = await checkoutRepository()
     await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', 'feature/fresh')
     await commitInFixture(fixtures, folder, 'fresh.txt', 'fresh\n', 'Fresh work')
     expect(await source.push('repo', 'feature/fresh')).toEqual({
-      message: 'Published feature/fresh to origin; it now tracks origin/feature/fresh',
+      message: 'Pushed feature/fresh to origin as a new branch; it now tracks origin/feature/fresh',
     })
     expect(await tipOf(originOf(fixtures, name), 'feature/fresh')).toBe(await tipOf(folder, 'feature/fresh'))
-    expect((await fixtureGit(folder, 'rev-parse', '--abbrev-ref', 'feature/fresh@{upstream}')).trim()).toBe('origin/feature/fresh')
+    expect(await upstreamNameOf(folder, 'feature/fresh')).toBe('origin/feature/fresh')
   })
 
-  it('publishes to the only remote when it isn’t called origin, and asks for an origin when there are several', async () => {
+  it('pushes a branch that isn’t tracking origin’s branch of its name onto that branch, and says it tracks it now', async () => {
     const { source, folder, name } = await checkoutRepository()
-    const publishNew = async (branch: string) => {
+    await source.checkout('repo', { local: 'feature/local' })
+    await commitInFixture(fixtures, folder, 'more.txt', 'more\n', 'More work')
+    expect(await source.push('repo', 'feature/local')).toEqual({
+      message: 'Pushed feature/local to origin/feature/local, which it now tracks',
+    })
+    expect(await tipOf(originOf(fixtures, name), 'feature/local')).toBe(await tipOf(folder, 'feature/local'))
+    expect(await upstreamNameOf(folder, 'feature/local')).toBe('origin/feature/local')
+  })
+
+  it('makes a first push to the only remote when it isn’t called origin, and has nowhere to push with several', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    const pushNew = async (branch: string) => {
       await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', branch, 'main')
       await commitInFixture(fixtures, folder, `${branch}.txt`, `${branch}\n`, `Work on ${branch}`)
       return source.push('repo', branch)
     }
     await gitInFixture(fixtures, folder, 'remote', 'rename', 'origin', 'upstream')
-    expect(await publishNew('first')).toEqual({ message: 'Published first to upstream; it now tracks upstream/first' })
+    expect(await pushNew('first')).toEqual({ message: 'Pushed first to upstream as a new branch; it now tracks upstream/first' })
     expect(await tipOf(originOf(fixtures, name), 'first')).toBe(await tipOf(folder, 'first'))
 
     await gitInFixture(fixtures, folder, 'remote', 'add', 'backup', originOf(fixtures, name))
-    await expect(publishNew('second')).rejects.toThrow(
-      'second tracks no branch yet, and there’s no remote called origin to publish it to',
-    )
+    await expect(pushNew('second')).rejects.toThrow('No remote is called origin, so there is nowhere to push it')
     await expect(fixtureGit(originOf(fixtures, name), 'rev-parse', '--verify', '--quiet', 'second')).rejects.toThrow()
   })
 
@@ -1458,10 +1484,8 @@ describe('GitCliDataSource talking to a remote', () => {
     expect(started).toEqual(Array(started.length).fill('require= gcm='))
   })
 
-  it('says when there is no remote to publish to', async () => {
+  it('says when there is no remote to push to', async () => {
     const folder = await createScratchRepository(fixtures, 'nowhere-to-push')
-    await expect(sourceFor({ id: 'repo', path: folder }).push('repo', 'main')).rejects.toThrow(
-      'this repository has no remote to push to',
-    )
+    await expect(sourceFor({ id: 'repo', path: folder }).push('repo', 'main')).rejects.toThrow('This repository has no remote')
   })
 })

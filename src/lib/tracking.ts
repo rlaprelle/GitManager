@@ -1,4 +1,4 @@
-import type { BranchLists, Branches, LocalBranch } from '@/types/git'
+import type { Branches, LocalBranch } from '@/types/git'
 import { syncLabel } from './format'
 
 // What a local branch tracks, and how the app says so: the mark in its row of the branch list, the
@@ -33,20 +33,35 @@ export type Tracking =
   /** The branch it tracks no longer exists. `onRemote`: it was a remote's branch, not a local one. */
   | { kind: 'deleted'; upstream: string; onRemote: boolean }
 
-export function trackingOf(branch: LocalBranch, { remote, remotes }: Pick<Branches, 'remote' | 'remotes'>): Tracking {
-  const usualRemote = usualRemoteOf(remotes)
-  const ownNameOnUsualRemote = usualRemote === null ? null : `${usualRemote}/${branch.name}`
+/** How a branch that tracks nothing stands with the remotes. */
+export type Untracked = Extract<Tracking, { kind: 'no-remote' | 'local-only' | 'not-tracking' }>
+
+/** The remote branches and the remotes: what a branch's tracking is judged against. */
+type RemoteLists = Pick<Branches, 'remote' | 'remotes'>
+
+export function trackingOf(branch: LocalBranch, lists: RemoteLists): Tracking {
   const { upstream } = branch
-  if (upstream === null) return untracked(remote, remotes, ownNameOnUsualRemote)
+  if (upstream === null) return untrackedOn(branch.name, lists)
   if (upstream.gone) return { kind: 'deleted', upstream: upstream.name, onRemote: upstream.kind === 'remote' }
-  const usual = upstream.kind === 'remote' && upstream.name === ownNameOnUsualRemote
+  const usual = upstream.kind === 'remote' && upstream.name === ownNameOnUsualRemote(branch.name, lists.remotes)
   return { kind: usual ? 'usual' : 'other', upstream: upstream.name }
 }
 
-function untracked(remote: BranchLists['remote'], remotes: string[], ownNameOnUsualRemote: string | null): Tracking {
+/**
+ * How a branch of this name that tracks nothing stands with the remotes. The data sources ask it too,
+ * of a branch they already know tracks nothing, when they refuse to pull it.
+ */
+export function untrackedOn(branchName: string, { remote, remotes }: RemoteLists): Untracked {
   if (remotes.length === 0) return { kind: 'no-remote' }
-  const candidate = remote.find((listed) => listed.name === ownNameOnUsualRemote)
+  const ownName = ownNameOnUsualRemote(branchName, remotes)
+  const candidate = remote.find((listed) => listed.name === ownName)
   return candidate ? { kind: 'not-tracking', candidate: candidate.name } : { kind: 'local-only' }
+}
+
+/** The branch's own name on the usual remote ('origin/feature'); null when there is no usual remote. */
+function ownNameOnUsualRemote(branchName: string, remotes: string[]): string | null {
+  const usualRemote = usualRemoteOf(remotes)
+  return usualRemote === null ? null : `${usualRemote}/${branchName}`
 }
 
 /** How loudly something is said: `muted` is a fact, `warning` wants a look. */

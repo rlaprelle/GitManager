@@ -278,6 +278,8 @@ test.describe('merging a real repository', () => {
 
   test('a Pull that finishes after another repository was opened says so in a notification, not a dialog', async () => {
     const second = await createMergeRepository(fixtures, `e2e-merge-second-${repositories}`)
+    // Pull is only offered where there is a branch to pull from. The answer itself is stood in for below.
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--set-upstream-to=feature/ahead', 'main')
     await launch([
       { id: 'repo', path: repo },
       { id: 'second', path: second },
@@ -1136,15 +1138,85 @@ test.describe('fetching, pulling and pushing', () => {
     expect(await tipOf(originOf(fixtures, name), 'main')).toBe(await tipOf(colleague, 'main'))
   })
 
-  test('Push publishes a new branch, which then tracks origin', async () => {
+  /** Focuses a header button and presses it from the keyboard, which reaches one that is marked unavailable too. */
+  const pressFromKeyboard = async (label: string) => {
+    await headerButton(label).focus()
+    await expect(headerButton(label)).toBeFocused()
+    await window.keyboard.press('Enter')
+  }
+  const expectUnavailable = async (label: string, reason: string) => {
+    await expect(headerButton(label)).toHaveAttribute('aria-disabled', 'true')
+    await expect(headerButton(label)).toHaveAccessibleDescription(reason)
+  }
+
+  test('on a new branch Pull says there is nothing to pull, and Push creates the branch on origin, which it then tracks', async () => {
     await gitInFixture(fixtures, repo, 'switch', '--quiet', '-c', 'feature/fresh')
     await commitInFixture(fixtures, repo, 'fresh.txt', 'fresh\n', 'Fresh work')
     await launch([{ id: 'repo', path: repo }])
 
+    await expectUnavailable('Pull', 'feature/fresh is local only, so there is nothing to pull')
+    await pressFromKeyboard('Pull')
+    await expect(status()).toHaveText('feature/fresh is local only, so there is nothing to pull')
+    await expect(window.getByTestId('toasts').getByRole('alert')).toHaveCount(0)
+
+    await expect(headerButton('Push')).toHaveAccessibleDescription('Push will create origin/feature/fresh and track it')
     await headerButton('Push').click()
-    await expect(status()).toHaveText('Published feature/fresh to origin; it now tracks origin/feature/fresh')
+    await expect(status()).toHaveText('Pushed feature/fresh to origin as a new branch; it now tracks origin/feature/fresh')
     await expect(sidebar().getByRole('button', { name: 'origin/feature/fresh', exact: true })).toBeVisible()
     expect((await fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'feature/fresh@{upstream}')).trim()).toBe('origin/feature/fresh')
+    await expect(headerButton('Pull')).toBeEnabled()
+    await expect(headerButton('Push')).toHaveAccessibleDescription('')
+  })
+
+  test('with no remote, Fetch, Pull and Push are all unavailable, and pressing one says why', async () => {
+    const alone = await createScratchRepository(fixtures, `nowhere-e2e-${repositories}`)
+    await launch([{ id: 'alone', path: alone }])
+    for (const label of ['Fetch', 'Pull', 'Push']) await expectUnavailable(label, 'This repository has no remote')
+
+    await pressFromKeyboard('Fetch')
+    await expect(status()).toHaveText('This repository has no remote')
+    await expect(window.getByTestId('toasts').getByRole('alert')).toHaveCount(0)
+  })
+
+  test('with a detached HEAD, Pull and Push say that no branch is checked out, and Fetch still runs', async () => {
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--detach')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(window.getByTestId('header-branch')).toHaveText('detached HEAD')
+    for (const label of ['Pull', 'Push']) await expectUnavailable(label, 'No branch is checked out')
+
+    await pressFromKeyboard('Push')
+    await expect(status()).toHaveText('No branch is checked out')
+    await expect(headerButton('Fetch')).toBeEnabled()
+    await headerButton('Fetch').click()
+    await expect(status()).toHaveText('Fetched: everything was up to date')
+  })
+
+  test('with several remotes and none called origin, a new branch has nowhere to be pushed, and Push says so', async () => {
+    await gitInFixture(fixtures, repo, 'remote', 'rename', 'origin', 'upstream')
+    await gitInFixture(fixtures, repo, 'remote', 'add', 'backup', originOf(fixtures, name))
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '-c', 'feature/fresh')
+    await launch([{ id: 'repo', path: repo }])
+
+    await expectUnavailable('Push', 'No remote is called origin, so there is nowhere to push it')
+    await expectUnavailable('Pull', 'feature/fresh is local only, so there is nothing to pull')
+    await pressFromKeyboard('Push')
+    await expect(status()).toHaveText('No remote is called origin, so there is nowhere to push it')
+    await expect(headerButton('Fetch')).toBeEnabled()
+  })
+
+  test('once its remote branch is deleted, Pull says so and Push offers to create it again', async () => {
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--track', '-c', 'feature/remote', 'origin/feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(headerButton('Pull')).toBeEnabled()
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
+
+    await headerButton('Fetch').click()
+    await expect(status()).toHaveText('Fetched: 1 branch removed')
+    await expectUnavailable('Pull', 'origin/feature/remote was deleted')
+    await expect(headerButton('Push')).toHaveAccessibleDescription('Push will create origin/feature/remote again')
+    await headerButton('Push').click()
+    await expect(status()).toHaveText('Pushed feature/remote, creating origin/feature/remote again')
+    await expect(headerButton('Pull')).toBeEnabled()
   })
 })
 

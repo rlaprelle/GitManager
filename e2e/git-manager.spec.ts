@@ -138,6 +138,32 @@ test.describe('deleting a branch', () => {
     await expect(header(page).getByTestId('header-sync')).toHaveText('origin/bugfix/sku-null-check was deleted')
   })
 
+  test('with its remote branch deleted, Pull is unavailable and says why, and Push says it will create the branch again', async ({ page }) => {
+    await branch(page, 'origin/bugfix/sku-null-check').click()
+    await deleteButton(page, 'origin/bugfix/sku-null-check').click()
+    await page.getByRole('dialog', { name: 'Delete origin/bugfix/sku-null-check?' }).getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText('Deleted origin/bugfix/sku-null-check (was 2d6e914)')
+    await sidebar(page).getByRole('button', { name: /^bugfix\/sku-null-check/ }).click()
+    await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('bugfix/sku-null-check')
+
+    const pull = header(page).getByRole('button', { name: 'Pull' })
+    await expect(pull).toHaveAttribute('aria-disabled', 'true')
+    await expect(pull).toHaveAccessibleDescription('origin/bugfix/sku-null-check was deleted')
+    // Playwright won't click what is marked unavailable; a mouse can, and is told why as the keyboard is.
+    await pull.click({ force: true })
+    await expect(status(page)).toHaveText('origin/bugfix/sku-null-check was deleted')
+
+    const push = header(page).getByRole('button', { name: 'Push' })
+    await expect(push).toBeEnabled()
+    await expect(push).toHaveAccessibleDescription('Push will create origin/bugfix/sku-null-check again')
+    await push.click()
+    await expect(status(page)).toHaveText('Pushed bugfix/sku-null-check, creating origin/bugfix/sku-null-check again')
+    await expect(branch(page, 'origin/bugfix/sku-null-check')).toBeVisible()
+    await expect(pull).toBeEnabled()
+    await expect(push).toHaveAccessibleDescription('')
+  })
+
   test('the checked-out branch’s name can be read beside its badge and bin, at the smallest desktop size too', async ({ page }) => {
     const row = sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })
     for (const size of [
@@ -241,10 +267,47 @@ test.describe('creating a branch', () => {
     await expect(header(page).getByTestId('header-sync')).toHaveText('local only')
 
     await header(page).getByRole('button', { name: 'Push' }).click()
-    await expect(status(page)).toHaveText('Published feature/new-search to origin; it now tracks origin/feature/new-search')
+    await expect(status(page)).toHaveText('Pushed feature/new-search to origin as a new branch; it now tracks origin/feature/new-search')
     await expect(row.getByTestId('branch-tracking')).toHaveCount(0)
     await expect(row).toHaveAccessibleName('feature/new-search HEAD')
     await expect(header(page).getByTestId('header-sync')).toHaveCount(0)
+  })
+
+  test('on a new branch Pull is unavailable but in reach of the keyboard, and says why; Push says what it will create', async ({ page }) => {
+    const pull = header(page).getByRole('button', { name: 'Pull' })
+    const push = header(page).getByRole('button', { name: 'Push' })
+    // A branch that tracks origin's: nothing is held back, and there is nothing to add.
+    await expect(pull).toBeEnabled()
+    await expect(pull).toHaveAccessibleDescription('')
+    await expect(push).toHaveAccessibleDescription('')
+
+    await openNewBranchDialog(page)
+    await newBranchDialog(page).getByLabel('Branch name').fill('feature/new-search')
+    await newBranchDialog(page).getByRole('button', { name: 'Create branch' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
+
+    const reason = 'feature/new-search is local only, so there is nothing to pull'
+    await expect(pull).toHaveAttribute('aria-disabled', 'true')
+    // The reason is the button's tooltip, and what a screen reader says after its name.
+    await expect(pull).toHaveAttribute('title', reason)
+    await expect(pull).toHaveAccessibleDescription(reason)
+    await expect(header(page).getByRole('button', { name: 'Fetch' })).toBeEnabled()
+
+    // Tab reaches it from Fetch, and pressing it says why in the status bar: nothing ran, so nothing is raised.
+    await header(page).getByRole('button', { name: 'Fetch' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(pull).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(status(page)).toHaveText(reason)
+    await expect(page.getByTestId('toasts').getByRole('alert')).toHaveCount(0)
+
+    await expect(push).toBeEnabled()
+    await expect(push).toHaveAccessibleDescription('Push will create origin/feature/new-search and track it')
+    await push.click()
+    await expect(status(page)).toHaveText('Pushed feature/new-search to origin as a new branch; it now tracks origin/feature/new-search')
+    await expect(pull).toBeEnabled()
+    await expect(pull).toHaveAccessibleDescription('')
+    await expect(push).toHaveAccessibleDescription('')
   })
 
   test('the mark sits beside a short name, and goes under a name it would otherwise squeeze', async ({ page }) => {

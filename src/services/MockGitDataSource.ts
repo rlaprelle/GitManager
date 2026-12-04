@@ -14,15 +14,16 @@ import {
   mergedMessage,
   movedForwardMessage,
 } from '@/lib/merge'
+import { NO_BRANCH_CHECKED_OUT, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
 import {
   fetchedMessage,
-  noUpstreamRefusal,
-  publishedMessage,
+  firstPushMessage,
+  nowTrackingMessage,
   pulledMessage,
   pushedMessage,
   recreatedMessage,
-  upstreamGoneRefusal,
 } from '@/lib/remoteOperations'
+import { untrackedOn } from '@/lib/tracking'
 import { layoutLanes, primaryBranchTip } from '@/lib/laneLayout'
 import type {
   AddRepositoryResult,
@@ -306,12 +307,14 @@ export class MockGitDataSource implements GitDataSource {
   /** The sample remote has no commits of its own, so a pull only clears the behind count. */
   async pull(repoId: string, branch: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
-    if (repo.currentBranch === null) throw new Error('no branch is checked out')
+    if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
     if (repo.currentBranch !== branch) throw new Error(`${branch} isn’t checked out; ${repo.currentBranch} is`)
     const local = this.localBranch(repo, branch)
     const upstream = local.upstream
-    if (upstream === null) throw new Error(noUpstreamRefusal(branch))
-    if (upstream.gone) throw new Error(upstreamGoneRefusal(upstream.name, SAMPLE_REMOTE))
+    if (upstream === null) {
+      throw new Error(nothingToPull(branch, untrackedOn(branch, { remote: repo.remoteBranches, remotes: SAMPLE_REMOTES })))
+    }
+    if (upstream.gone) throw new Error(upstreamDeletedReason(upstream.name))
     if (local.ahead > 0 && local.behind > 0) {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
@@ -331,11 +334,10 @@ export class MockGitDataSource implements GitDataSource {
     const upstreamName = before?.name ?? `${SAMPLE_REMOTE}/${branch}`
     const pushed = local.ahead
     Object.assign(local, { ahead: 0, upstream: tracking(upstreamName) })
-    moveLabel(repo, upstreamName, local.tipHash)
-    const onRemote = repo.remoteBranches.find((remote) => remote.name === upstreamName)
-    if (onRemote) onRemote.tipHash = local.tipHash
-    else repo.remoteBranches.push({ name: upstreamName, tipHash: local.tipHash })
-    if (before === null) return { message: publishedMessage(branch, SAMPLE_REMOTE) }
+    const created = moveRemoteBranch(repo, upstreamName, local.tipHash)
+    if (before === null) {
+      return { message: created ? firstPushMessage(branch, SAMPLE_REMOTE) : nowTrackingMessage(branch, upstreamName) }
+    }
     return { message: before.gone ? recreatedMessage(branch, upstreamName) : pushedMessage(pushed, upstreamName) }
   }
 
@@ -517,6 +519,18 @@ function dropRemoteBranch(repo: SampleRepository, name: string): void {
 }
 
 /** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */
+/**
+ * Moves the sample remote's branch, and its label in the history, to a commit, making the branch when
+ * the remote has none of that name. Answers whether it made one.
+ */
+function moveRemoteBranch(repo: SampleRepository, name: string, tipHash: string): boolean {
+  moveLabel(repo, name, tipHash)
+  const onRemote = repo.remoteBranches.find((remote) => remote.name === name)
+  if (onRemote) onRemote.tipHash = tipHash
+  else repo.remoteBranches.push({ name, tipHash })
+  return onRemote === undefined
+}
+
 function tracking(remoteBranch: string): TrackedBranch {
   return { name: remoteBranch, kind: 'remote', gone: false }
 }

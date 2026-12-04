@@ -1028,17 +1028,13 @@ describe('useGitManager', () => {
       expect(failing.runningOperation.value).toBeNull()
     })
 
-    it('shows a detached HEAD as such, and refuses to pull or push without a branch', async () => {
+    it('shows a detached HEAD as such, with nothing to say of what it tracks', async () => {
       const source = new MockGitDataSource()
       const listRepositories = source.listRepositories.bind(source)
       source.listRepositories = async () => (await listRepositories()).map((repo) => ({ ...repo, currentBranch: null }))
       const detached = await loadedManager(source)
       expect(detached.headLabel.value).toBe('detached HEAD')
       expect(detached.headerSync.value).toBeNull()
-      await detached.pull()
-      expect(detached.status.value).toBe('Failed: no branch is checked out')
-      await detached.push()
-      expect(detached.status.value).toBe('Failed: no branch is checked out')
     })
 
     it('a failed checkout leaves the current branch alone', async () => {
@@ -1475,6 +1471,141 @@ describe('useGitManager comparing files from branches, repositories and disk', (
     await gm.swapComparePaths()
     expect(gm.leftSide.value).toEqual(right)
     expect(gm.rightSide.value).toEqual(left)
+  })
+})
+
+describe('useGitManager saying why Fetch, Pull and Push can’t run', () => {
+  const AVAILABLE = { available: true, note: null }
+  const ALL_AVAILABLE = { fetch: AVAILABLE, pull: AVAILABLE, push: AVAILABLE }
+  const unavailable = (note: string) => ({ available: false, note })
+  const CHECKED_OUT = 'feature/stock-reservations'
+
+  /** The sample source with its first repository changed, and a record of the fetches, pulls and pushes that reach it. */
+  function sourceWithInventory(change: (inventory: SampleRepository) => void) {
+    const repositories = structuredClone(sampleRepositories)
+    change(repositories[0]!)
+    const source = new MockGitDataSource(repositories)
+    const reached: string[] = []
+    const { fetch, pull, push } = source
+    source.fetch = async (repoId) => (reached.push('fetch'), fetch.call(source, repoId))
+    source.pull = async (repoId, branch) => (reached.push('pull'), pull.call(source, repoId, branch))
+    source.push = async (repoId, branch) => (reached.push('push'), push.call(source, repoId, branch))
+    return { source, reached }
+  }
+
+  /** The checked-out sample branch as one that tracks nothing, or whose remote branch has gone. */
+  function withoutRemoteBranch(upstream: SampleRepository['localBranches'][number]['upstream']) {
+    return sourceWithInventory((inventory) => {
+      inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== `origin/${CHECKED_OUT}`)
+      Object.assign(inventory.localBranches[0]!, { ahead: 0, behind: 0, upstream })
+    })
+  }
+
+  it('holds nothing back for a branch that tracks a remote’s branch, nor before a repository is open', async () => {
+    expect(manager().remoteButtons.value).toEqual(ALL_AVAILABLE)
+    expect((await loadedManager()).remoteButtons.value).toEqual(ALL_AVAILABLE)
+  })
+
+  it('holds Pull back for a local-only branch, saying why when it is pressed, and says where Push will create it', async () => {
+    const { source, reached } = withoutRemoteBranch(null)
+    const gm = await loadedManager(source)
+    expect(gm.remoteButtons.value).toEqual({
+      fetch: AVAILABLE,
+      pull: unavailable(`${CHECKED_OUT} is local only, so there is nothing to pull`),
+      push: { available: true, note: `Push will create origin/${CHECKED_OUT} and track it` },
+    })
+
+    await gm.pull()
+    expect(gm.status.value).toBe(`${CHECKED_OUT} is local only, so there is nothing to pull`)
+    // Said in the status bar, as commentary: nothing failed, and nothing ran.
+    expect(gm.toasts.value).toEqual([])
+    expect(gm.runningOperation.value).toBeNull()
+    expect(reached).toEqual([])
+
+    await gm.push()
+    expect(gm.status.value).toBe(`Pushed ${CHECKED_OUT} to origin as a new branch; it now tracks origin/${CHECKED_OUT}`)
+    expect(gm.remoteButtons.value).toEqual(ALL_AVAILABLE)
+  })
+
+  it('holds Pull back when the remote branch was deleted, and says Push will create it again', async () => {
+    const { source, reached } = withoutRemoteBranch({ name: `origin/${CHECKED_OUT}`, kind: 'remote', gone: true })
+    const gm = await loadedManager(source)
+    expect(gm.remoteButtons.value).toEqual({
+      fetch: AVAILABLE,
+      pull: unavailable(`origin/${CHECKED_OUT} was deleted`),
+      push: { available: true, note: `Push will create origin/${CHECKED_OUT} again` },
+    })
+
+    await gm.pull()
+    expect(gm.status.value).toBe(`origin/${CHECKED_OUT} was deleted`)
+    expect(reached).toEqual([])
+
+    await gm.push()
+    expect(gm.status.value).toBe(`Pushed ${CHECKED_OUT}, creating origin/${CHECKED_OUT} again`)
+    expect(gm.remoteButtons.value).toEqual(ALL_AVAILABLE)
+  })
+
+  it('holds Pull and Push back with a detached HEAD, and Fetch still runs', async () => {
+    const { source, reached } = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    const gm = await loadedManager(source)
+    const reason = unavailable('No branch is checked out')
+    expect(gm.remoteButtons.value).toEqual({ fetch: AVAILABLE, pull: reason, push: reason })
+
+    await gm.pull()
+    expect(gm.status.value).toBe('No branch is checked out')
+    await gm.fetchRemote()
+    expect(gm.status.value).toBe('Fetched: everything was up to date')
+    await gm.push()
+    expect(gm.status.value).toBe('No branch is checked out')
+    expect(reached).toEqual(['fetch'])
+    expect(gm.toasts.value).toEqual([])
+  })
+
+  it('holds all three back in a repository with no remote', async () => {
+    const { source, reached } = sourceWithInventory(() => {})
+    const getBranches = source.getBranches.bind(source)
+    source.getBranches = async (repoId) => {
+      const { local } = await getBranches(repoId)
+      return { local: local.map((branch) => ({ ...branch, ahead: 0, behind: 0, upstream: null })), remote: [], remotes: [] }
+    }
+    const gm = await loadedManager(source)
+    const reason = unavailable('This repository has no remote')
+    expect(gm.remoteButtons.value).toEqual({ fetch: reason, pull: reason, push: reason })
+
+    for (const press of [gm.fetchRemote, gm.pull, gm.push]) {
+      await gm.selectCommit(1)
+      await press()
+      expect(gm.status.value).toBe('This repository has no remote')
+    }
+    expect(reached).toEqual([])
+  })
+
+  it('holds nothing back while the branches load, then goes by them', async () => {
+    const held = heldSource(sourceWithInventory((inventory) => (inventory.currentBranch = null)).source)
+    held.hold('getBranches')
+    const opening = manager(held.source)
+    const loaded = opening.load()
+    await settle()
+    expect(opening.repository.value?.name).toBe('inventory-service')
+    expect(opening.remoteButtons.value).toEqual(ALL_AVAILABLE)
+
+    await held.callsTo('getBranches')[0]!.release()
+    await loaded
+    expect(opening.remoteButtons.value.pull).toEqual(unavailable('No branch is checked out'))
+  })
+
+  it('leaves the answer to the source when the branches couldn’t be read', async () => {
+    const { source, reached } = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    source.getBranches = async () => {
+      throw new Error('unreadable')
+    }
+    const gm = await loadedManager(source)
+    expect(gm.remoteButtons.value).toEqual(ALL_AVAILABLE)
+
+    // The buttons know nothing, so the press goes ahead; there is still no branch to pull into.
+    await gm.pull()
+    expect(gm.toasts.value.map((toast) => toast.message)).toContain('Failed: No branch is checked out')
+    expect(reached).toEqual([])
   })
 })
 
