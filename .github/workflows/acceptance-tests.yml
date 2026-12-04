@@ -7,11 +7,11 @@
 # is left out for the files it changes: a required check that never starts would hold it for ever.
 #
 # Nothing is retried, here or in the Playwright configs, so a test that fails only now and then fails
-# its check. CONTRIBUTING.md says what to do about one. A failed run keeps its report, traces and
-# screenshots as an artifact on the run's page.
+# its check. CONTRIBUTING.md says what to do about one. A run that didn't pass keeps its report, traces
+# and screenshots as an artifact on the run's page: one for each attempt, so a job re-run by hand
+# doesn't lose what its first attempt kept, and for a job stopped at its time limit too.
 #
-# On Windows, like the other checks: the app is Windows-only, and the desktop suite's Windows-only
-# behaviour (sign-in windows, process trees, drive letters) is tested nowhere else.
+# On Windows, like the other checks: the app is Windows-only, so that is where its screen has to work.
 #
 # The jobs' names are required checks in .github/branch-protection/*.json: rename one there too, or
 # every pull request waits for a check that never reports.
@@ -48,15 +48,15 @@ jobs:
 
       - run: npm run test:e2e
 
-      - name: Keep the report, traces and screenshots of a failed run
-        if: failure()
+      - name: Keep the report, traces and screenshots of a run that didn't pass
+        if: ${{ !success() }}
         uses: actions/upload-artifact@v7
         with:
-          name: browser-acceptance-tests
+          name: browser-acceptance-tests-attempt-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/
-          # A run that failed before any test started (npm ci, say) has nothing to keep.
+          # A run that stopped before any test started (npm ci, say) has nothing to keep.
           if-no-files-found: ignore
           retention-days: 14
 
@@ -77,14 +77,14 @@ jobs:
       # No browser to install: this suite drives the Electron that npm ci brought.
       - run: npm run test:e2e:app
 
-      - name: Keep the report, traces and screenshots of a failed run
-        if: failure()
+      - name: Keep the report, traces and screenshots of a run that didn't pass
+        if: ${{ !success() }}
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-acceptance-tests
+          name: desktop-acceptance-tests-attempt-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/
-          # A run that failed before any test started (npm ci, the build) has nothing to keep.
+          # A run that stopped before any test started (npm ci, the build) has nothing to keep.
           if-no-files-found: ignore
           retention-days: 14

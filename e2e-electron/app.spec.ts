@@ -134,9 +134,13 @@ async function savedRepositoryPaths(): Promise<string[]> {
 }
 
 test.afterEach(async ({}, testInfo) => {
-  await closeApp()
-  await evidence.settle(testInfo)
-  if (userData) await rm(userData, { recursive: true, force: true })
+  try {
+    await closeApp()
+  } finally {
+    // Even when the app wouldn't close: what this test put aside must not be left for the next one.
+    await evidence.settle(testInfo)
+    if (userData) await rm(userData, { recursive: true, force: true })
+  }
 })
 
 const status = () => window.locator('footer [role="status"]')
