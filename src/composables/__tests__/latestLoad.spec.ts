@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { latestLoad } from '../latestLoad'
 
 function deferred<T>() {
@@ -133,5 +133,99 @@ describe('latestLoad', () => {
     expect(await run).toBe(false)
     expect(area.value.value).toBe('')
     expect(area.loading.value).toBe(false)
+  })
+})
+
+describe('latestLoad.runAfter', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('empties the area and says it is loading at once, but starts the load only after the delay', async () => {
+    const area = latestLoad<string[]>([])
+    await area.run(async () => ['old'], () => {})
+    let started = 0
+    const run = area.runAfter(100, async () => (started++, ['new']), () => {})
+
+    expect(area.value.value).toEqual([])
+    expect(area.loading.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(started).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await run).toBe(true)
+    expect(started).toBe(1)
+    expect(area.value.value).toEqual(['new'])
+    expect(area.loading.value).toBe(false)
+  })
+
+  it('never starts a load that a newer one replaced during the delay: only the last of a burst is read', async () => {
+    const area = latestLoad<string>('')
+    const started: string[] = []
+    const reading = (row: string) => async () => (started.push(row), row)
+    const first = area.runAfter(100, reading('first'), () => {})
+    await vi.advanceTimersByTimeAsync(60)
+    const second = area.runAfter(100, reading('second'), () => {})
+    await vi.advanceTimersByTimeAsync(60)
+    const third = area.runAfter(100, reading('third'), () => {})
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(await Promise.all([first, second, third])).toEqual([false, false, true])
+    expect(started).toEqual(['third'])
+    expect(area.value.value).toBe('third')
+  })
+
+  it('gives way to a load that starts at once, and to clear', async () => {
+    const area = latestLoad<string>('')
+    let started = 0
+    const waiting = area.runAfter(100, async () => (started++, 'by keys'), () => {})
+    expect(await area.run(async () => 'by click', () => {})).toBe(true)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await waiting).toBe(false)
+    expect(area.value.value).toBe('by click')
+
+    const cleared = area.runAfter(100, async () => (started++, 'by keys'), () => {})
+    area.clear()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await cleared).toBe(false)
+    expect(area.loading.value).toBe(false)
+    expect(started).toBe(0)
+  })
+
+  it('ends a wait as soon as it is superseded, leaving no timer behind: a held key keeps one running', async () => {
+    const area = latestLoad<string>('')
+    let started = 0
+    const reading = async () => (started++, 'read')
+    const passed = [area.runAfter(100, reading, () => {}), area.runAfter(100, reading, () => {})]
+    const stoppedOn = area.runAfter(100, reading, () => {})
+    expect(vi.getTimerCount()).toBe(1)
+    // No time has gone by, and the rows passed over already know they won't be read.
+    expect(await Promise.all(passed)).toEqual([false, false])
+
+    for (const takeOver of [() => area.clear(), () => void area.refresh(reading, () => {})]) {
+      const waiting = area.runAfter(100, reading, () => {})
+      takeOver()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await waiting).toBe(false)
+    }
+    expect(await stoppedOn).toBe(false)
+    expect(started).toBe(1)
+  })
+
+  it('reports a failure of the load it did start, and forgets an earlier failure as soon as it is asked', async () => {
+    const area = latestLoad<string>('')
+    await area.run(async () => Promise.reject(new Error('first')), () => {})
+    expect(area.failed.value).toBe(true)
+
+    const errors: unknown[] = []
+    const run = area.runAfter(100, async () => Promise.reject(new Error('boom')), (error) => errors.push(error))
+    expect(area.failed.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await run).toBe(false)
+    expect(errors).toEqual([new Error('boom')])
+    expect(area.failed.value).toBe(true)
   })
 })

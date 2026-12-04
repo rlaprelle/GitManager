@@ -19,26 +19,36 @@ const NUL = '\0'
 const UNIT = '\x1f'
 
 describe('parseBranches', () => {
-  // Format: %(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref), one ref per line.
+  // Format: %(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream), one ref per line.
   const output = [
-    ['refs/heads/main', 'a'.repeat(40), 'ahead 2, behind 1', ''],
-    ['refs/heads/feature/x', 'b'.repeat(40), '', ''],
-    ['refs/heads/old', 'c'.repeat(40), 'gone', ''],
-    ['refs/remotes/origin/HEAD', 'a'.repeat(40), '', 'refs/remotes/origin/main'],
-    ['refs/remotes/origin/main', 'd'.repeat(40), '', ''],
+    ['refs/heads/main', 'a'.repeat(40), 'ahead 2, behind 1', '', 'refs/remotes/origin/main'],
+    ['refs/heads/feature/x', 'b'.repeat(40), '', '', ''],
+    ['refs/heads/old', 'c'.repeat(40), 'gone', '', 'refs/remotes/origin/old'],
+    ['refs/heads/stacked', 'c'.repeat(40), 'ahead 1', '', 'refs/heads/feature/x'],
+    ['refs/remotes/origin/HEAD', 'a'.repeat(40), '', 'refs/remotes/origin/main', ''],
+    ['refs/remotes/origin/main', 'd'.repeat(40), '', '', ''],
   ]
     .map((fields) => fields.join(NUL))
     .join('\n')
 
-  it('splits local and remote branches, with ahead/behind counts from the upstream', () => {
+  it('splits local and remote branches, with what each local branch tracks and how far it is from that', () => {
     expect(parseBranches(output + '\n')).toEqual({
       local: [
-        { name: 'main', ahead: 2, behind: 1, tipHash: 'a'.repeat(40) },
-        { name: 'feature/x', ahead: 0, behind: 0, tipHash: 'b'.repeat(40) },
-        { name: 'old', ahead: 0, behind: 0, tipHash: 'c'.repeat(40) },
+        { name: 'main', ahead: 2, behind: 1, tipHash: 'a'.repeat(40), upstream: { name: 'origin/main', kind: 'remote', gone: false } },
+        { name: 'feature/x', ahead: 0, behind: 0, tipHash: 'b'.repeat(40), upstream: null },
+        { name: 'old', ahead: 0, behind: 0, tipHash: 'c'.repeat(40), upstream: { name: 'origin/old', kind: 'remote', gone: true } },
+        { name: 'stacked', ahead: 1, behind: 0, tipHash: 'c'.repeat(40), upstream: { name: 'feature/x', kind: 'local', gone: false } },
       ],
       remote: [{ name: 'origin/main', tipHash: 'd'.repeat(40), isDefault: true }],
     })
+  })
+
+  it('still says a branch tracks a remote’s branch that is kept outside refs/remotes, naming it by its ref', () => {
+    // remote.origin.fetch = +refs/heads/*:refs/mirror/origin/*
+    const line = ['refs/heads/odd', 'a'.repeat(40), 'behind 1', '', 'refs/mirror/origin/odd'].join(NUL)
+    expect(parseBranches(line).local).toEqual([
+      { name: 'odd', ahead: 0, behind: 1, tipHash: 'a'.repeat(40), upstream: { name: 'mirror/origin/odd', kind: 'remote', gone: false } },
+    ])
   })
 
   it('marks only the branch a remote’s HEAD names as its default, and none when that branch isn’t listed', () => {
@@ -322,19 +332,30 @@ describe('parsePushPorcelain', () => {
 })
 
 describe('pushRefusal', () => {
+  const TRACKED = { branch: 'main', upstream: 'origin/main', onto: 'tracked' } as const
+
   it('says to pull first when the remote has commits the branch lacks', () => {
     const expected = 'origin/main has commits that main doesn’t have. Pull them first, then push again.'
-    expect(pushRefusal('[rejected] (fetch first)', 'main', 'origin/main')).toBe(expected)
-    expect(pushRefusal('[rejected] (non-fast-forward)', 'main', 'origin/main')).toBe(expected)
+    expect(pushRefusal('[rejected] (fetch first)', TRACKED)).toBe(expected)
+    expect(pushRefusal('[rejected] (non-fast-forward)', TRACKED)).toBe(expected)
+  })
+
+  it('doesn’t send a branch with nothing to pull from to Pull: it says what will get the commits instead', () => {
+    expect(pushRefusal('[rejected] (fetch first)', { ...TRACKED, onto: 'untracked' })).toBe(
+      'origin/main has commits that main doesn’t have, and main doesn’t track it yet. Fetch, merge origin/main into main, then push again.',
+    )
+    expect(pushRefusal('[rejected] (fetch first)', { ...TRACKED, onto: 'thought-deleted' })).toBe(
+      'origin/main is on the remote again, with commits that main doesn’t have. Fetch, pull them, then push again.',
+    )
   })
 
   it('passes on the remote’s own reason', () => {
-    expect(pushRefusal('[remote rejected] (pre-receive hook declined)', 'main', 'origin/main')).toBe(
+    expect(pushRefusal('[remote rejected] (pre-receive hook declined)', TRACKED)).toBe(
       'the remote refused the push: pre-receive hook declined',
     )
   })
 
   it('leaves anything else alone', () => {
-    expect(pushRefusal('[remote failure] (remote failed to report status)', 'main', 'origin/main')).toBeNull()
+    expect(pushRefusal('[remote failure] (remote failed to report status)', TRACKED)).toBeNull()
   })
 })

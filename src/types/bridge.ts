@@ -48,7 +48,8 @@ export type IpcResult<T> = { ok: true; value: T } | { ok: false; message: string
 /**
  * What the preload script exposes to the renderer as `window.gitManager`.
  * Shared by electron/preload (implements it) and the renderer (calls it).
- * Every method crosses IPC, so every method is async; failures reject with git's message.
+ * Every call crosses IPC, so every call is async, and a failure rejects with git's message. The
+ * subscriptions (`onCloneProgress`, `onReady`) answer at once, with the function that ends them.
  */
 export interface GitManagerBridge {
   getAppVersion(): Promise<string>

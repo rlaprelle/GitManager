@@ -1,4 +1,4 @@
-import type { Branches, GraphRow } from '@/types/git'
+import type { BranchLists, GraphRow } from '@/types/git'
 import { LaneTable, PRIMARY_LANE } from './laneTable'
 
 export interface LayoutCommit {
@@ -64,7 +64,7 @@ function primaryLineOf(commits: LayoutCommit[], primaryTip: string | undefined):
 const PRIMARY_BRANCH_NAMES = ['main', 'master', 'origin/main', 'origin/master']
 
 /** The tip of the branch the graph keeps in lane 0, or undefined when there's none of them. */
-export function primaryBranchTip(branches: Branches): string | undefined {
+export function primaryBranchTip(branches: BranchLists): string | undefined {
   const all = [...branches.local, ...branches.remote]
   for (const name of PRIMARY_BRANCH_NAMES) {
     const branch = all.find((candidate) => candidate.name === name)

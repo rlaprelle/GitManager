@@ -30,12 +30,14 @@ const props = defineProps<{
   compareLabels: { left: string; right: string }
   /** Shown instead of the diff: no text changes, files that are the same, or a failed load. */
   diffMessage?: string | null
-  /** True once the file list has a dragged width (App publishes it as --gm-file-list-size). */
+  /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
 }>()
 
 const emit = defineEmits<{
   selectFile: [index: number]
+  /** The arrow keys moved to a file in the list: its diff can wait until they stop. */
+  moveToFile: [index: number]
   setDiffMode: [mode: DiffMode]
   openCompare: []
   closeCompare: []
@@ -113,6 +115,7 @@ const toolbarButton =
         :class="fileListSized && sizedFileList"
         :selected-index="selectedFileIndex"
         @select="emit('selectFile', $event)"
+        @move="emit('moveToFile', $event)"
       />
       <PaneDivider
         v-if="!compareOpen"

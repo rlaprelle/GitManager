@@ -41,9 +41,19 @@ export function pushedMessage(commitsPushed: number, upstream: string): string {
   return commitsPushed === 0 ? `Nothing to push; ${upstream} is up to date` : `Pushed ${commits(commitsPushed)} to ${upstream}`
 }
 
-/** A branch pushed for the first time, which now tracks the remote's copy. */
-export function publishedMessage(branch: string, remote: string): string {
-  return `Published ${branch} to ${remote}; it now tracks ${remote}/${branch}`
+/** A branch that tracked nothing, pushed for the first time: the push made its branch on the remote, which it now tracks. */
+export function firstPushMessage(branch: string, remote: string): string {
+  return `Pushed ${branch} to ${remote} as a new branch; it now tracks ${remote}/${branch}`
+}
+
+/** A branch that tracked nothing, pushed onto the branch of its name that the remote already had. */
+export function nowTrackingMessage(branch: string, upstream: string): string {
+  return `Pushed ${branch} to ${upstream}, which it now tracks`
+}
+
+/** A branch pushed to the branch it tracks after that had been deleted: the push made it again. */
+export function recreatedMessage(branch: string, upstream: string): string {
+  return `Pushed ${branch}, creating ${upstream} again`
 }
 
 function commits(count: number): string {

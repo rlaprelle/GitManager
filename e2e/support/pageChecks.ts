@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 
 // Page checks shared by the browser suite (e2e/) and the desktop suite (e2e-electron/).
 
@@ -80,4 +80,21 @@ export async function policyViolationsOnReload(page: Page, ready: () => Promise<
   await page.reload()
   await ready()
   return violations
+}
+
+/**
+ * How far inside the part of the history that shows rows a row is, in pixels: under the column headings,
+ * which stay put over the rows, and above the pane's lower edge. Negative when some of the row is out of
+ * sight. Measured top to bottom only: a row can be wider than its pane, which then scrolls sideways, so
+ * "wholly in the viewport" would fail for a row in plain sight.
+ */
+export function historyRowClearance(row: Locator): Promise<number> {
+  return row.evaluate((element) => {
+    const pane = element.closest('.overflow-auto')!
+    const headings = pane.querySelector('.sticky')!
+    const box = element.getBoundingClientRect()
+    const underHeadings = box.top - headings.getBoundingClientRect().bottom
+    const abovePaneEnd = pane.getBoundingClientRect().top + pane.clientHeight - box.bottom
+    return Math.min(underHeadings, abovePaneEnd)
+  })
 }

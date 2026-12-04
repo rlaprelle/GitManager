@@ -1,4 +1,4 @@
-import type { Branches, CheckoutTarget } from '@/types/git'
+import type { BranchLists, CheckoutTarget } from '@/types/git'
 import { pluralize } from './format'
 import { splitRemoteBranch } from './refs'
 
@@ -42,7 +42,7 @@ export function destinationOf(target: CheckoutTarget): string {
  * The remote branches the sidebar offers to check out: those with no local branch of their
  * name. This only decides which buttons show, and the data source checks the target properly.
  */
-export function remotesToCheckOut({ local, remote }: Branches): string[] {
+export function remotesToCheckOut({ local, remote }: BranchLists): string[] {
   const localNames = new Set(local.map((branch) => branch.name))
   return remote
     .map((branch) => branch.name)

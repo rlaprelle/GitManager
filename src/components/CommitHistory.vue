@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Commit } from '@/types/git'
 import { computed } from 'vue'
+import { useListKeys } from '@/composables/useListKeys'
 import { commitDateLabel, pluralize, shortHash } from '@/lib/format'
 import { graphWidth, laneCount } from '@/lib/graph'
 import CommitGraphCell from './CommitGraphCell.vue'
@@ -22,7 +23,24 @@ const props = defineProps<{
   now: Date
 }>()
 
-defineEmits<{ select: [index: number]; showMore: [] }>()
+const emit = defineEmits<{
+  /** A row was clicked, or pressed with Enter or Space: show that commit now. */
+  select: [index: number]
+  /** The arrow keys moved to a row: select it at once, and show its commit when the keys stop. */
+  move: [index: number]
+  showMore: []
+}>()
+
+/**
+ * The rows are one Tab stop, and the arrow keys, Home, End, Page Up and Page Down move through them.
+ * `scroller` is bound to the element they scroll in, whose height makes a page.
+ */
+const { onKeydown, scroller, tabindexOf } = useListKeys({
+  count: () => props.commits.length,
+  selected: () => props.selectedIndex,
+  move: (index) => emit('move', index),
+  press: (index) => emit('select', index),
+})
 
 const columns = 'grid items-center gap-3 pr-4 pl-2'
 
@@ -45,7 +63,8 @@ const columnTemplate = computed(() => ({
       </span>
     </div>
 
-    <div class="min-h-0 flex-auto overflow-auto max-[860px]:max-h-[440px]">
+    <!-- The scroll padding keeps a row the keys move up to clear of the column headings, which stay put over the rows. -->
+    <div ref="scroller" class="min-h-0 flex-auto scroll-pt-[30px] overflow-auto max-[860px]:max-h-[440px]">
       <div class="min-w-[760px]">
         <div
           :class="columns"
@@ -57,25 +76,33 @@ const columnTemplate = computed(() => ({
 
         <p v-if="message" class="m-0 px-4 py-3 text-[12px] text-gm-muted">{{ message }}</p>
 
-        <button
-          v-for="(commit, index) in commits"
-          :key="commit.hash"
-          type="button"
-          :class="[columns, index === selectedIndex ? 'bg-gm-selected' : 'bg-transparent']"
-          :style="columnTemplate"
-          class="gm-row-hover h-8 w-full cursor-pointer border-0 text-left text-gm-text"
-          :aria-pressed="index === selectedIndex"
-          @click="$emit('select', index)"
-        >
-          <CommitGraphCell :row="commit.graph" :selected="index === selectedIndex" :width="graphColumnWidth" />
-          <span data-testid="commit-description" class="flex min-w-0 items-center gap-1.5 overflow-hidden">
-            <RefBadge v-for="ref in commit.refs" :key="ref" :name="ref" :current-branch="currentBranch" :remote-branch-names="remoteBranchNames" />
-            <span class="min-w-[8ch] shrink-[1000] truncate">{{ commit.message }}</span>
-          </span>
-          <span class="truncate text-[12px] text-gm-muted">{{ commit.author }}</span>
-          <span class="text-[12px] whitespace-nowrap text-gm-muted">{{ commitDateLabel(commit.date, now) }}</span>
-          <span class="font-mono text-[12px] text-gm-subtle">{{ shortHash(commit.hash) }}</span>
-        </button>
+        <!--
+          A listbox, so that a screen reader leaves the arrow keys to the list and says each commit's place
+          in it. Its rows are options, not buttons: only the selected one is a Tab stop.
+        -->
+        <div v-if="commits.length > 0" role="listbox" aria-label="Commits" @keydown="onKeydown">
+          <div
+            v-for="(commit, index) in commits"
+            :key="commit.hash"
+            role="option"
+            data-list-row
+            :tabindex="tabindexOf(index)"
+            :aria-selected="index === selectedIndex"
+            :class="[columns, index === selectedIndex ? 'bg-gm-selected' : 'bg-transparent']"
+            :style="columnTemplate"
+            class="gm-row-hover h-8 cursor-pointer text-gm-text select-none"
+            @click="$emit('select', index)"
+          >
+            <CommitGraphCell :row="commit.graph" :selected="index === selectedIndex" :width="graphColumnWidth" />
+            <span data-testid="commit-description" class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+              <RefBadge v-for="ref in commit.refs" :key="ref" :name="ref" :current-branch="currentBranch" :remote-branch-names="remoteBranchNames" />
+              <span class="min-w-[8ch] shrink-[1000] truncate">{{ commit.message }}</span>
+            </span>
+            <span class="truncate text-[12px] text-gm-muted">{{ commit.author }}</span>
+            <span class="text-[12px] whitespace-nowrap text-gm-muted">{{ commitDateLabel(commit.date, now) }}</span>
+            <span class="font-mono text-[12px] text-gm-subtle">{{ shortHash(commit.hash) }}</span>
+          </div>
+        </div>
 
         <div v-if="hasMore && !message" class="px-4 py-3">
           <button

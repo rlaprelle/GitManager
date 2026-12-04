@@ -24,12 +24,14 @@ import {
 import {
   contentSecurityPolicy,
   foreignResourceUrls,
+  historyRowClearance,
   injectionAttempts,
   policyViolationsOnReload,
   primaryFontsLoaded,
 } from '../e2e/support/pageChecks'
 import { IpcChannel } from '../electron/shared/channels'
 import type { GitManagerBridge, IpcResult } from '../src/types/bridge'
+import { createFailureEvidence } from './support/failureEvidence'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with
 // the installed git. Each test gets its own data folder listing the fixture repository.
@@ -40,6 +42,8 @@ let fixtures: Fixtures
 let app: ElectronApplication | undefined
 let window: Page
 let userData: string
+// The trace and the window pictures a failed test keeps (Playwright's own settings don't reach Electron).
+const evidence = createFailureEvidence()
 
 test.beforeAll(async () => {
   fixtures = await createFixtures()
@@ -62,24 +66,35 @@ async function launch(repositories?: StoredRepository[], env: Record<string, str
 
 /** Closes the app and opens it again on the same data folder, as a user restarting it would. */
 async function relaunch(): Promise<void> {
-  await app?.close()
+  await closeApp()
   await start()
 }
 
 async function start(env: Record<string, string> = {}): Promise<void> {
-  app = await electron.launch({
-    args: ['.'],
-    env: {
-      ...process.env,
-      GIT_MANAGER_USER_DATA: userData,
-      // The app runs git with the user's config; an empty one keeps the developer's hooks and
-      // settings out of what the tests see.
-      GIT_CONFIG_GLOBAL: join(fixtures.root, 'empty.gitconfig'),
-      GIT_CONFIG_NOSYSTEM: '1',
-      ...env,
-    },
+  await open({
+    ...process.env,
+    GIT_MANAGER_USER_DATA: userData,
+    // The app runs git with the user's config; an empty one keeps the developer's hooks and
+    // settings out of what the tests see.
+    GIT_CONFIG_GLOBAL: join(fixtures.root, 'empty.gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    ...env,
   })
+}
+
+/** Starts the built app with exactly this environment, and records it in case the test fails. */
+async function open(env: Record<string, string>): Promise<void> {
+  app = await electron.launch({ args: ['.'], env })
+  await evidence.record(app)
   window = await app.firstWindow()
+}
+
+/** Closes the app if it is open, first putting aside what a failed test would want to keep of it. */
+async function closeApp(): Promise<void> {
+  if (!app) return
+  await evidence.collect(app, test.info())
+  await app.close()
+  app = undefined
 }
 
 /** Makes the native folder picker answer with this folder, as if the user had chosen it. */
@@ -119,14 +134,24 @@ async function savedRepositoryPaths(): Promise<string[]> {
   return saved.repositories.map((repo) => repo.path)
 }
 
-test.afterEach(async () => {
-  await app?.close()
-  app = undefined
-  if (userData) await rm(userData, { recursive: true, force: true })
+test.afterEach(async ({}, testInfo) => {
+  try {
+    await closeApp()
+  } finally {
+    // Even when the app wouldn't close: what this test put aside must not be left for the next one.
+    await evidence.settle(testInfo)
+    if (userData) await rm(userData, { recursive: true, force: true })
+  }
 })
 
 const status = () => window.locator('footer [role="status"]')
 const sidebar = () => window.getByRole('navigation', { name: 'Repositories and branches' })
+/**
+ * A branch's row in the sidebar. Its name starts with the branch and may go on (HEAD, how far it is from what
+ * it tracks, a sentence saying it tracks nothing), so it is matched from the start: no other button's name
+ * begins with a branch's.
+ */
+const branchRow = (branch: string) => sidebar().getByRole('button', { name: new RegExp(`^${branch}(\\s|$)`) })
 const diffViewer = () => window.getByRole('region', { name: 'Diff viewer' })
 
 test.describe('merging a real repository', () => {
@@ -141,7 +166,7 @@ test.describe('merging a real repository', () => {
     repo = await createMergeRepository(fixtures, `e2e-merge-${++repositories}`)
     await launch([{ id: 'repo', path: repo }])
     // Not just "Ready", which shows before anything has loaded: F5 is ignored until the repository is open.
-    await expect(window.getByRole('button', { name: /Sessions last 30 minutes/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Sessions last 30 minutes/ })).toBeVisible()
   })
 
   async function pickBranch(branch: string) {
@@ -168,7 +193,7 @@ test.describe('merging a real repository', () => {
 
     await window.getByRole('button', { name: 'Complete merge' }).click()
     await expect(status()).toHaveText('Merged feature/login into main (1 commit)')
-    await expect(window.getByRole('button', { name: /Merge branch 'feature\/login'/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Merge branch 'feature\/login'/ })).toBeVisible()
     expect(await onDisk('session.ts')).toBe(MERGE_TEXT.feature)
     expect(await onDisk('login.ts')).toBe('export const login = () => true\n')
     expect(await onDisk('notes.txt')).toBe('my own untracked notes\n')
@@ -254,11 +279,13 @@ test.describe('merging a real repository', () => {
 
   test('a Pull that finishes after another repository was opened says so in a notification, not a dialog', async () => {
     const second = await createMergeRepository(fixtures, `e2e-merge-second-${repositories}`)
+    // Pull is only offered where there is a branch to pull from. The answer itself is stood in for below.
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--set-upstream-to=feature/ahead', 'main')
     await launch([
       { id: 'repo', path: repo },
       { id: 'second', path: second },
     ])
-    await expect(window.getByRole('button', { name: /Sessions last 30 minutes/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Sessions last 30 minutes/ })).toBeVisible()
     const first = await window.getByTestId('header-repo').innerText()
     const diverged = 'main and origin/main both have new commits, so Pull can’t just move main forward'
     await answerSlowly(IpcChannel.Pull, { ok: true, value: { message: diverged, mergeable: 'origin/main' } }, 1500)
@@ -320,7 +347,7 @@ test.describe('with git installed', () => {
   })
 
   test('offers Checkout on another branch, and Fetch, Pull and Push', async () => {
-    await sidebar().getByRole('button', { name: 'feature/search', exact: true }).click()
+    await branchRow('feature/search').click()
     await expect(diffViewer()).toContainText('Add search')
     await expect(sidebar().getByRole('button', { name: 'Checkout', exact: true })).toBeVisible()
     for (const label of ['Fetch', 'Pull', 'Push']) {
@@ -330,7 +357,7 @@ test.describe('with git installed', () => {
 
   test('refuses to check out a branch that would overwrite uncommitted changes, naming the file', async () => {
     // The sample has README.md edited but not committed, and feature/search has another README.
-    await sidebar().getByRole('button', { name: 'feature/search', exact: true }).click()
+    await branchRow('feature/search').click()
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     const refusal = 'Failed: your changes to README.md would be overwritten by switching to feature/search. Commit or stash them first.'
     await expect(status()).toHaveText(refusal)
@@ -367,22 +394,45 @@ test.describe('with git installed', () => {
   })
 
   test('browses a real repository: a merge, a binary file, a file’s diff and a branch', async () => {
-    await window.getByRole('button', { name: /Merge branch 'feature\/search'/ }).click()
+    await window.getByRole('option', { name: /Merge branch 'feature\/search'/ }).click()
     await expect(diffViewer()).toContainText('1 file changed')
     await expect(window.getByTestId('unified-diff')).toContainText('export const search = () => []')
 
-    await window.getByRole('button', { name: /Remove notes, add logo/ }).click()
+    await window.getByRole('option', { name: /Remove notes, add logo/ }).click()
     await expect(diffViewer()).toContainText('3 files changed')
-    await diffViewer().getByRole('button', { name: /no-newline\.txt/ }).click()
+    await diffViewer().getByRole('option', { name: /no-newline\.txt/ }).click()
     await expect(window.getByTestId('unified-diff')).toContainText('last line')
     // git's "\ No newline at end of file" is a note, not a numbered line of the file.
     await expect(window.locator('[data-kind="note"]')).toHaveText(/^\s*No newline at end of file\s*$/)
     await expect(window.locator('[data-kind="hunk"]')).toHaveText('@@ -0,0 +1,1 @@')
-    await diffViewer().getByRole('button', { name: /logo\.png/ }).click()
+    await diffViewer().getByRole('option', { name: /logo\.png/ }).click()
     await expect(diffViewer()).toContainText('No text changes to show: a binary file')
 
-    await sidebar().getByRole('button', { name: 'feature/search', exact: true }).click()
+    await branchRow('feature/search').click()
     await expect(diffViewer()).toContainText('Add search')
+  })
+
+  test('the arrow keys move through a commit’s changed files, showing each one’s diff', async () => {
+    await window.getByRole('option', { name: /Remove notes, add logo/ }).click()
+    const files = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option')
+    await expect(files).toHaveCount(3)
+    await files.first().focus()
+
+    const shown: string[] = []
+    for (let index = 0; index < 3; index++) {
+      if (index > 0) await window.keyboard.press('ArrowDown')
+      await expect(files.nth(index)).toBeFocused()
+      await expect(files.nth(index)).toHaveAttribute('aria-selected', 'true')
+      shown.push(await files.nth(index).innerText())
+    }
+
+    // Whichever file the keys stop on is the one whose diff is on screen: go to the binary one and see.
+    const logo = shown.findIndex((file) => file.includes('logo.png'))
+    expect(logo).toBeGreaterThanOrEqual(0)
+    await window.keyboard.press('Home')
+    for (let step = 0; step < logo; step++) await window.keyboard.press('ArrowDown')
+    await expect(files.nth(logo)).toBeFocused()
+    await expect(diffViewer()).toContainText('No text changes to show: a binary file')
   })
 
   test('preload bridge returns the app version from the main process', async () => {
@@ -496,12 +546,11 @@ test('on first run, clones a repository from its URL into the folder the user pi
     await expect(status()).toHaveText('Cloned cloned')
     await expect(window.getByTestId('header-repo')).toHaveText('cloned')
     await expect(window.getByTestId('header-branch')).toHaveText('main')
-    await expect(window.getByRole('button', { name: /Work locally/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Work locally/ })).toBeVisible()
     expect(await savedRepositoryPaths()).toEqual([join(parent, 'cloned')])
     expect(await readdir(join(parent, 'cloned'))).toContain('.git')
   } finally {
-    await app?.close()
-    app = undefined
+    await closeApp()
     await rm(parent, { recursive: true, force: true })
   }
 })
@@ -523,8 +572,7 @@ test('Esc can’t push the Clone dialog aside while a clone runs, so a failure i
     await expect(dialog.getByRole('alert')).toHaveText('made to fail for the test', { timeout: 10_000 })
     await expect(dialog.getByLabel('Repository URL')).toHaveValue('https://example.com/tools.git')
   } finally {
-    await app?.close()
-    app = undefined
+    await closeApp()
     await rm(parent, { recursive: true, force: true })
   }
 })
@@ -581,16 +629,66 @@ test('lists a repository whose folder is gone, says so, and lets the user remove
   await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toHaveCount(0)
 })
 
+test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {
+  const after = await createScratchRepository(fixtures, 'after-gone')
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'gone', path: join(fixtures.root, 'moved-away') },
+    { id: 'after', path: after },
+  ])
+  const repositories = sidebar().getByRole('grid', { name: 'Repositories' })
+  const repository = (name: string) => repositories.getByRole('button', { name: new RegExp(`^${name}`) })
+  const remove = repositories.getByRole('button', { name: 'Remove moved-away from the list' })
+  const openRepository = window.getByTestId('header-repo')
+  await expect(diffViewer()).toContainText('Changes in')
+
+  await repository('sample').focus()
+  await window.keyboard.press('ArrowDown')
+  await expect(repository('moved-away')).toBeFocused()
+  // Well past the third of a second the keys rest before a repository is opened.
+  await window.waitForTimeout(800)
+  await expect(openRepository).toHaveText('sample')
+  await expect(repository('moved-away')).toHaveAttribute('aria-pressed', 'false')
+  await expect(status()).toHaveText('Ready')
+
+  // Removing it is the fix, so Tab goes to its Remove, though another repository is the open one.
+  await window.keyboard.press('Tab')
+  await expect(remove).toBeFocused()
+  await window.keyboard.press('ArrowLeft')
+  await expect(repository('moved-away')).toBeFocused()
+
+  // The keys go on past it, and the repository they stop on opens.
+  await window.keyboard.press('ArrowDown')
+  await expect(repository('after-gone')).toBeFocused()
+  await expect(openRepository).toHaveText('after-gone')
+  await expect(diffViewer()).toContainText('Start')
+
+  // Enter still tries to open it, as a click does.
+  await window.keyboard.press('ArrowUp')
+  await expect(openRepository).toHaveText('after-gone')
+  await window.keyboard.press('Enter')
+  await expect(openRepository).toHaveText('moved-away')
+
+  await window.keyboard.press('ArrowRight')
+  await expect(remove).toBeFocused()
+  await window.keyboard.press('Enter')
+  await expect(repositories.getByRole('row')).toHaveCount(2)
+  await expect(openRepository).toHaveText('sample')
+  // Tab comes back into the list at the open repository.
+  await expect(repositories.locator('button[aria-pressed][tabindex="0"]')).toHaveText(/^sample/)
+  await expect.poll(savedRepositoryPaths).toEqual([fixtures.sample, after])
+})
+
 test('shows commits and branch switches made outside the app, on F5 and when the window regains focus', async () => {
   const repo = await createScratchRepository(fixtures, 'refreshed')
   await launch([{ id: 'refreshed', path: repo }])
   await expect(status()).toHaveText('Ready')
-  await window.getByRole('button', { name: /Start/ }).click()
+  await window.getByRole('option', { name: /Start/ }).click()
 
   await commitInFixture(fixtures, repo, 'notes.md', 'outside\n', 'Committed in a terminal')
   await window.keyboard.press('F5')
   await expect(status()).toHaveText('Refreshed refreshed')
-  await expect(window.getByRole('button', { name: /Committed in a terminal/ })).toBeVisible()
+  await expect(window.getByRole('option', { name: /Committed in a terminal/ })).toBeVisible()
   // The commit the user was looking at stays selected.
   await expect(diffViewer()).toContainText('Start')
 
@@ -604,13 +702,62 @@ test('shows the newest 200 commits of a long history, and the rest on request', 
   await launch([{ id: 'long', path: repo }])
   const history = window.getByRole('region', { name: 'Commit graph' })
   await expect(history).toContainText('Showing the latest 200 commits · all branches')
-  await expect(history.locator('button[aria-pressed]')).toHaveCount(200)
+  await expect(history.getByRole('option')).toHaveCount(200)
 
   await history.getByRole('button', { name: 'Show more commits' }).click()
-  await expect(history.locator('button[aria-pressed]')).toHaveCount(230)
+  await expect(history.getByRole('option')).toHaveCount(230)
   await expect(history).toContainText('230 commits · all branches')
   await expect(history.getByRole('button', { name: 'Show more commits' })).toHaveCount(0)
   await expect(diffViewer()).toContainText('Commit 230')
+})
+
+test('the keyboard moves through a long history a row or a screenful at a time, and Show more commits comes after it', async () => {
+  const repo = await createLongRepository(fixtures, 'long-keys', 230)
+  await launch([{ id: 'long-keys', path: repo }])
+  const history = window.getByRole('region', { name: 'Commit graph' })
+  const rows = history.getByRole('option')
+  const selectedRow = () => rows.evaluateAll((all) => all.findIndex((row) => row.getAttribute('aria-selected') === 'true'))
+  await expect(rows).toHaveCount(200)
+  await expect(diffViewer()).toContainText('· Commit 230')
+
+  await rows.first().focus()
+  await window.keyboard.press('ArrowDown')
+  await expect(rows.nth(1)).toBeFocused()
+  await expect(diffViewer()).toContainText('· Commit 229')
+  await expect(window.getByTestId('unified-diff').locator('[data-kind="add"]')).toContainText('229')
+
+  // A screenful: further than a row, no further than the rows the pane shows, and onto a row left in view.
+  await window.keyboard.press('PageDown')
+  await expect(rows.nth(1)).not.toBeFocused()
+  const visibleRows = await history.locator('.overflow-auto').evaluate((pane) => Math.floor(pane.clientHeight / 32))
+  const landedOn = await selectedRow()
+  expect(landedOn - 1).toBeGreaterThan(1)
+  expect(landedOn - 1).toBeLessThanOrEqual(visibleRows)
+  await expect(rows.nth(landedOn)).toBeFocused()
+  expect(await historyRowClearance(rows.nth(landedOn)), 'the row a page ends on is in sight').toBeGreaterThanOrEqual(-1)
+  await expect(diffViewer()).toContainText(`· Commit ${230 - landedOn}`)
+  await window.keyboard.press('PageUp')
+  await expect(rows.nth(1)).toBeFocused()
+
+  await window.keyboard.press('End')
+  await expect(rows.nth(199)).toBeFocused()
+  expect(await historyRowClearance(rows.nth(199)), 'the last row is in sight').toBeGreaterThanOrEqual(-1)
+  await expect(diffViewer()).toContainText('· Commit 31')
+
+  // The button is not a row: the arrow keys stop at the last commit, and Tab goes on to it.
+  await window.keyboard.press('ArrowDown')
+  await expect(rows.nth(199)).toBeFocused()
+  await window.keyboard.press('Tab')
+  await expect(history.getByRole('button', { name: 'Show more commits' })).toBeFocused()
+  await window.keyboard.press('Enter')
+  await expect(rows).toHaveCount(230)
+  // The commit the keys were on is still the selected one, and the list goes on from it.
+  expect(await selectedRow()).toBe(199)
+  await window.keyboard.press('Shift+Tab')
+  await expect(rows.nth(199)).toBeFocused()
+  await window.keyboard.press('ArrowDown')
+  await expect(rows.nth(200)).toBeFocused()
+  await expect(diffViewer()).toContainText('· Commit 30')
 })
 
 test('shows a renamed and edited file as one rename, diffed against its old self', async () => {
@@ -641,11 +788,36 @@ test.describe('checking out branches', () => {
 
   test('switches to a local branch', async () => {
     await launch([{ id: 'repo', path: repo }])
-    await sidebar().getByRole('button', { name: 'feature/local', exact: true }).click()
+    await branchRow('feature/local').click()
     await checkoutButton().click()
     await expect(status()).toHaveText('Switched to feature/local')
     await expect(window.getByTestId('header-branch')).toHaveText('feature/local')
     await expect(sidebar().getByRole('button', { name: /^feature\/local\s*HEAD/ })).toBeVisible()
+    expect(await headInGit()).toBe('feature/local')
+  })
+
+  test('the arrow keys select a real repository’s branches, local then remote, and Checkout is a key away', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await expect(diffViewer()).toContainText('Changes in')
+    await sidebar().getByRole('button', { name: /^main\s*HEAD/ }).focus()
+
+    await window.keyboard.press('Home')
+    await expect(branchRow('feature/local')).toBeFocused()
+    await expect(branchRow('feature/local')).toHaveAttribute('aria-pressed', 'true')
+    const tip = (await fixtureGit(repo, 'rev-parse', '--short=7', 'feature/local')).trim()
+    await expect(status()).toHaveText(`Selected feature/local (tip ${tip})`)
+    await expect(diffViewer()).toContainText(`Changes in ${tip}`)
+
+    // The end of the list is a remote branch: the keys run from Local into Remote.
+    await window.keyboard.press('End')
+    await expect(sidebar().getByRole('grid', { name: 'Remote branches' }).locator('button:focus')).toHaveAttribute('aria-pressed', 'true')
+    await expect(status()).toHaveText(/^Selected origin\//)
+
+    await window.keyboard.press('Home')
+    await window.keyboard.press('ArrowRight')
+    await expect(checkoutButton()).toBeFocused()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText('Switched to feature/local')
     expect(await headInGit()).toBe('feature/local')
   })
 
@@ -794,7 +966,7 @@ test.describe('deleting branches', () => {
 
   /** Selects a branch and presses its Delete button. */
   async function pressDelete(label: string): Promise<void> {
-    await branch(label).click()
+    await branchRow(label).click()
     await branch(`Delete ${label}`).click()
   }
 
@@ -804,7 +976,7 @@ test.describe('deleting branches', () => {
     await expect(branch('Delete main')).toBeDisabled()
     await pressDelete('feature/local')
     await expect(status()).toHaveText(`Deleted feature/local (was ${tip.slice(0, 7)})`)
-    await expect(branch('feature/local')).toHaveCount(0)
+    await expect(branchRow('feature/local')).toHaveCount(0)
     expect(await hasRef(repo, 'refs/heads/feature/local')).toBe(false)
     expect(await tipOf(originOf(fixtures, name), 'feature/local')).toBe(tip)
   })
@@ -972,8 +1144,7 @@ test.describe('fetching, pulling and pushing', () => {
 
   test('each branch shows its tip’s short hash, and a fetch moves the remote branch’s hash', async () => {
     await launch([{ id: 'repo', path: repo }])
-    const branchHash = (name: string) =>
-      sidebar().getByRole('button', { name: new RegExp(`^${name}(\\s|$)`) }).getByTestId('branch-hash')
+    const branchHash = (name: string) => branchRow(name).getByTestId('branch-hash')
     const tip = (await tipOf(repo, 'main')).slice(0, 7)
     await expect(branchHash('main')).toHaveText(tip)
     await expect(branchHash('origin/main')).toHaveText(tip)
@@ -985,13 +1156,60 @@ test.describe('fetching, pulling and pushing', () => {
     await expect(branchHash('main')).toHaveText(tip)
   })
 
+  test('says what each branch tracks: nothing though origin has its name, another branch, and one a colleague deleted', async () => {
+    // feature/local was never made to track origin/feature/local. 'release' tracks a branch that isn't called release.
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--track', 'release', 'origin/main')
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--track', 'feature/remote', 'origin/feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    const tracking = (branch: string) => branchRow(branch).getByTestId('branch-tracking')
+
+    await expect(tracking('feature/local')).toHaveText('not tracking origin/feature/local')
+    await expect(branchRow('feature/local')).toHaveAccessibleName(
+      'feature/local This branch isn’t tracking origin/feature/local, though it has the same name',
+    )
+    await expect(tracking('release')).toHaveText('tracks origin/main')
+    await expect(tracking('feature/remote')).toHaveCount(0)
+    await expect(tracking('main')).toHaveCount(0)
+
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
+    await headerButton('Fetch').click()
+    await expect(status()).toHaveText('Fetched: 1 branch removed')
+    await expect(tracking('feature/remote')).toHaveText('remote deleted')
+    await expect(tracking('feature/remote')).toHaveAttribute('data-kind', 'warning')
+
+    // The header says the same of the checked-out branch, and names the branch it is compared with.
+    const headerSync = window.getByTestId('header-sync')
+    const checkOut = async (branch: string) => {
+      await branchRow(branch).click()
+      await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
+      await expect(window.getByTestId('header-branch')).toHaveText(branch)
+    }
+    await checkOut('feature/remote')
+    await expect(headerSync).toHaveText('origin/feature/remote was deleted')
+    await checkOut('feature/local')
+    await expect(headerSync).toHaveText('not tracking origin/feature/local')
+    await commitInFixture(fixtures, repo, 'release.txt', 'release\n', 'Release work')
+    await gitInFixture(fixtures, repo, 'branch', '--quiet', '--force', 'release', 'feature/local')
+    await checkOut('release')
+    await expect(headerSync).toHaveText('↑2 vs origin/main')
+  })
+
+  test('in a repository with no remote, no branch is marked and the header says nothing of tracking', async () => {
+    const alone = await createScratchRepository(fixtures, `no-remote-e2e-${repositories}`)
+    await gitInFixture(fixtures, alone, 'branch', '--quiet', 'topic')
+    await launch([{ id: 'alone', path: alone }])
+    await expect(sidebar().getByRole('button', { name: 'topic', exact: true })).toBeVisible()
+    await expect(sidebar().getByTestId('branch-tracking')).toHaveCount(0)
+    await expect(window.getByTestId('header-sync')).toHaveCount(0)
+  })
+
   test('Pull fast-forwards the checked-out branch, and the new commits show', async () => {
     await launch([{ id: 'repo', path: repo }])
     await colleaguePushes('one.txt', 'two.txt')
 
     await headerButton('Pull').click()
     await expect(status()).toHaveText('Pulled 2 commits from origin/main')
-    await expect(window.getByRole('button', { name: /Colleague adds two\.txt/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Colleague adds two\.txt/ })).toBeVisible()
     await expect(window.getByRole('banner')).not.toContainText('vs origin')
     expect(await tipOf(repo, 'main')).toBe(await tipOf(colleague, 'main'))
   })
@@ -1013,7 +1231,7 @@ test.describe('fetching, pulling and pushing', () => {
     await expect(dialog.getByTestId('merge-conflicts')).toHaveText('No conflicts.')
     await dialog.getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(status()).toHaveText('Merged origin/main into main (1 commit)')
-    await expect(window.getByRole('button', { name: /Merge remote-tracking branch 'origin\/main'/ })).toBeVisible()
+    await expect(window.getByRole('option', { name: /Merge remote-tracking branch 'origin\/main'/ })).toBeVisible()
     expect(await fixtureGit(repo, 'log', '-1', '--format=%P').then((out) => out.trim())).toBe(`${mine} ${await tipOf(colleague, 'main')}`)
   })
 
@@ -1068,15 +1286,85 @@ test.describe('fetching, pulling and pushing', () => {
     expect(await tipOf(originOf(fixtures, name), 'main')).toBe(await tipOf(colleague, 'main'))
   })
 
-  test('Push publishes a new branch, which then tracks origin', async () => {
+  /** Focuses a header button and presses it from the keyboard, which reaches one that is marked unavailable too. */
+  const pressFromKeyboard = async (label: string) => {
+    await headerButton(label).focus()
+    await expect(headerButton(label)).toBeFocused()
+    await window.keyboard.press('Enter')
+  }
+  const expectUnavailable = async (label: string, reason: string) => {
+    await expect(headerButton(label)).toHaveAttribute('aria-disabled', 'true')
+    await expect(headerButton(label)).toHaveAccessibleDescription(reason)
+  }
+
+  test('on a new branch Pull says there is nothing to pull, and Push creates the branch on origin, which it then tracks', async () => {
     await gitInFixture(fixtures, repo, 'switch', '--quiet', '-c', 'feature/fresh')
     await commitInFixture(fixtures, repo, 'fresh.txt', 'fresh\n', 'Fresh work')
     await launch([{ id: 'repo', path: repo }])
 
+    await expectUnavailable('Pull', 'feature/fresh is local only, so there is nothing to pull')
+    await pressFromKeyboard('Pull')
+    await expect(status()).toHaveText('feature/fresh is local only, so there is nothing to pull')
+    await expect(window.getByTestId('toasts').getByRole('alert')).toHaveCount(0)
+
+    await expect(headerButton('Push')).toHaveAccessibleDescription('Push will create origin/feature/fresh and track it')
     await headerButton('Push').click()
-    await expect(status()).toHaveText('Published feature/fresh to origin; it now tracks origin/feature/fresh')
+    await expect(status()).toHaveText('Pushed feature/fresh to origin as a new branch; it now tracks origin/feature/fresh')
     await expect(sidebar().getByRole('button', { name: 'origin/feature/fresh', exact: true })).toBeVisible()
     expect((await fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'feature/fresh@{upstream}')).trim()).toBe('origin/feature/fresh')
+    await expect(headerButton('Pull')).toBeEnabled()
+    await expect(headerButton('Push')).toHaveAccessibleDescription('')
+  })
+
+  test('with no remote, Fetch, Pull and Push are all unavailable, and pressing one says why', async () => {
+    const alone = await createScratchRepository(fixtures, `nowhere-e2e-${repositories}`)
+    await launch([{ id: 'alone', path: alone }])
+    for (const label of ['Fetch', 'Pull', 'Push']) await expectUnavailable(label, 'This repository has no remote')
+
+    await pressFromKeyboard('Fetch')
+    await expect(status()).toHaveText('This repository has no remote')
+    await expect(window.getByTestId('toasts').getByRole('alert')).toHaveCount(0)
+  })
+
+  test('with a detached HEAD, Pull and Push say that no branch is checked out, and Fetch still runs', async () => {
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--detach')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(window.getByTestId('header-branch')).toHaveText('detached HEAD')
+    for (const label of ['Pull', 'Push']) await expectUnavailable(label, 'No branch is checked out')
+
+    await pressFromKeyboard('Push')
+    await expect(status()).toHaveText('No branch is checked out')
+    await expect(headerButton('Fetch')).toBeEnabled()
+    await headerButton('Fetch').click()
+    await expect(status()).toHaveText('Fetched: everything was up to date')
+  })
+
+  test('with several remotes and none called origin, a new branch has nowhere to be pushed, and Push says so', async () => {
+    await gitInFixture(fixtures, repo, 'remote', 'rename', 'origin', 'upstream')
+    await gitInFixture(fixtures, repo, 'remote', 'add', 'backup', originOf(fixtures, name))
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '-c', 'feature/fresh')
+    await launch([{ id: 'repo', path: repo }])
+
+    await expectUnavailable('Push', 'No remote is called origin, so there is nowhere to push it')
+    await expectUnavailable('Pull', 'feature/fresh is local only, so there is nothing to pull')
+    await pressFromKeyboard('Push')
+    await expect(status()).toHaveText('No remote is called origin, so there is nowhere to push it')
+    await expect(headerButton('Fetch')).toBeEnabled()
+  })
+
+  test('once its remote branch is deleted, Pull says so and Push offers to create it again', async () => {
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--track', '-c', 'feature/remote', 'origin/feature/remote')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(headerButton('Pull')).toBeEnabled()
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
+
+    await headerButton('Fetch').click()
+    await expect(status()).toHaveText('Fetched: 1 branch removed')
+    await expectUnavailable('Pull', 'origin/feature/remote was deleted')
+    await expect(headerButton('Push')).toHaveAccessibleDescription('Push will create origin/feature/remote again')
+    await headerButton('Push').click()
+    await expect(status()).toHaveText('Pushed feature/remote, creating origin/feature/remote again')
+    await expect(headerButton('Pull')).toBeEnabled()
   })
 })
 
@@ -1095,11 +1383,7 @@ test('without git on the PATH, the app explains it needs Git for Windows', async
   // Keep everything but PATH; Windows spells it Path, and the two must not both survive.
   const withoutPath = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'))
   userData = await mkdtemp(join(tmpdir(), 'git-manager-userdata-'))
-  app = await electron.launch({
-    args: ['.'],
-    env: { ...withoutPath, PATH: join(tmpdir(), 'no-git-here'), GIT_MANAGER_USER_DATA: userData } as Record<string, string>,
-  })
-  window = await app.firstWindow()
+  await open({ ...withoutPath, PATH: join(tmpdir(), 'no-git-here'), GIT_MANAGER_USER_DATA: userData } as Record<string, string>)
   await expect(window.getByRole('heading', { name: 'Git Manager needs Git for Windows' })).toBeVisible()
   await expect(window.getByText('Git wasn’t found on this computer.')).toBeVisible()
 })

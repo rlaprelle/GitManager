@@ -103,10 +103,12 @@
     color: var(--color-gm-link-hover);
   }
 
+  /* A row of a list the keyboard moves through takes the focus itself, as a button does. */
   button:focus-visible,
   input:focus-visible,
   select:focus-visible,
-  textarea:focus-visible {
+  textarea:focus-visible,
+  [data-list-row]:focus-visible {
     outline: 2px solid var(--color-gm-accent);
     outline-offset: -2px;
   }

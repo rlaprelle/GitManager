@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
 import type { Repository } from '@/types/git'
@@ -11,7 +11,7 @@ function mountList(selectedId = 'inventory', repositories = listed) {
 }
 
 function rows(wrapper: ReturnType<typeof mountList>) {
-  return wrapper.findAll('button[aria-pressed]')
+  return wrapper.findAll<HTMLButtonElement>('button[aria-pressed]')
 }
 
 describe('RepositoryList', () => {
@@ -70,5 +70,94 @@ describe('RepositoryList', () => {
     expect(wrapper.emitted('clone')).toHaveLength(1)
     const noClone = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', canClone: false } })
     expect(noClone.find('button[aria-label="Clone repository"]').exists()).toBe(false)
+  })
+})
+
+describe('RepositoryList with the keyboard', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  /** Mounted in the document, where focus is real. The third repository's folder has gone. */
+  function mountInDocument(selectedId = 'inventory') {
+    const repositories = listed.map((repo, index) => (index === 2 ? { ...repo, problem: 'Folder not found' } : repo))
+    return mount(RepositoryList, { props: { repositories, selectedId }, attachTo: document.body })
+  }
+
+  const removeOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
+    wrapper.get<HTMLElement>(`button[aria-label="Remove ${name} from the list"]`)
+  const tabStops = (wrapper: ReturnType<typeof mountList>) =>
+    wrapper.findAll('[role="grid"] button[tabindex="0"]').map((button) => button.attributes('aria-label') ?? 'row')
+  const focusedLabel = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent
+
+  it('is a grid: a row for each repository, with its own button and Remove as its cells', () => {
+    const wrapper = mountList()
+    const grid = wrapper.get('[role="grid"]')
+    expect(grid.attributes('aria-label')).toBe('Repositories')
+    const gridRows = grid.findAll('[role="row"]')
+    expect(gridRows).toHaveLength(5)
+    for (const row of gridRows) {
+      const cells = row.findAll('[role="gridcell"]')
+      expect(cells).toHaveLength(2)
+      expect(cells.map((cell) => cell.findAll('button')).map((buttons) => buttons.length)).toEqual([1, 1])
+    }
+  })
+
+  it('has no grid when there are no repositories: a grid with no rows says nothing', () => {
+    expect(mountList('inventory', []).find('[role="grid"]').exists()).toBe(false)
+  })
+
+  it('is one Tab stop and its row’s Remove: the selected repository’s', () => {
+    expect(tabStops(mountList('pricing'))).toEqual(['row', 'Remove pricing-api from the list'])
+  })
+
+  it('moves between repositories with the arrow keys, asking for each to be opened when the keys stop', async () => {
+    const wrapper = mountInDocument()
+    await rows(wrapper)[0]!.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('move')).toEqual([['pricing']])
+    expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
+
+    await rows(wrapper)[1]!.trigger('keydown', { key: 'End' })
+    await rows(wrapper)[4]!.trigger('keydown', { key: 'Home' })
+    // Home goes to the selected repository, which is open already: there is nothing to ask for.
+    expect(wrapper.emitted('move')).toEqual([['pricing'], ['dotfiles']])
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+  })
+
+  it('goes from a repository to its Remove with Right, and back with Left', async () => {
+    const wrapper = mountInDocument()
+    rows(wrapper)[0]!.element.focus()
+    await rows(wrapper)[0]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedLabel()).toBe('Remove inventory-service from the list')
+    await removeOf(wrapper, 'inventory-service').trigger('keydown', { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+    expect(wrapper.emitted('move')).toBeUndefined()
+  })
+
+  it('makes a repository the keys rest on the Tab stop while they are there, though another is the open one', async () => {
+    const wrapper = mountInDocument()
+    // The parent passes over a repository whose folder has gone, so the selection stays where it was.
+    await rows(wrapper)[1]!.trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('move')).toEqual([['storefront']])
+    expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+    expect(rows(wrapper)[0]!.attributes('aria-pressed')).toBe('true')
+    expect(tabStops(wrapper)).toEqual(['row', 'Remove storefront-web from the list'])
+    expect(rows(wrapper)[2]!.attributes('tabindex')).toBe('0')
+
+    // Once the focus is somewhere else, Tab comes back in at the open repository.
+    wrapper.get<HTMLElement>('button[aria-label="Add repository"]').element.focus()
+    await wrapper.vm.$nextTick()
+    expect(tabStops(wrapper)).toEqual(['row', 'Remove inventory-service from the list'])
+    expect(rows(wrapper)[0]!.attributes('tabindex')).toBe('0')
+  })
+
+  it('leaves Enter on a repository to its button, which is a click', async () => {
+    const wrapper = mountInDocument()
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    rows(wrapper)[2]!.element.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(false)
+    await rows(wrapper)[2]!.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['storefront']])
   })
 })

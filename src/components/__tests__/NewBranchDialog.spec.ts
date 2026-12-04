@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { Branches, Commit } from '@/types/git'
+import type { BranchLists, Commit } from '@/types/git'
 import NewBranchDialog from '../NewBranchDialog.vue'
 
 // jsdom has no showModal/close; the real modal behaviour is covered in Playwright.
@@ -21,10 +21,10 @@ function commit(hash: string, message: string): Commit {
 
 const COMMITS = [commit('aaaaaaa1111', 'Newest'), commit('bbbbbbb2222', 'Older'), commit('ccccccc3333', 'Oldest')]
 
-const BRANCHES: Branches = {
+const BRANCHES: BranchLists = {
   local: [
-    { name: 'main', ahead: 0, behind: 0, tipHash: 'aaaaaaa1111' },
-    { name: 'feature/login', ahead: 0, behind: 0, tipHash: 'bbbbbbb2222' },
+    { name: 'main', ahead: 0, behind: 0, tipHash: 'aaaaaaa1111', upstream: null },
+    { name: 'feature/login', ahead: 0, behind: 0, tipHash: 'bbbbbbb2222', upstream: null },
   ],
   remote: [{ name: 'origin/release/2.4', tipHash: 'ccccccc3333' }],
 }
@@ -33,7 +33,7 @@ type Props = Partial<{
   open: boolean
   creating: boolean
   error: string | null
-  branches: Branches
+  branches: BranchLists
   commits: Commit[]
   currentBranch: string
   selectedCommit: string | null

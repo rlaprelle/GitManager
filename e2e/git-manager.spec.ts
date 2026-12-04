@@ -2,6 +2,7 @@ import { type Locator, type Page, expect, test } from '@playwright/test'
 import {
   contentSecurityPolicy,
   foreignResourceUrls,
+  historyRowClearance,
   injectionAttempts,
   policyViolationsOnReload,
   primaryFontsLoaded,
@@ -13,6 +14,9 @@ const status = (page: Page) => page.locator('footer [role="status"]')
 const header = (page: Page) => page.locator('header')
 const diffViewer = (page: Page) => page.getByRole('region', { name: 'Diff viewer' })
 const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Repositories and branches' })
+
+// The desktop app's minimum window content size (electron/main/index.ts).
+const SMALLEST_DESKTOP = { width: 1024, height: 640 }
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
@@ -43,7 +47,7 @@ test('selecting a branch jumps to its tip, and Checkout moves HEAD', async ({ pa
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(header(page).getByTestId('header-branch')).toHaveText('main')
   await expect(status(page)).toHaveText('Switched to main; 3 uncommitted changes came along')
-  await expect(page.getByRole('button', { name: /HEAD → main/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /HEAD → main/ })).toBeVisible()
 })
 
 test('Checkout on a remote branch creates its local branch and switches to it', async ({ page }) => {
@@ -96,7 +100,7 @@ test.describe('deleting a branch', () => {
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(status(page)).toHaveText(`Deleted ${feature} (was 9f3a1c2)`)
     await expect(sidebar(page).getByRole('button', { name: /^feature\/stock-reservations/ })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /Add reservation expiry job/ })).toHaveCount(0)
+    await expect(page.getByRole('option', { name: /Add reservation expiry job/ })).toHaveCount(0)
   })
 
   test('always asks about a remote branch, and can take its local copy too', async ({ page }) => {
@@ -113,6 +117,57 @@ test.describe('deleting a branch', () => {
     )
     await expect(branch(page, 'origin/bugfix/sku-null-check')).toHaveCount(0)
     await expect(branch(page, 'bugfix/sku-null-check')).toHaveCount(0)
+  })
+
+  test('a branch whose remote branch was deleted says so, in its row and in the header once it is checked out', async ({ page }) => {
+    const row = sidebar(page).getByRole('button', { name: /^bugfix\/sku-null-check/ })
+    await expect(row.getByTestId('branch-tracking')).toHaveCount(0)
+
+    await branch(page, 'origin/bugfix/sku-null-check').click()
+    await deleteButton(page, 'origin/bugfix/sku-null-check').click()
+    const dialog = page.getByRole('dialog', { name: 'Delete origin/bugfix/sku-null-check?' })
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText('Deleted origin/bugfix/sku-null-check (was 2d6e914)')
+
+    await expect(row.getByTestId('branch-tracking')).toHaveText('remote deleted')
+    await expect(row.getByTestId('branch-tracking')).toHaveAttribute('data-kind', 'warning')
+    // The mark is for the eye: the row's name and its tooltip say it as a sentence.
+    const sentence = 'origin/bugfix/sku-null-check, which this branch tracks, was deleted'
+    await expect(row).toHaveAccessibleName(`bugfix/sku-null-check ${sentence}`)
+    // One tooltip for the whole row, the name included: the name's own would hide the sentence over the name.
+    await expect(row).toHaveAttribute('title', `bugfix/sku-null-check\n${sentence}`)
+    await expect(row.getByText('bugfix/sku-null-check', { exact: true })).not.toHaveAttribute('title')
+
+    await row.click()
+    await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('bugfix/sku-null-check')
+    await expect(header(page).getByTestId('header-sync')).toHaveText('origin/bugfix/sku-null-check was deleted')
+  })
+
+  test('with its remote branch deleted, Pull is unavailable and says why, and Push says it will create the branch again', async ({ page }) => {
+    await branch(page, 'origin/bugfix/sku-null-check').click()
+    await deleteButton(page, 'origin/bugfix/sku-null-check').click()
+    await page.getByRole('dialog', { name: 'Delete origin/bugfix/sku-null-check?' }).getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(status(page)).toHaveText('Deleted origin/bugfix/sku-null-check (was 2d6e914)')
+    await sidebar(page).getByRole('button', { name: /^bugfix\/sku-null-check/ }).click()
+    await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('bugfix/sku-null-check')
+
+    const pull = header(page).getByRole('button', { name: 'Pull' })
+    await expect(pull).toHaveAttribute('aria-disabled', 'true')
+    await expect(pull).toHaveAccessibleDescription('origin/bugfix/sku-null-check was deleted')
+    // Playwright won't click what is marked unavailable; a mouse can, and is told why as the keyboard is.
+    await pull.click({ force: true })
+    await expect(status(page)).toHaveText('origin/bugfix/sku-null-check was deleted')
+
+    const push = header(page).getByRole('button', { name: 'Push' })
+    await expect(push).toBeEnabled()
+    await expect(push).toHaveAccessibleDescription('Push will create origin/bugfix/sku-null-check again')
+    await push.click()
+    await expect(status(page)).toHaveText('Pushed bugfix/sku-null-check, creating origin/bugfix/sku-null-check again')
+    await expect(branch(page, 'origin/bugfix/sku-null-check')).toBeVisible()
+    await expect(pull).toBeEnabled()
+    await expect(push).toHaveAccessibleDescription('')
   })
 
   test('the checked-out branch’s name can be read beside its badge and bin, at the smallest desktop size too', async ({ page }) => {
@@ -201,11 +256,98 @@ test.describe('creating a branch', () => {
       'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
     )
     await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByRole('button', { name: /HEAD → feature\/new-search/ })).toBeVisible()
+    await expect(page.getByRole('option', { name: /HEAD → feature\/new-search/ })).toBeVisible()
+  })
+
+  test('a new branch is marked local only, in its row and in the header, until it is pushed', async ({ page }) => {
+    await openNewBranchDialog(page)
+    await newBranchDialog(page).getByLabel('Branch name').fill('feature/new-search')
+    await newBranchDialog(page).getByRole('button', { name: 'Create branch' }).click()
+
+    const row = sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })
+    await expect(row.getByTestId('branch-tracking')).toHaveText('local only')
+    await expect(row.getByTestId('branch-tracking')).toHaveAttribute('data-kind', 'muted')
+    const sentence = 'This branch is local only: it tracks no branch on a remote'
+    await expect(row).toHaveAccessibleName(`feature/new-search HEAD ${sentence}`)
+    await expect(row).toHaveAttribute('title', `feature/new-search\n${sentence}`)
+    await expect(header(page).getByTestId('header-sync')).toHaveText('local only')
+
+    await header(page).getByRole('button', { name: 'Push' }).click()
+    await expect(status(page)).toHaveText('Pushed feature/new-search to origin as a new branch; it now tracks origin/feature/new-search')
+    await expect(row.getByTestId('branch-tracking')).toHaveCount(0)
+    await expect(row).toHaveAccessibleName('feature/new-search HEAD')
+    await expect(header(page).getByTestId('header-sync')).toHaveCount(0)
+  })
+
+  test('on a new branch Pull is unavailable but in reach of the keyboard, and says why; Push says what it will create', async ({ page }) => {
+    const pull = header(page).getByRole('button', { name: 'Pull' })
+    const push = header(page).getByRole('button', { name: 'Push' })
+    // A branch that tracks origin's: nothing is held back, and there is nothing to add.
+    await expect(pull).toBeEnabled()
+    await expect(pull).toHaveAccessibleDescription('')
+    await expect(push).toHaveAccessibleDescription('')
+
+    await openNewBranchDialog(page)
+    await newBranchDialog(page).getByLabel('Branch name').fill('feature/new-search')
+    await newBranchDialog(page).getByRole('button', { name: 'Create branch' }).click()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
+
+    const reason = 'feature/new-search is local only, so there is nothing to pull'
+    await expect(pull).toHaveAttribute('aria-disabled', 'true')
+    // The reason is the button's tooltip, and what a screen reader says after its name.
+    await expect(pull).toHaveAttribute('title', reason)
+    await expect(pull).toHaveAccessibleDescription(reason)
+    await expect(header(page).getByRole('button', { name: 'Fetch' })).toBeEnabled()
+
+    // Tab reaches it from Fetch, and pressing it says why in the status bar: nothing ran, so nothing is raised.
+    await header(page).getByRole('button', { name: 'Fetch' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(pull).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(status(page)).toHaveText(reason)
+    await expect(page.getByTestId('toasts').getByRole('alert')).toHaveCount(0)
+
+    await expect(push).toBeEnabled()
+    await expect(push).toHaveAccessibleDescription('Push will create origin/feature/new-search and track it')
+    await push.click()
+    await expect(status(page)).toHaveText('Pushed feature/new-search to origin as a new branch; it now tracks origin/feature/new-search')
+    await expect(pull).toBeEnabled()
+    await expect(pull).toHaveAccessibleDescription('')
+    await expect(push).toHaveAccessibleDescription('')
+  })
+
+  test('the mark sits beside a short name, and goes under a name it would otherwise squeeze', async ({ page }) => {
+    const create = async (name: string) => {
+      await openNewBranchDialog(page)
+      await newBranchDialog(page).getByLabel('Branch name').fill(name)
+      await newBranchDialog(page).getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+      await newBranchDialog(page).getByRole('button', { name: 'Create branch' }).click()
+      await expect(newBranchDialog(page)).toBeHidden()
+    }
+    const placesIn = async (branch: string) => {
+      const row = sidebar(page).getByRole('button', { name: new RegExp(`^${branch}\\s`) })
+      await expect(row.getByTestId('branch-tracking')).toHaveText('local only')
+      return {
+        name: (await row.getByText(branch, { exact: true }).boundingBox())!,
+        mark: (await row.getByTestId('branch-tracking').boundingBox())!,
+      }
+    }
+    const longName = 'feature/a-much-longer-name-than-fits-the-row'
+    await create('spike')
+    await create(longName)
+
+    const short = await placesIn('spike')
+    expect(short.mark.x).toBeGreaterThan(short.name.x + short.name.width)
+    expect(short.mark.y).toBeLessThan(short.name.y + short.name.height)
+
+    const long = await placesIn(longName)
+    expect(long.mark.y).toBeGreaterThanOrEqual(long.name.y + long.name.height - 1)
+    // The row is the selected one, so Checkout and Delete are beside it too: the name still has its room.
+    expect(long.name.width).toBeGreaterThan(50)
   })
 
   test('creates a branch at an older commit without switching, and selects it there', async ({ page }) => {
-    await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+    await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
     await expect(diffViewer(page)).toContainText('Changes in 6b2f0e1')
     await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
     const dialog = newBranchDialog(page)
@@ -217,8 +359,9 @@ test.describe('creating a branch', () => {
 
     await expect(status(page)).toHaveText('Created spike/boot from 6b2f0e1')
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
-    await expect(sidebar(page).getByRole('button', { name: 'spike/boot', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByRole('button', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
+    // A new branch tracks nothing, and its row's name goes on to say so.
+    await expect(sidebar(page).getByRole('button', { name: /^spike\/boot\s/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('option', { name: /spike\/boot\s*Bump Spring Boot/ })).toBeVisible()
   })
 
   test('picking a remote branch from the dropdown starts the branch there', async ({ page }) => {
@@ -270,16 +413,271 @@ test('each branch shows its tip’s short hash, which follows the branch when a 
 })
 
 test('selecting a commit and a file shows that file’s git diff', async ({ page }) => {
-  await page.getByRole('button', { name: /Guard against null SKU in lookup/ }).click()
-  await diffViewer(page).getByRole('button', { name: /SkuLookupTest\.java/ }).click()
+  await page.getByRole('option', { name: /Guard against null SKU in lookup/ }).click()
+  await diffViewer(page).getByRole('option', { name: /SkuLookupTest\.java/ }).click()
 
   const diff = page.getByTestId('unified-diff')
   await expect(diff.locator('[data-kind="hunk"]')).toHaveText('@@ -41,3 +41,9 @@ class SkuLookupTest {')
   await expect(diff).toContainText('void returnsEmptyForNullOrBlankSku()')
 })
 
+test.describe('moving through the history and the changed files with the keyboard', () => {
+  const commits = (page: Page) => page.getByRole('listbox', { name: 'Commits' })
+  const changedFiles = (page: Page) => page.getByRole('listbox', { name: 'Changed files' })
+  const shortHashOf = (row: Locator) => row.locator('span.font-mono').last().innerText()
+
+  test('the history is one Tab stop, and the arrow keys, Home and End move through it, showing each commit', async ({ page }) => {
+    const rows = commits(page).getByRole('option')
+    await expect(rows).toHaveCount(10)
+    await expect(rows.first()).toHaveAttribute('aria-selected', 'true')
+    await rows.first().focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(rows.nth(1)).toBeFocused()
+    await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await expect(rows.first()).toHaveAttribute('aria-selected', 'false')
+    await expect(status(page)).toHaveText(`Viewing commit ${await shortHashOf(rows.nth(1))}`)
+    await expect(diffViewer(page)).toContainText(`Changes in ${await shortHashOf(rows.nth(1))}`)
+
+    // The end of the list is where the keys stop: there is no going round to the top.
+    await page.keyboard.press('End')
+    await expect(rows.last()).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(rows.last()).toBeFocused()
+    await expect(diffViewer(page)).toContainText(`Changes in ${await shortHashOf(rows.last())}`)
+    await expect(changedFiles(page).getByRole('option').first()).toBeVisible()
+
+    await page.keyboard.press('Home')
+    await expect(rows.first()).toBeFocused()
+    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2 · Add reservation expiry job')
+    await expect(page.getByTestId('unified-diff')).toContainText('public class ReservationExpiryJob')
+
+    // Tab leaves the list, and coming back lands on the selected commit, not the first row.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(commits(page).locator('[tabindex="0"]')).toHaveCount(1)
+    await page.keyboard.press('Tab')
+    await expect(commits(page).locator(':focus')).toHaveCount(0)
+    await page.keyboard.press('Shift+Tab')
+    await expect(rows.nth(2)).toBeFocused()
+  })
+
+  test('the row the keys are on shows the focus ring, and Enter on a row does what a click does', async ({ page }) => {
+    const rows = commits(page).getByRole('option')
+    await rows.first().focus()
+    await page.keyboard.press('ArrowDown')
+    const outline = await rows.nth(1).evaluate((row) => {
+      const style = getComputedStyle(row)
+      return { style: style.outlineStyle, width: style.outlineWidth }
+    })
+    expect(outline).toEqual({ style: 'solid', width: '2px' })
+
+    await rows.nth(4).focus()
+    await page.keyboard.press('Enter')
+    await expect(rows.nth(4)).toHaveAttribute('aria-selected', 'true')
+    await expect(status(page)).toHaveText(`Viewing commit ${await shortHashOf(rows.nth(4))}`)
+  })
+
+  test('a commit the keys move up to is never left under the column headings', async ({ page }) => {
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    const rows = commits(page).getByRole('option')
+    await rows.first().focus()
+    await page.keyboard.press('End')
+    await expect(rows.last()).toBeFocused()
+    expect(await historyRowClearance(rows.last()), 'the last row is in sight').toBeGreaterThanOrEqual(-1)
+
+    for (let index = 8; index >= 0; index--) {
+      await page.keyboard.press('ArrowUp')
+      await expect(rows.nth(index)).toBeFocused()
+      expect(await historyRowClearance(rows.nth(index)), `row ${index} is in sight, under the headings`).toBeGreaterThanOrEqual(-1)
+    }
+  })
+
+  test('the changed files are one Tab stop, and the arrow keys show each file’s diff', async ({ page }) => {
+    const files = changedFiles(page).getByRole('option')
+    await expect(files).toHaveCount(2)
+    await files.first().focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(files.nth(1)).toBeFocused()
+    await expect(files.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('unified-diff')).toContainText('hold-duration: 15m')
+
+    await page.keyboard.press('ArrowUp')
+    await expect(files.first()).toBeFocused()
+    await expect(page.getByTestId('unified-diff')).toContainText('public class ReservationExpiryJob')
+
+    await expect(changedFiles(page).locator('[tabindex="0"]')).toHaveCount(1)
+    await page.keyboard.press('Tab')
+    await expect(changedFiles(page).locator(':focus')).toHaveCount(0)
+  })
+})
+
+test.describe('moving through the repositories and the branches with the keyboard', () => {
+  const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
+  const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const removeOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Remove ${name} from the list` })
+  const localBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Local branches' })
+  const remoteBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Remote branches' })
+  const branch = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true })
+  /** What has the focus among the rows of the sidebar's lists, if anything there has. */
+  const focusInLists = (page: Page) => sidebar(page).locator('[role="grid"] :focus')
+
+  test('the repositories are one Tab stop, and the arrow keys open the repository they stop on', async ({ page }) => {
+    await expect(repositories(page).getByRole('row')).toHaveCount(5)
+    await repository(page, 'inventory-service').focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(repository(page, 'pricing-api')).toBeFocused()
+    await expect(repository(page, 'pricing-api')).toHaveAttribute('aria-pressed', 'true')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-api')
+    await expect(status(page)).toHaveText('Opened pricing-api')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('main')
+    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+
+    // Tapped past two repositories to a third: that one is opened.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(repository(page, 'build-tools')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
+    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+    await expect(status(page)).toHaveText('Opened build-tools')
+
+    await page.keyboard.press('End')
+    await expect(repository(page, 'dotfiles')).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(repository(page, 'inventory-service')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2 · Add reservation expiry job')
+  })
+
+  test('a repository’s Remove is reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
+    await repository(page, 'inventory-service').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(repositories(page).locator('button[tabindex="0"]')).toHaveCount(2)
+
+    await page.keyboard.press('ArrowRight')
+    await expect(removeOf(page, 'pricing-api')).toBeFocused()
+    // It is hidden until the mouse or the keyboard is on its row.
+    await expect(removeOf(page, 'pricing-api')).toHaveCSS('opacity', '1')
+    await page.keyboard.press('ArrowLeft')
+    await expect(repository(page, 'pricing-api')).toBeFocused()
+
+    await page.keyboard.press('Tab')
+    await expect(removeOf(page, 'pricing-api')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(focusInLists(page)).toHaveCount(0)
+    // Back the way it came: the row's buttons, not the repositories under it.
+    await page.keyboard.press('Shift+Tab')
+    await expect(removeOf(page, 'pricing-api')).toBeFocused()
+
+    await page.keyboard.press('Enter')
+    await expect(repository(page, 'pricing-api')).toHaveCount(0)
+    await expect(repositories(page).getByRole('row')).toHaveCount(4)
+  })
+
+  test('Home brings a list’s heading and its buttons back into sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
+    // At the smallest desktop size the five repositories don't fit in their pane.
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    const heading = sidebar(page).getByRole('heading', { name: 'Repositories', exact: true })
+    const add = sidebar(page).getByRole('button', { name: 'Add repository' })
+    await repository(page, 'inventory-service').focus()
+
+    await page.keyboard.press('End')
+    await expect(repository(page, 'dotfiles')).toBeFocused()
+    await expect(heading).not.toBeInViewport()
+
+    // Nothing is below the last row: the focus stays on its Remove.
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowDown')
+    await expect(removeOf(page, 'dotfiles')).toBeFocused()
+
+    await page.keyboard.press('Home')
+    await expect(repository(page, 'inventory-service')).toBeFocused()
+    await expect(heading).toBeInViewport()
+    await expect(add).toBeInViewport()
+  })
+
+  test('the branches are one list for the keys, Local then Remote, and moving selects the branch', async ({ page }) => {
+    await expect(localBranches(page).getByRole('row')).toHaveCount(3)
+    await expect(remoteBranches(page).getByRole('row')).toHaveCount(4)
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ }).focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(branch(page, 'main')).toBeFocused()
+    await expect(branch(page, 'main')).toHaveAttribute('aria-pressed', 'true')
+    await expect(status(page)).toHaveText('Selected main (tip c81f5a3)')
+    await expect(diffViewer(page)).toContainText('Changes in c81f5a3')
+    await expect(page.getByRole('listbox', { name: 'Changed files' }).getByRole('option').first()).toBeVisible()
+
+    // Down from the last local branch is the first remote one.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(branch(page, 'origin/main')).toBeFocused()
+    await expect(branch(page, 'origin/main')).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('End')
+    await expect(branch(page, 'origin/release/2.4')).toBeFocused()
+    await expect(diffViewer(page)).toContainText('Changes in e5d9a72')
+
+    // One Tab stop for both: the selected branch's own button, and the buttons beside it.
+    await expect(sidebar(page).locator('[role="grid"][aria-label$="branches"] button[aria-pressed][tabindex="0"]')).toHaveCount(1)
+    await page.keyboard.press('Shift+Tab')
+    await expect(sidebar(page).getByRole('button', { name: 'New branch…' })).toBeFocused()
+  })
+
+  test('a branch’s Checkout and Delete are reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ }).focus()
+    await page.keyboard.press('ArrowDown')
+    const checkout = localBranches(page).getByRole('button', { name: 'Checkout', exact: true })
+    const bin = localBranches(page).getByRole('button', { name: 'Delete main' })
+
+    await page.keyboard.press('ArrowRight')
+    await expect(checkout).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(bin).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(bin).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    await expect(branch(page, 'main')).toBeFocused()
+
+    await page.keyboard.press('Tab')
+    await expect(checkout).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(bin).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(focusInLists(page)).toHaveCount(0)
+
+    // Checkout is still its own, deliberate step: Enter on the branch selects it and switches nothing.
+    await branch(page, 'main').focus()
+    await page.keyboard.press('Enter')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Enter')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('main')
+    await expect(sidebar(page).getByRole('button', { name: /^main\s*HEAD/ })).toBeVisible()
+  })
+
+  test('the row the keys are on shows the focus ring in both lists', async ({ page }) => {
+    const ring = (row: Locator) =>
+      row.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return { style: style.outlineStyle, width: style.outlineWidth }
+      })
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ }).focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(branch(page, 'main')).toBeFocused()
+    expect(await ring(branch(page, 'main'))).toEqual({ style: 'solid', width: '2px' })
+
+    await repository(page, 'inventory-service').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(repository(page, 'pricing-api')).toBeFocused()
+    expect(await ring(repository(page, 'pricing-api'))).toEqual({ style: 'solid', width: '2px' })
+  })
+})
+
 test('the simple diff shows the change side by side', async ({ page }) => {
-  await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+  await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
   await diffViewer(page).getByRole('button', { name: 'Simple diff' }).click()
 
   const diff = page.getByTestId('side-by-side-diff')
@@ -332,7 +730,7 @@ test('removing a repository takes it off the sidebar, keeping the open one', asy
 })
 
 test('F5 refreshes the open repository without leaving the selected commit', async ({ page }) => {
-  await page.getByRole('button', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+  await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
   await page.keyboard.press('F5')
   await expect(status(page)).toHaveText('Refreshed inventory-service')
   await expect(diffViewer(page)).toContainText('Bump Spring Boot to 3.3.4')
@@ -347,9 +745,6 @@ test('at phone width the panes stack without horizontal page scroll', async ({ p
   expect(historyBox!.y).toBeGreaterThan(navBox!.y + navBox!.height - 1)
 })
 
-// The desktop app's minimum window content size (electron/main/index.ts).
-const SMALLEST_DESKTOP = { width: 1024, height: 640 }
-
 test('at the smallest desktop size the whole window fits without page scroll', async ({ page }) => {
   await page.setViewportSize(SMALLEST_DESKTOP)
   const overflow = await page.evaluate(() => ({
@@ -358,6 +753,23 @@ test('at the smallest desktop size the whole window fits without page scroll', a
   }))
   expect(overflow).toEqual({ x: 0, y: 0 })
   await expect(status(page)).toBeInViewport()
+})
+
+test('at the smallest desktop size the header stays one row: the branch its note names is cut short, the words are not', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  const note = header(page).getByTestId('header-sync')
+  await expect(note).toHaveText('↑2 vs origin/feature/stock-reservations')
+  await expect(note).toHaveAttribute('title', '↑2 vs origin/feature/stock-reservations')
+
+  // One row: Push is beside the checked-out branch, not on a row of its own under it.
+  const branch = (await header(page).getByTestId('header-branch').boundingBox())!
+  const push = (await header(page).getByRole('button', { name: 'Push' }).boundingBox())!
+  expect(push.y).toBeLessThan(branch.y + branch.height)
+
+  const named = note.getByTestId('header-sync-branch')
+  expect(await named.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  // Room for a few letters and the ellipsis, so it never reads as a stray character.
+  expect((await named.boundingBox())!.width).toBeGreaterThanOrEqual(20)
 })
 
 test('at the smallest desktop size the diff stays on screen and a long history scrolls inside its pane', async ({ page }) => {
@@ -590,7 +1002,7 @@ test.describe('merging', () => {
 
     await expect(status(page)).toHaveText(`Merged bugfix/sku-null-check into ${INTO} (1 commit)`)
     await expect(mergeDialog(page)).toBeHidden()
-    await expect(page.getByRole('button', { name: new RegExp(`Merge branch 'bugfix/sku-null-check' into ${INTO}`) })).toBeVisible()
+    await expect(page.getByRole('option', { name: new RegExp(`Merge branch 'bugfix/sku-null-check' into ${INTO}`) })).toBeVisible()
   })
 
   test('a branch with nothing new says so and can’t be merged; Esc closes the dialog', async ({ page }) => {
@@ -650,7 +1062,7 @@ test.describe('merging', () => {
     await expect(status(page)).toHaveText(`Merged main into ${INTO} (2 commits)`)
     await expect(resolver(page)).toBeHidden()
     await expect(sidebar(page)).toBeVisible()
-    await expect(page.getByRole('button', { name: new RegExp(`Merge branch 'main' into ${INTO}`) })).toBeVisible()
+    await expect(page.getByRole('option', { name: new RegExp(`Merge branch 'main' into ${INTO}`) })).toBeVisible()
   })
 
   test('ribbons are drawn from each changed side to the result', async ({ page }) => {

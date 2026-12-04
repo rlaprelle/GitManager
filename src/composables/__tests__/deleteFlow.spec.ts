@@ -431,7 +431,7 @@ describe('deleting a branch a saved merge is about', () => {
 
   it('takes a name two branches share to mean the local one, as the merge does', async () => {
     const repositories = samples((inventory) => {
-      inventory.localBranches.push({ name: 'origin/release/2.4', ahead: 0, behind: 0, tipHash: '2d6e914' })
+      inventory.localBranches.push({ name: 'origin/release/2.4', ahead: 0, behind: 0, tipHash: '2d6e914', upstream: null })
       inventory.mergeConflicts = { ...inventory.mergeConflicts, 'origin/release/2.4': inventory.mergeConflicts!['main']! }
     })
     const gm = await loaded(new MockGitDataSource(repositories))

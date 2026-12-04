@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
+import type { LocalBranch, TrackedBranch } from '@/types/git'
 import BranchList from '../BranchList.vue'
 
 const inventory = sampleRepositories[0]!
@@ -10,6 +11,7 @@ function mountList(selectedBranch: string | null = 'feature/stock-reservations',
     props: {
       localBranches: inventory.localBranches,
       remoteBranches: inventory.remoteBranches,
+      remotes: ['origin'],
       currentBranch: 'feature/stock-reservations',
       selectedBranch,
       checkoutableRemotes: ['origin/release/2.4'],
@@ -22,9 +24,9 @@ function branchButton(wrapper: ReturnType<typeof mountList>, name: string) {
   return wrapper.findAll('button[aria-pressed]').find((b) => b.text().includes(name) && !b.text().includes(`origin/${name}`))!
 }
 
-/** A branch's own button, found by the name's tooltip (the button's text also holds HEAD, sync state and hash). */
+/** A branch's own button, found by the name it shows (the button's text also holds HEAD, sync state and hash). */
 const rowOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
-  wrapper.findAll('button[aria-pressed]').find((b) => b.find(`[title="${name}"]`).exists())!
+  wrapper.findAll<HTMLButtonElement>('button[aria-pressed]').find((b) => b.get('span.font-mono').text() === name)!
 
 const checkoutButtons = (wrapper: ReturnType<typeof mountList>) =>
   wrapper.findAll('button').filter((b) => ['Checkout', 'Switching…'].includes(b.text()))
@@ -122,6 +124,89 @@ describe('BranchList', () => {
     const current = branchButton(mountList(), 'feature/stock-reservations')
     expect(current.text()).toContain('HEAD')
     expect(current.text()).toContain('↑2')
+  })
+
+  describe('what a local branch tracks', () => {
+    const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
+    const local = (name: string, upstream: TrackedBranch | null, ahead = 0): LocalBranch => ({
+      name,
+      ahead,
+      behind: 0,
+      tipHash: 'a1b2c3d4e5f6',
+      upstream,
+    })
+
+    /** A list of one local branch, in a repository with these remote branches and remotes. */
+    function rowFor(branch: LocalBranch, remoteBranches: string[], remotes: string[]) {
+      const wrapper = mountList(null, {
+        localBranches: [branch],
+        remoteBranches: remoteBranches.map((name) => ({ name, tipHash: 'b2' })),
+        remotes,
+        currentBranch: 'main',
+      })
+      return rowOf(wrapper, branch.name)
+    }
+
+    const words = (row: ReturnType<typeof rowFor>) => row.find('[data-testid="branch-tracking"]')
+    const sentence = (row: ReturnType<typeof rowFor>) => row.find('.sr-only')
+
+    it('says nothing more of a branch that tracks its own name on the usual remote: its counts, as before', () => {
+      const row = rowFor(local('topic', onRemote('origin/topic'), 2), ['origin/topic'], ['origin'])
+      expect(words(row).exists()).toBe(false)
+      expect(sentence(row).exists()).toBe(false)
+      expect(row.attributes('title')).toBeUndefined()
+      expect(row.text()).toContain('↑2')
+    })
+
+    it('marks a branch that tracks nothing as local only, quietly, beside its name where there is room', () => {
+      const row = rowFor(local('topic', null), ['origin/main'], ['origin'])
+      expect(words(row).text()).toBe('local only')
+      expect(words(row).classes()).toContain('text-gm-muted')
+      // Not a line of its own: it only goes under the name where the two don't fit side by side (checked in Playwright).
+      expect(words(row).classes()).not.toContain('basis-full')
+    })
+
+    it('marks a branch whose remote branch was deleted, in the warning colour', () => {
+      const row = rowFor(local('topic', onRemote('origin/topic', true)), ['origin/main'], ['origin'])
+      expect(words(row).text()).toBe('remote deleted')
+      expect(words(row).classes()).toContain('text-gm-warn')
+      expect(words(row).classes()).not.toContain('text-gm-muted')
+    })
+
+    it('names what a branch tracks on a second line when that isn’t the usual branch, and keeps its counts', () => {
+      const row = rowFor(local('topic', onRemote('team/main'), 2), ['origin/main', 'team/main'], ['origin', 'team'])
+      expect(words(row).text()).toBe('tracks team/main')
+      expect(words(row).classes()).toContain('basis-full')
+      expect(row.text()).toContain('↑2')
+    })
+
+    it('says a branch isn’t tracking the branch of its name on the usual remote, which isn’t local only', () => {
+      const row = rowFor(local('topic', null), ['origin/topic'], ['origin'])
+      expect(words(row).text()).toBe('not tracking origin/topic')
+      expect(row.text()).not.toContain('local only')
+    })
+
+    it('marks no branch in a repository with no remote', () => {
+      const row = rowFor(local('topic', null), [], [])
+      expect(words(row).exists()).toBe(false)
+      expect(sentence(row).exists()).toBe(false)
+    })
+
+    it('gives the words as a whole sentence in the row’s tooltip and its name, where the words themselves are left out', () => {
+      const said = 'This branch is local only: it tracks no branch on a remote'
+      const row = rowFor(local('topic', null), ['origin/main'], ['origin'])
+      // The row's tooltip is the name, which may be cut short, then the sentence; the name has none of its
+      // own, which would be the one shown over the name and hide the sentence there.
+      expect(row.attributes('title')).toBe(`topic\n${said}`)
+      expect(row.get('span.font-mono').attributes('title')).toBeUndefined()
+      expect(sentence(row).text()).toBe(said)
+      expect(words(row).attributes('aria-hidden')).toBe('true')
+
+      const elsewhere = rowFor(local('topic', onRemote('team/main')), ['team/main'], ['origin', 'team'])
+      expect(elsewhere.attributes('title')).toBe('topic\nThis branch tracks team/main')
+      expect(sentence(elsewhere).text()).toBe('This branch tracks team/main')
+      expect(words(elsewhere).attributes('aria-hidden')).toBe('true')
+    })
   })
 
   it('offers Checkout only for a selected local branch that is not checked out', () => {
@@ -228,9 +313,107 @@ describe('BranchList’s New branch button', () => {
 describe('BranchList with no branches yet', () => {
   it('leaves out the Local and Remote headings when there is nothing under them', () => {
     const wrapper = mount(BranchList, {
-      props: { localBranches: [], remoteBranches: [], currentBranch: 'main', selectedBranch: 'main' },
+      props: { localBranches: [], remoteBranches: [], remotes: [], currentBranch: 'main', selectedBranch: 'main' },
     })
     expect(wrapper.text()).not.toContain('Local')
     expect(wrapper.text()).not.toContain('Remote')
+  })
+})
+
+describe('BranchList with the keyboard', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  /** Mounted in the document, where focus is real. */
+  const mountInDocument = (selectedBranch: string | null = 'feature/stock-reservations', props: Record<string, unknown> = {}) =>
+    mount(BranchList, {
+      props: {
+        localBranches: inventory.localBranches,
+        remoteBranches: inventory.remoteBranches,
+        remotes: ['origin'],
+        currentBranch: 'feature/stock-reservations',
+        selectedBranch,
+        checkoutableRemotes: ['origin/release/2.4'],
+        ...props,
+      },
+      attachTo: document.body,
+    })
+
+  /** The buttons Tab stops at among the branches, each by what it is: a branch's name, Checkout, or its label. */
+  const tabStops = (wrapper: ReturnType<typeof mountList>) =>
+    wrapper
+      .findAll('[role="grid"] button')
+      .filter((button) => button.attributes('tabindex') === '0')
+      .map((button) => {
+        const name = button.find('span.font-mono')
+        return button.attributes('aria-label') ?? (name.exists() ? name.text() : button.text())
+      })
+  const focusedText = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim()
+
+  it('is a grid under each heading, a row for each branch, with a cell for each of the row’s buttons', () => {
+    const wrapper = mountList('main')
+    const grids = wrapper.findAll('[role="grid"]')
+    expect(grids.map((grid) => grid.attributes('aria-label'))).toEqual(['Local branches', 'Remote branches'])
+    expect(grids.map((grid) => grid.findAll('[role="row"]').length)).toEqual([3, 4])
+
+    const cellsOf = (name: string) => rowOf(wrapper, name).element.closest('[role="row"]')!.querySelectorAll('[role="gridcell"] > button')
+    // The selected branch has Checkout and Delete beside its own button; another has its own button alone.
+    expect(cellsOf('main')).toHaveLength(3)
+    expect(cellsOf('bugfix/sku-null-check')).toHaveLength(1)
+    expect(wrapper.findAll('[role="row"] > :not([role="gridcell"])')).toHaveLength(0)
+  })
+
+  it('is one Tab stop for both kinds of branch: the selected branch and its buttons', () => {
+    expect(tabStops(mountList('main'))).toEqual(['main', 'Checkout', 'Delete main'])
+    expect(tabStops(mountList('origin/release/2.4'))).toEqual(['origin/release/2.4', 'Checkout', 'Delete origin/release/2.4'])
+  })
+
+  it('makes the first branch the Tab stop when none is selected, or the selected one isn’t listed', () => {
+    expect(tabStops(mountList(null))).toEqual(['feature/stock-reservations'])
+    expect(tabStops(mountList('gone-since'))).toEqual(['feature/stock-reservations'])
+  })
+
+  it('moves between branches with the arrow keys, asking for each to be selected', async () => {
+    const wrapper = mountInDocument()
+    await rowOf(wrapper, 'feature/stock-reservations').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('move')).toEqual([['main']])
+    expect(document.activeElement).toBe(rowOf(wrapper, 'main').element)
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
+  it('runs from the local branches into the remote ones: they are one list for the keys', async () => {
+    const wrapper = mountInDocument('bugfix/sku-null-check')
+    await rowOf(wrapper, 'bugfix/sku-null-check').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('move')).toEqual([['origin/main']])
+    expect(document.activeElement).toBe(rowOf(wrapper, 'origin/main').element)
+
+    await rowOf(wrapper, 'origin/main').trigger('keydown', { key: 'End' })
+    await rowOf(wrapper, 'origin/release/2.4').trigger('keydown', { key: 'Home' })
+    expect(wrapper.emitted('move')).toEqual([['origin/main'], ['origin/release/2.4'], ['feature/stock-reservations']])
+  })
+
+  it('goes along the selected branch’s row with Right and Left: Checkout, then Delete', async () => {
+    const wrapper = mountInDocument('main')
+    rowOf(wrapper, 'main').element.focus()
+    await rowOf(wrapper, 'main').trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedText()).toBe('Checkout')
+    await checkoutButtons(wrapper)[0]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedText()).toBe('Delete main')
+    await wrapper.get('button[aria-label="Delete main"]').trigger('keydown', { key: 'ArrowLeft' })
+    expect(focusedText()).toBe('Checkout')
+    expect(wrapper.emitted('move')).toBeUndefined()
+  })
+
+  it('reaches the bin of the checked-out branch, which says why it stays, but not a button an operation has disabled', async () => {
+    const wrapper = mountInDocument('feature/stock-reservations')
+    rowOf(wrapper, 'feature/stock-reservations').element.focus()
+    await rowOf(wrapper, 'feature/stock-reservations').trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedText()).toBe('Delete feature/stock-reservations')
+
+    const busy = mountInDocument('main', { busy: true })
+    rowOf(busy, 'main').element.focus()
+    await rowOf(busy, 'main').trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(rowOf(busy, 'main').element)
   })
 })

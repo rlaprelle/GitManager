@@ -5,7 +5,7 @@
 # on Linux too: the app is Windows-only, its Windows-only tests are skipped elsewhere, and processTree.ts's
 # taskkill line is covered only there, so the Windows run is the one that counts.
 #
-# The job's name is the required check in .github/branch-protection/*.json: rename it there too, or
+# The job's name is a required check in .github/branch-protection/*.json: rename it there too, or
 # every pull request waits for a check that never reports.
 name: Unit tests
 

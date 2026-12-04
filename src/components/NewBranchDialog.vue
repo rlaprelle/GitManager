@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { BranchStart, Branches, Commit, CreateBranchRequest } from '@/types/git'
+import type { BranchStart, BranchLists, Commit, CreateBranchRequest } from '@/types/git'
 import { shortHash } from '@/lib/format'
 import { branchNameProblem } from '@/lib/newBranch'
 import GmIcon from './GmIcon.vue'
@@ -12,7 +12,7 @@ const props = defineProps<{
   /** Why the last attempt failed. */
   error: string | null
   /** The repository's branches: the ones a branch can start from, and the names already taken. */
-  branches: Branches
+  branches: BranchLists
   /** The history on screen: the commits a branch can start from. */
   commits: Commit[]
   /** The checked-out branch, the default start; '' when HEAD is detached. */

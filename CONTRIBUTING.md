@@ -59,9 +59,15 @@ npm run test:e2e
 npm run test:e2e:app
 ```
 
-Pull requests run only the first two. The Playwright suites otherwise wait until a release, so run them yourself. If you changed how something looks, look at it in the app too.
+A pull request runs the same four, on Windows, and can't merge until they pass. Run them yourself first: it is quicker than waiting for a check to fail. If you changed how something looks, look at it in the app too.
 
 A failing test gets fixed, even if it was failing before you started.
+
+**A test that fails only now and then** still fails its check, because nothing is retried:
+
+1. Re-run the failed job once, by hand, to tell a flake from a break. (If you can't, ask the maintainer to.) If it fails again, it is a break.
+2. If it passes the second time, open an issue labelled `bug` before the pull request merges. Name the test and link the failed run, which keeps the test's trace.
+3. The flake is fixed within the sprint it appeared in. A test is never skipped, and never given retries, to get a pull request through.
 
 ### 5. Open a pull request into `dev`
 
@@ -75,7 +81,7 @@ If it finishes an issue, put `Closes #12` in a **commit message**. The issue sta
 
 ## Review and merge
 
-1. **Checks.** *Unit tests under coverage* and *Typecheck* must pass. If you're new here, they wait until the maintainer lets them run.
+1. **Checks.** All four must pass: *Unit tests under coverage*, *Typecheck*, *Browser acceptance tests* and *Desktop acceptance tests*. If you're new here, they wait until the maintainer lets them run. A failed acceptance check keeps its report, traces and screenshots: open the failed run from the pull request, and download the artifact at the bottom of the run's summary. `npx playwright show-report` on the unpacked `playwright-report` folder opens it, traces included.
 2. **Review.** Only the maintainer can merge. Comments and reviews from anyone else are welcome, but don't count as approval.
 3. **Changes.** Push new commits rather than rewriting ones already reviewed, and resolve each conversation once it's dealt with. If your branch conflicts with `dev`, merge `upstream/dev` into it.
 4. **Merge.** The maintainer merges with a merge commit, so your commits go into the history as they are: give each one a message that says what it does. Afterwards you can delete your branch.
@@ -124,3 +130,37 @@ git log --oneline v1.2.16..origin/main   # with the newest release's tag; nothin
    ```powershell
    git push -u origin hotfix/short-name-to-dev
    ```
+
+## Dependency updates
+
+This part is for the maintainer. README's [Dependency updates](README.md#dependency-updates) has the settings behind it.
+
+### New versions
+
+Dependabot opens pull requests into `dev`, on Mondays:
+
+- **Minor and patch versions** arrive together: one pull request for the npm packages, and one for the GitHub Actions.
+- **A major version** gets a pull request of its own. For an npm package it comes three weeks after the release, so that the first patch releases are in.
+- **Packages held back on purpose** get none. `.github/dependabot.yml` lists them, each with the condition for letting it go.
+
+Each one runs the same four checks as any other pull request: merge it when they pass. One that fails is a change like any other. Close it, and make the update by hand on a branch off `dev`, with whatever the new version needs.
+
+### A known vulnerability
+
+It arrives as a Dependabot alert, the day it is published, with no pull request: the fix is made by hand. Where it starts depends on whether the installer ships the package:
+
+- **Shipped:** Electron itself, and what the build bundles into `out/`: `vue`, `electron-updater`, the two fonts, and the packages those bring with them. The fix is a [hotfix](#hotfixes), off `main`.
+- **Tooling:** every other package (the build, the tests, the installer's builder). The fix goes on a branch off `dev`, like any change.
+
+`npm ls <package>` shows which packages bring an indirect one in, and so which of the two it is.
+
+For a package that `package.json` names, raise its version there. For an indirect one, `npm update <package>` moves it as far as the packages that use it allow, and changes only `package-lock.json`. If none of the versions they allow has the fix, an `overrides` entry in `package.json` forces one that does. `npm audit` then says whether the fix is in.
+
+An override is a debt: it puts a package under code that never asked for that version, and nothing says when it has stopped being needed. So check by hand what uses the package (for the installer's builder, `npm run dist`). And whenever a pull request raises one of the packages that use it, try without the entry: delete it, run `npm install`, and keep the deletion if `npm audit` lists nothing new. `tar` has one today: `electron-builder`'s packages ask for `tar` 7, and every 7 has a known vulnerability.
+
+### A major version of Electron
+
+It is taken every time, in the sprint its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
+
+1. **The installed build.** On the pull request's branch, run `npm run dist` and install what it leaves in `release\`. It replaces the copy you have installed, and uses the same list of repositories. Check that the app starts, opens a repository and shows its history, and that Ctrl+R and Ctrl+Shift+I do nothing. Being version `0.0.0-dev`, it soon offers to update to the newest release, which has the old Electron: leave **Restart now** alone until you have finished. Pressing it then puts the released app back.
+2. **The update.** The next release is the first with the new Electron. With the release before it installed, publish the new one and start the installed app: the status bar offers **Restart now**, and the app comes back as the new version.

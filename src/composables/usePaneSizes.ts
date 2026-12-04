@@ -7,7 +7,7 @@ export const PANE_SIZES_KEY = 'gm.paneSizes'
 /** The part of Web Storage this needs; tests pass an in-memory one. */
 export type PaneStorage = Pick<Storage, 'getItem' | 'setItem'>
 
-/** The custom property each pane's size is published as; the layout's CSS reads these. */
+/** The custom property each pane's size is set as; the layout's CSS reads these. */
 const CSS_VARIABLE: Record<Pane, string> = {
   sidebar: '--gm-sidebar-size',
   repositories: '--gm-repositories-size',

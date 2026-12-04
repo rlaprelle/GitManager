@@ -1,4 +1,4 @@
-import type { BranchStart, Branches } from '@/types/git'
+import type { BranchStart, BranchLists } from '@/types/git'
 import { localNameOf } from './checkout'
 import { pluralize, shortHash } from './format'
 import { splitRemoteBranch } from './refs'
@@ -42,12 +42,12 @@ function nestsWith(name: string, existing: string): boolean {
  * refused when a local branch has it; when a remote branch has it whole ('origin/main'), since a local
  * branch of that name would be taken for the remote one (the branch list, labels, and merging an
  * upstream all go by name); and when a remote branch has it after its remote ('origin/feature/x' for
- * 'feature/x'): Push would publish a local twin that doesn't track the remote branch onto it (or be
+ * 'feature/x'): Push would send a local twin that doesn't track the remote branch onto it (or be
  * refused), and Checkout on the remote branch is the way to work on it. A data source passes `remotes`,
  * the remotes' real names, since one may hold a slash ('team/sub'); the dialog, which is told only the
  * branches, leaves it out and takes the first segment, as elsewhere in the UI (`splitRemoteBranch`).
  */
-export function branchNameProblem(name: string, branches: Branches, remotes?: string[]): string | null {
+export function branchNameProblem(name: string, branches: BranchLists, remotes?: string[]): string | null {
   if (name === '') return 'Enter a name for the branch'
   const broken = NAME_RULES.find((rule) => rule.breaks(name))
   if (broken) return `"${name}" can’t be a branch name: ${broken.reason}`
