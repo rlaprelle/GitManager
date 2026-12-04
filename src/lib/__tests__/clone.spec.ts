@@ -31,6 +31,9 @@ describe('cloneUrlProblem', () => {
       'file:///C:/repos/tools.git',
       'git@github.com:rlaprelle/GitManager.git',
       'host.example:team/repo',
+      'host:path',
+      'user.name@my-host.example:repo.git',
+      'ssh://git@my-host.example/team/api.git',
     ]) {
       expect(cloneUrlProblem(url), url).toBeNull()
     }
@@ -38,6 +41,11 @@ describe('cloneUrlProblem', () => {
 
   it('refuses what git could read as an option, or run as a command', () => {
     expect(cloneUrlProblem('--upload-pack=calc.exe')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('-u:foo')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('--config:x')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('-x@host:repo.git')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('ssh://-oProxyCommand=calc/repo.git')).toMatch(/isn’t a repository URL/)
+    expect(cloneUrlProblem('ssh://-u@host/repo.git')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('ext::sh -c touch% /tmp/pwned')).toMatch(/isn’t a repository URL/)
     expect(cloneUrlProblem('fd::17')).toMatch(/isn’t a repository URL/)
   })

@@ -11,9 +11,18 @@ export function repositoryNameFromUrl(url: string): string {
   return last.replace(/\.git$/i, '')
 }
 
-const URL_WITH_SCHEME = /^(https?|ssh|git|file):\/\/[^\s/][^\s]*$|^file:\/\/\/[^\s]+$/i
-/** `[user@]host:path`, git's scp-like form. A one-letter host would be a Windows drive (`C:\repos`). */
-const SCP_LIKE = /^([\w.-]+@)?[\w-][\w.-]+:(?![\\/])[^\s]+$/
+/**
+ * `scheme://[user@]host/path`. Neither the user nor the host may start with `-`: ssh would read
+ * either as an option (`ssh://-oProxyCommand=…`). `(?!-)` refuses a host starting with one, and
+ * `(?![^\s/]*@-)` a user (anything before the first `/` with `-` right after an `@`).
+ */
+const URL_WITH_SCHEME = /^(https?|ssh|git|file):\/\/(?!-)(?![^\s/]*@-)[^\s/][^\s]*$|^file:\/\/\/[^\s]+$/i
+/**
+ * `[user@]host:path`, git's scp-like form. The user and the host each start with a word character,
+ * never `-` (a dash inside either is fine), so nothing here can read as an option. A one-letter
+ * host would be a Windows drive (`C:\repos`).
+ */
+const SCP_LIKE = /^([\w.][\w.-]*@)?\w[\w.-]+:(?![\\/])[^\s]+$/
 
 /**
  * Why git shouldn't be given this URL, or null if it may. Only transports that fetch a repository:
