@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
 import type { LocalBranch, TrackedBranch } from '@/types/git'
@@ -26,7 +26,7 @@ function branchButton(wrapper: ReturnType<typeof mountList>, name: string) {
 
 /** A branch's own button, found by the name's tooltip (the button's text also holds HEAD, sync state and hash). */
 const rowOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
-  wrapper.findAll('button[aria-pressed]').find((b) => b.find(`[title="${name}"]`).exists())!
+  wrapper.findAll<HTMLButtonElement>('button[aria-pressed]').find((b) => b.find(`[title="${name}"]`).exists())!
 
 const checkoutButtons = (wrapper: ReturnType<typeof mountList>) =>
   wrapper.findAll('button').filter((b) => ['Checkout', 'Switching…'].includes(b.text()))
@@ -314,5 +314,103 @@ describe('BranchList with no branches yet', () => {
     })
     expect(wrapper.text()).not.toContain('Local')
     expect(wrapper.text()).not.toContain('Remote')
+  })
+})
+
+describe('BranchList with the keyboard', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  /** Mounted in the document, where focus is real. */
+  const mountInDocument = (selectedBranch: string | null = 'feature/stock-reservations', props: Record<string, unknown> = {}) =>
+    mount(BranchList, {
+      props: {
+        localBranches: inventory.localBranches,
+        remoteBranches: inventory.remoteBranches,
+        remotes: ['origin'],
+        currentBranch: 'feature/stock-reservations',
+        selectedBranch,
+        checkoutableRemotes: ['origin/release/2.4'],
+        ...props,
+      },
+      attachTo: document.body,
+    })
+
+  /** The buttons Tab stops at among the branches, each by what it is: a branch's name, Checkout, or its label. */
+  const tabStops = (wrapper: ReturnType<typeof mountList>) =>
+    wrapper
+      .findAll('[role="grid"] button')
+      .filter((button) => (button.attributes('tabindex') ?? '0') === '0')
+      .map((button) => {
+        const name = button.find('span.font-mono')
+        return button.attributes('aria-label') ?? (name.exists() ? name.text() : button.text())
+      })
+  const focusedText = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim()
+
+  it('is a grid under each heading, a row for each branch, with a cell for each of the row’s buttons', () => {
+    const wrapper = mountList('main')
+    const grids = wrapper.findAll('[role="grid"]')
+    expect(grids.map((grid) => grid.attributes('aria-label'))).toEqual(['Local branches', 'Remote branches'])
+    expect(grids.map((grid) => grid.findAll('[role="row"]').length)).toEqual([3, 4])
+
+    const cellsOf = (name: string) => rowOf(wrapper, name).element.closest('[role="row"]')!.querySelectorAll('[role="gridcell"] > button')
+    // The selected branch has Checkout and Delete beside its own button; another has its own button alone.
+    expect(cellsOf('main')).toHaveLength(3)
+    expect(cellsOf('bugfix/sku-null-check')).toHaveLength(1)
+    expect(wrapper.findAll('[role="row"] > :not([role="gridcell"])')).toHaveLength(0)
+  })
+
+  it('is one Tab stop for both kinds of branch: the selected branch and its buttons', () => {
+    expect(tabStops(mountList('main'))).toEqual(['main', 'Checkout', 'Delete main'])
+    expect(tabStops(mountList('origin/release/2.4'))).toEqual(['origin/release/2.4', 'Checkout', 'Delete origin/release/2.4'])
+  })
+
+  it('makes the first branch the Tab stop when none is selected, or the selected one isn’t listed', () => {
+    expect(tabStops(mountList(null))).toEqual(['feature/stock-reservations'])
+    expect(tabStops(mountList('gone-since'))).toEqual(['feature/stock-reservations'])
+  })
+
+  it('moves between branches with the arrow keys, asking for each to be selected', async () => {
+    const wrapper = mountInDocument()
+    await rowOf(wrapper, 'feature/stock-reservations').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('move')).toEqual([['main']])
+    expect(document.activeElement).toBe(rowOf(wrapper, 'main').element)
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
+  it('runs from the local branches into the remote ones: they are one list for the keys', async () => {
+    const wrapper = mountInDocument('bugfix/sku-null-check')
+    await rowOf(wrapper, 'bugfix/sku-null-check').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('move')).toEqual([['origin/main']])
+    expect(document.activeElement).toBe(rowOf(wrapper, 'origin/main').element)
+
+    await rowOf(wrapper, 'origin/main').trigger('keydown', { key: 'End' })
+    await rowOf(wrapper, 'origin/release/2.4').trigger('keydown', { key: 'Home' })
+    expect(wrapper.emitted('move')).toEqual([['origin/main'], ['origin/release/2.4'], ['feature/stock-reservations']])
+  })
+
+  it('goes along the selected branch’s row with Right and Left: Checkout, then Delete', async () => {
+    const wrapper = mountInDocument('main')
+    rowOf(wrapper, 'main').element.focus()
+    await rowOf(wrapper, 'main').trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedText()).toBe('Checkout')
+    await checkoutButtons(wrapper)[0]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedText()).toBe('Delete main')
+    await wrapper.get('button[aria-label="Delete main"]').trigger('keydown', { key: 'ArrowLeft' })
+    expect(focusedText()).toBe('Checkout')
+    expect(wrapper.emitted('move')).toBeUndefined()
+  })
+
+  it('reaches the bin of the checked-out branch, which says why it stays, but not a button an operation has disabled', async () => {
+    const wrapper = mountInDocument('feature/stock-reservations')
+    rowOf(wrapper, 'feature/stock-reservations').element.focus()
+    await rowOf(wrapper, 'feature/stock-reservations').trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedText()).toBe('Delete feature/stock-reservations')
+
+    const busy = mountInDocument('main', { busy: true })
+    rowOf(busy, 'main').element.focus()
+    await rowOf(busy, 'main').trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(rowOf(busy, 'main').element)
   })
 })

@@ -34,15 +34,22 @@ export type DiffMode = 'git' | 'simple'
 export const HISTORY_LIMIT = 200
 
 /**
- * How long the arrow keys must rest on a commit or a file before it is read: long enough that a key held
- * down, which repeats some thirty times a second, reads none of the rows it passes, and short enough that
- * a single press doesn't feel held back. (A held key reads two rows, not one: the first, because a keyboard
- * waits longer than this before it starts to repeat, and the one it stops on.)
+ * How long the arrow keys must rest on a commit, a file or a branch before it is read: long enough that a
+ * key held down, which repeats some thirty times a second, reads none of the rows it passes, and short
+ * enough that a single press doesn't feel held back. (A held key reads two rows, not one: the first,
+ * because a keyboard waits longer than this before it starts to repeat, and the one it stops on.)
  */
 export const KEYS_REST_MS = 100
 
-/** When a selection's load starts: at once (a click), or once the arrow keys have rested on it. */
-type LoadTiming = 'at-once' | 'when-keys-stop'
+/**
+ * How long they must rest on a repository before it is opened. Longer, because opening one is the most
+ * there is to read and replaces the whole screen: at a third of a second, tapping past several
+ * repositories, a press at a time, opens only the one the keys stop on.
+ */
+export const REPOSITORY_KEYS_REST_MS = 330
+
+/** For a click, which is read at once: no rest at all. */
+const AT_ONCE = 0
 
 /** A changed file whose diff has no lines: git shows none for a binary file, an empty one, or a move without edits. */
 export const NO_TEXT_CHANGES = 'No text changes to show: a binary file, an empty one, or moved without edits'
@@ -251,7 +258,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   /** Loads branches and history, then opens the newest commit. */
-  async function openRepository(repo: Repository): Promise<void> {
+  async function openRepository(repo: Repository, restMs = AT_ONCE): Promise<void> {
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
     pendingCheckout.value = null
@@ -263,9 +270,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     filesLoad.clear()
     diffLoad.clear()
     const [, historyLoaded] = await Promise.all([
-      branchesLoad.run(() => source.getBranches(repo.id), reportFailure('branches')),
-      historyLoad.run(() => source.getHistory(repo.id, historyLimit.value), reportFailure('history')),
-      unfinishedLoad.run(() => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
+      start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
+      start(historyLoad, restMs, () => source.getHistory(repo.id, historyLimit.value), reportFailure('history')),
+      start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
     ])
     if (!historyLoaded) return
     // A branch picked while the history was loading had no commits to jump to yet: jump now.
@@ -288,34 +295,37 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /**
    * Loads the selected commit's files, then the selected file's diff. The files pane says it is loading
-   * at once; with `'when-keys-stop'` the commit is read only if it is still the selected one once the
-   * arrow keys have rested, so a key held down through fifty commits doesn't read the ones it passes.
+   * at once; with a rest, the commit is read only if it is still the selected one once the arrow keys
+   * have rested that long, so a key held down through fifty commits doesn't read the ones it passes.
    */
-  async function openCommit(timing: LoadTiming = 'at-once'): Promise<void> {
+  async function openCommit(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
     const target = commit.value
     if (!repo || !target) return
     diffLoad.clear()
     const filesLoaded = await start(
       filesLoad,
-      timing,
+      restMs,
       () => source.getCommitFiles(repo.id, target.hash),
       reportFailure('changed files'),
     )
     if (filesLoaded) await openFile()
   }
 
-  async function openFile(timing: LoadTiming = 'at-once'): Promise<void> {
+  async function openFile(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
     const target = commit.value
     const changed = file.value
     if (!repo || !target || !changed) return
-    await start(diffLoad, timing, () => source.getFileDiff(repo.id, target.hash, changed.path), reportFailure('diff'))
+    await start(diffLoad, restMs, () => source.getFileDiff(repo.id, target.hash, changed.path), reportFailure('diff'))
   }
 
-  /** Starts a load that replaces what an area shows: now, or once the arrow keys have stopped. */
-  function start<T>(area: LatestLoad<T>, timing: LoadTiming, load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
-    return timing === 'at-once' ? area.run(load, onError) : area.runAfter(KEYS_REST_MS, load, onError)
+  /**
+   * Starts a load that replaces what an area shows: at once, or when the arrow keys have rested for
+   * `restMs` on what they selected. Either way the area empties and says it is loading straight away.
+   */
+  function start<T>(area: LatestLoad<T>, restMs: number, load: () => Promise<T>, onError: (error: unknown) => void): Promise<boolean> {
+    return restMs === AT_ONCE ? area.run(load, onError) : area.runAfter(restMs, load, onError)
   }
 
   // ---- selection ----
@@ -326,6 +336,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     compareOpen.value = false
   }
 
+  /** A repository was clicked: it is opened at once, whatever state its row says it is in. */
   async function selectRepository(id: string): Promise<void> {
     const repo = repositories.value.find((r) => r.id === id)
     if (!repo) return
@@ -333,17 +344,39 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     await openRepository(repo)
   }
 
+  /**
+   * The arrow keys moved to a repository. It is the open one at once (the highlight, the header, the
+   * emptied panes), and is read when the keys stop. A repository whose row shows a problem is passed
+   * over: the keys rest on it, so that it can be removed, but opening it is for a click or Enter to try.
+   */
+  async function moveToRepository(id: string): Promise<void> {
+    const repo = repositories.value.find((r) => r.id === id)
+    if (!repo || repo.problem) return
+    report.info(`Opened ${repo.name}`)
+    await openRepository(repo, REPOSITORY_KEYS_REST_MS)
+  }
+
+  /** A branch was clicked: it is selected, and its newest commit read at once. */
   async function selectBranch(name: string): Promise<void> {
+    await showBranch(name, AT_ONCE)
+  }
+
+  /** The arrow keys moved to a branch: selected at once, its newest commit read when the keys stop. */
+  async function moveToBranch(name: string): Promise<void> {
+    await showBranch(name, KEYS_REST_MS)
+  }
+
+  async function showBranch(name: string, restMs: number): Promise<void> {
     const tipHash = tipHashOf(name)
     selectedBranch.value = name
     resetCommitView(tipIndexOf(name))
     report.info(`Selected ${name} (tip ${tipHash ? shortHash(tipHash) : 'unknown'})`)
-    await openCommit()
+    await openCommit(restMs)
   }
 
   /** A commit was clicked: it is selected and read at once. */
   async function selectCommit(index: number): Promise<void> {
-    await showCommit(index, 'at-once')
+    await showCommit(index, AT_ONCE)
   }
 
   /**
@@ -351,15 +384,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * which commit is selected; its files and diff are read when the keys stop.
    */
   async function moveToCommit(index: number): Promise<void> {
-    await showCommit(index, 'when-keys-stop')
+    await showCommit(index, KEYS_REST_MS)
   }
 
-  async function showCommit(index: number, timing: LoadTiming): Promise<void> {
+  async function showCommit(index: number, restMs: number): Promise<void> {
     const target = commits.value[index]
     if (!target) return
     resetCommitView(index)
     report.info(`Viewing commit ${shortHash(target.hash)}`)
-    await openCommit(timing)
+    await openCommit(restMs)
   }
 
   /** A changed file was clicked: it is selected and its diff read at once. */
@@ -371,7 +404,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** The arrow keys moved to a changed file: selected at once, its diff read when the keys stop. */
   async function moveToFile(index: number): Promise<void> {
     selectedFileIndex.value = index
-    await openFile('when-keys-stop')
+    await openFile(KEYS_REST_MS)
   }
 
   function setDiffMode(mode: DiffMode): void {
@@ -1074,7 +1107,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     // actions
     load,
     selectRepository,
+    moveToRepository,
     selectBranch,
+    moveToBranch,
     selectCommit,
     moveToCommit,
     selectFile,

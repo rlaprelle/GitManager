@@ -6,7 +6,7 @@ import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { heldSource } from '@/composables/__tests__/heldSource'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
-import { KEYS_REST_MS } from '@/composables/useGitManager'
+import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
 import App from '../App.vue'
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
@@ -147,6 +147,42 @@ describe('App', () => {
       await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
       await flushPromises()
       expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+    })
+
+    it('an arrow key in the branches selects the next branch at once, and its newest commit is read when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await branchRow(wrapper, 'feature/stock-reservations').trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(branchRow(wrapper, 'main').attributes('aria-pressed')).toBe('true')
+      expect(statusText(wrapper)).toBe('Selected main (tip c81f5a3)')
+      // Checkout belongs to the branch the keys are on now.
+      expect(buttonByText(wrapper, 'Checkout').element.closest('[role="row"]')!.textContent).toContain('main')
+      expect(fileRows(wrapper)).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(fileRows(wrapper).length).toBeGreaterThan(0)
+    })
+
+    it('an arrow key in the repositories opens the next one: its name at once, its history when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await buttonByText(wrapper, 'inventory-service').trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
+      expect(statusText(wrapper)).toBe('Opened pricing-api')
+      expect(wrapper.text()).toContain('Loading history…')
+
+      // Long enough for a commit or a branch, not for a repository.
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Loading history…')
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS - KEYS_REST_MS)
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Loading history…')
+      expect(commitRows(wrapper).length).toBeGreaterThan(0)
     })
   })
 

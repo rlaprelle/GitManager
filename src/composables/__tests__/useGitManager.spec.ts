@@ -7,7 +7,7 @@ import type { SampleRepository } from '@/data/sampleTypes'
 import { noteText } from '@/lib/tracking'
 import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
-import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, useGitManager } from '../useGitManager'
+import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
 
 function manager(source: GitDataSource = new MockGitDataSource()) {
@@ -1610,10 +1610,19 @@ describe('useGitManager saying why Fetch, Pull and Push can’t run', () => {
 })
 
 describe('useGitManager following the arrow keys', () => {
-  /** The sample source, and what was read from it for a selection: a commit's files, or a file's diff. */
+  /**
+   * The sample source, and what was read from it for a selection: a commit's files or a file's diff
+   * (`read`), and the repositories whose history was asked for (`opened`).
+   */
   function recordingSource() {
     const source = new MockGitDataSource()
     const read: string[] = []
+    const opened: string[] = []
+    const getHistory = source.getHistory.bind(source)
+    source.getHistory = (repoId, limit) => {
+      opened.push(repoId)
+      return getHistory(repoId, limit)
+    }
     const getCommitFiles = source.getCommitFiles.bind(source)
     source.getCommitFiles = (repoId, hash) => {
       read.push(`files of ${hash}`)
@@ -1624,18 +1633,28 @@ describe('useGitManager following the arrow keys', () => {
       read.push(`diff of ${path}`)
       return getFileDiff(repoId, hash, path)
     }
-    return { source, read }
+    return { source, read, opened }
   }
 
-  /** A loaded manager, and the list of what it reads from here on. */
-  async function followingKeys() {
-    const { source, read } = recordingSource()
+  /** A loaded manager, and the lists of what it reads from here on. */
+  async function followingKeys(prepare: (source: MockGitDataSource) => void = () => {}) {
+    const { source, read, opened } = recordingSource()
+    prepare(source)
     const gm = await loadedManager(source)
     read.length = 0
-    return { gm, read }
+    opened.length = 0
+    return { gm, read, opened }
   }
 
   const keysRest = () => vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+  const keysRestOnRepository = () => vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS)
+
+  /** Lists the pricing repository as one whose folder has gone. */
+  function withPricingMissing(source: MockGitDataSource): void {
+    const listRepositories = source.listRepositories.bind(source)
+    source.listRepositories = async () =>
+      (await listRepositories()).map((repo) => (repo.id === 'pricing' ? { ...repo, problem: 'Folder not found' } : repo))
+  }
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -1770,6 +1789,125 @@ describe('useGitManager following the arrow keys', () => {
     expect(gm.status.value).toBe('Couldn’t load changed files: object file is empty')
     expect(gm.filesLoading.value).toBe(false)
     expect(gm.files.value).toEqual([])
+  })
+
+  it('moving to a branch selects it at once, as a click would, and reads its newest commit when the keys have rested', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToBranch('main')
+    expect(gm.selectedBranch.value).toBe('main')
+    expect(gm.commit.value?.hash).toBe('c81f5a3')
+    expect(gm.status.value).toBe('Selected main (tip c81f5a3)')
+    expect(gm.filesLoading.value).toBe(true)
+    expect(read).toEqual([])
+
+    await keysRest()
+    expect(read[0]).toBe('files of c81f5a3')
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('reads only the branch the keys stop on, and a clicked branch at once', async () => {
+    const { gm, read } = await followingKeys()
+    for (const branch of ['main', 'bugfix/sku-null-check', 'origin/release/2.4']) void gm.moveToBranch(branch)
+    await keysRest()
+    expect(read.filter((entry) => entry.startsWith('files of'))).toEqual(['files of e5d9a72'])
+
+    read.length = 0
+    void gm.moveToBranch('main')
+    await gm.selectBranch('bugfix/sku-null-check')
+    expect(read[0]).toBe('files of 2d6e914')
+    await keysRest()
+    expect(read).not.toContain('files of c81f5a3')
+    expect(gm.selectedBranch.value).toBe('bugfix/sku-null-check')
+  })
+
+  it('moving to a repository makes it the open one at once, and reads it when the keys have rested a third of a second', async () => {
+    const { gm, opened } = await followingKeys()
+    void gm.moveToRepository('storefront')
+    expect(gm.repository.value?.name).toBe('storefront-web')
+    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(gm.selectedBranch.value).toBe('develop')
+    expect(gm.historyLoading.value).toBe(true)
+    expect(gm.commits.value).toEqual([])
+    expect(gm.branches.value.local).toEqual([])
+
+    // The rest that is long enough for a commit is not long enough for a repository.
+    await keysRest()
+    expect(opened).toEqual([])
+    await vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS - KEYS_REST_MS - 1)
+    expect(opened).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(opened).toEqual(['storefront'])
+    expect(gm.historyLoading.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.branches.value.local.map((branch) => branch.name)).toContain('develop')
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('opens only the repository the keys stop on, however many they were tapped past', async () => {
+    const { gm, opened } = await followingKeys()
+    for (const id of ['pricing', 'storefront', 'buildtools']) {
+      void gm.moveToRepository(id)
+      // A tap at a time: slower than a held key, and still inside the time the keys must rest.
+      await vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS - 80)
+    }
+    expect(opened).toEqual([])
+    await keysRestOnRepository()
+    expect(opened).toEqual(['buildtools'])
+    expect(gm.repository.value?.name).toBe('build-tools')
+  })
+
+  it('a click on a repository while the keys rest opens it at once, and the one the keys were on never opens', async () => {
+    const { gm, opened } = await followingKeys()
+    void gm.moveToRepository('storefront')
+    await gm.selectRepository('pricing')
+    expect(opened).toEqual(['pricing'])
+    await keysRestOnRepository()
+    expect(opened).toEqual(['pricing'])
+    expect(gm.repository.value?.name).toBe('pricing-api')
+  })
+
+  it('passes over a repository whose row shows a problem, which a click still tries to open', async () => {
+    const { gm, opened } = await followingKeys(withPricingMissing)
+    await gm.moveToRepository('pricing')
+    await keysRestOnRepository()
+    expect(gm.repository.value?.name).toBe('inventory-service')
+    expect(gm.status.value).toBe('Ready')
+    expect(opened).toEqual([])
+
+    await gm.selectRepository('pricing')
+    expect(gm.repository.value?.name).toBe('pricing-api')
+    expect(gm.status.value).toBe('Opened pricing-api')
+    expect(opened).toEqual(['pricing'])
+  })
+
+  it('still opens the repository the keys were on before they came to rest on one that can’t be opened', async () => {
+    const { gm, opened } = await followingKeys(withPricingMissing)
+    void gm.moveToRepository('storefront')
+    void gm.moveToRepository('pricing')
+    await keysRestOnRepository()
+    // The highlight never left storefront-web, so that is what the screen must show.
+    expect(opened).toEqual(['storefront'])
+    expect(gm.repository.value?.name).toBe('storefront-web')
+  })
+
+  it('skips a refresh while the keys rest on a repository, as it does while one opens', async () => {
+    const { gm, opened } = await followingKeys()
+    void gm.moveToRepository('storefront')
+    await gm.refresh({ announce: true })
+    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(opened).toEqual([])
+
+    await keysRestOnRepository()
+    expect(opened).toEqual(['storefront'])
+  })
+
+  it('ignores a move to a repository that isn’t on the list', async () => {
+    const { gm, opened } = await followingKeys()
+    await gm.moveToRepository('no-such-repository')
+    await keysRestOnRepository()
+    expect(gm.repository.value?.name).toBe('inventory-service')
+    expect(opened).toEqual([])
   })
 })
 

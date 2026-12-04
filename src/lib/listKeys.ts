@@ -2,7 +2,7 @@
 // files, and the repository and branch lists. Written once, here, so that every list answers the same
 // keys in the same way; `useListKeys` is what moves the focus there.
 
-/** The row to stay on when a list has rows but none is selected or focused. */
+/** The row to stay on when a list has rows but none is selected or focused; the first stop of a row, likewise. */
 const FIRST_ROW = 0
 
 /** How many rows Page Up and Page Down move by where the rows can't be measured. */
@@ -52,6 +52,25 @@ export function rowAfterKey(key: string, { from, count, pageSize }: ListPosition
 export function rowsPerPage(viewHeight: number, rowHeight: number): number {
   if (viewHeight <= 0 || rowHeight <= 0) return DEFAULT_PAGE_SIZE
   return Math.max(1, Math.floor(viewHeight / rowHeight) - 1)
+}
+
+/**
+ * Which of a row's stops `key` moves to, or null when it isn't a key that moves along a row. A row's
+ * stops are what takes the focus in it, in order: the row's own button, then its further buttons
+ * (Checkout and Delete on a branch). Right and Left move by one and stay at the ends.
+ */
+export function stopAfterKey(key: string, { from, count }: { from: number; count: number }): number | null {
+  if (count <= 0) return null
+  const last = count - 1
+  const on = Math.min(Math.max(from, FIRST_ROW), last)
+  switch (key) {
+    case 'ArrowRight':
+      return Math.min(on + 1, last)
+    case 'ArrowLeft':
+      return Math.max(on - 1, FIRST_ROW)
+    default:
+      return null
+  }
 }
 
 /** The keys that press a row, doing what a click on it does. */

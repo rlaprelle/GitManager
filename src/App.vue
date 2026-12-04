@@ -88,7 +88,9 @@ const {
   diffMessage,
   load,
   selectRepository,
+  moveToRepository,
   selectBranch,
+  moveToBranch,
   selectCommit,
   moveToCommit,
   selectFile,
@@ -297,6 +299,7 @@ onUnmounted(() => {
             :selected-id="repository.id"
             :can-clone="canClone"
             @select="selectRepository"
+            @move="moveToRepository"
             @add="addRepository"
             @clone="openCloneDialog"
             @remove="removeRepository"
@@ -324,6 +327,7 @@ onUnmounted(() => {
             :can-create-branch="canCreateBranch"
             :can-delete="canDelete"
             @select="selectBranch"
+            @move="moveToBranch"
             @checkout="checkoutBranch"
             @checkout-remote="checkoutRemoteBranch"
             @new-branch="openNewBranchDialog"

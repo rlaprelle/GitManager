@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PAGE_SIZE, isPressKey, rowAfterKey, rowsPerPage } from '../listKeys'
+import { DEFAULT_PAGE_SIZE, isPressKey, rowAfterKey, rowsPerPage, stopAfterKey } from '../listKeys'
 
 /** A list of ten rows, five to a page, with the keys on `from`. */
 const from = (row: number) => ({ from: row, count: 10, pageSize: 5 })
@@ -74,5 +74,36 @@ describe('isPressKey', () => {
     expect(isPressKey('Enter')).toBe(true)
     expect(isPressKey(' ')).toBe(true)
     for (const key of ['ArrowDown', 'Tab', 'a', 'Escape']) expect(isPressKey(key), key).toBe(false)
+  })
+})
+
+describe('stopAfterKey', () => {
+  /** A row with three stops (its own button, Checkout and Delete), with the keys on `stop`. */
+  const on = (stop: number) => ({ from: stop, count: 3 })
+
+  it('moves along the row with Right and Left', () => {
+    expect(stopAfterKey('ArrowRight', on(0))).toBe(1)
+    expect(stopAfterKey('ArrowRight', on(1))).toBe(2)
+    expect(stopAfterKey('ArrowLeft', on(2))).toBe(1)
+  })
+
+  it('stays at either end of the row', () => {
+    expect(stopAfterKey('ArrowRight', on(2))).toBe(2)
+    expect(stopAfterKey('ArrowLeft', on(0))).toBe(0)
+  })
+
+  it('leaves every other key alone, the keys that move between rows among them', () => {
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' ', 'Tab', 'a']) {
+      expect(stopAfterKey(key, on(1)), key).toBeNull()
+    }
+  })
+
+  it('has nowhere to go in a row with no stops', () => {
+    expect(stopAfterKey('ArrowRight', { from: 0, count: 0 })).toBeNull()
+  })
+
+  it('counts a place outside the row as its nearest end', () => {
+    expect(stopAfterKey('ArrowLeft', { from: 7, count: 3 })).toBe(1)
+    expect(stopAfterKey('ArrowRight', { from: -1, count: 3 })).toBe(1)
   })
 })

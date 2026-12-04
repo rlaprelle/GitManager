@@ -180,11 +180,177 @@ describe('useListKeys', () => {
     expect(pressed).toEqual([])
   })
 
+  it('leaves Left and Right to the browser in a row that takes the focus itself: they scroll a wide list', async () => {
+    const { moved, row } = mountList(4)
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      row(1).get('button').element.dispatchEvent(event)
+      row(0).element.dispatchEvent(event)
+      expect(event.defaultPrevented, key).toBe(false)
+    }
+    expect(moved).toEqual([])
+  })
+
   it('does nothing in a list with no rows', async () => {
     const { moved, wrapper } = mountList(0)
     const event = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
     wrapper.get('[data-testid="list"]').element.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(false)
     expect(moved).toEqual([])
+  })
+})
+
+/**
+ * A list whose rows have buttons of their own, the way the repository and branch lists use the
+ * composable: a row is a plain element holding its buttons, and the focus is on a button. Every row has
+ * its own button and a Remove; the row `withThree` has a third between them, and `disabled` says whether
+ * that one can be used. The list follows the focus (`onFocusin`, `onFocusout`), and row `unselectable`
+ * can't be selected: the keys rest on it and nothing more.
+ */
+function mountGrid(options: { count?: number; selectedAtFirst?: number; withThree?: number; disabled?: boolean; unselectable?: number } = {}) {
+  const count = options.count ?? 4
+  const selected = ref(options.selectedAtFirst ?? 0)
+  const moved: number[] = []
+  const Grid = defineComponent({
+    setup() {
+      const keys = useListKeys({
+        count: () => count,
+        selected: () => selected.value,
+        move: (index) => {
+          moved.push(index)
+          if (index !== options.unselectable) selected.value = index
+        },
+      })
+      return () =>
+        h('div', [
+          h(
+            'div',
+            { 'data-testid': 'grid', onKeydown: keys.onKeydown, onFocusin: keys.onFocusin, onFocusout: keys.onFocusout },
+            Array.from({ length: count }, (_, index) =>
+              h('div', { [LIST_ROW]: '', 'data-testid': `row-${index}` }, [
+                h('button', { type: 'button', tabindex: keys.tabindexOf(index) }, `Row ${index}`),
+                index === options.withThree
+                  ? h('button', { type: 'button', tabindex: keys.tabindexOf(index), disabled: options.disabled }, 'Checkout')
+                  : null,
+                h('button', { type: 'button', tabindex: keys.tabindexOf(index) }, `Remove ${index}`),
+              ]),
+            ),
+          ),
+          h('button', { type: 'button', 'data-testid': 'outside' }, 'Outside the list'),
+        ])
+    },
+  })
+  const wrapper = mount(Grid, { attachTo: document.body })
+  const button = (label: string) => wrapper.findAll<HTMLElement>('button').find((candidate) => candidate.text() === label)!
+  const focused = () => (document.activeElement as HTMLElement | null)?.textContent
+  const tabStops = () =>
+    wrapper
+      .findAll('[data-testid="grid"] button')
+      .filter((candidate) => candidate.attributes('tabindex') === '0')
+      .map((candidate) => candidate.text())
+  const press = async (label: string, key: string) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    button(label).element.dispatchEvent(event)
+    await wrapper.vm.$nextTick()
+    return event
+  }
+  return { wrapper, selected, moved, button, focused, tabStops, press }
+}
+
+describe('useListKeys in a list whose rows have buttons of their own', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('makes the list one Tab stop and the selected row’s buttons: Tab goes along that row, then leaves', () => {
+    const { tabStops } = mountGrid({ selectedAtFirst: 2, withThree: 2 })
+    expect(tabStops()).toEqual(['Row 2', 'Checkout', 'Remove 2'])
+  })
+
+  it('moves between rows with Up and Down, onto the row’s own button', async () => {
+    const { moved, focused, press, tabStops } = mountGrid()
+    await press('Row 0', 'ArrowDown')
+    expect(moved).toEqual([1])
+    expect(focused()).toBe('Row 1')
+    expect(tabStops()).toEqual(['Row 1', 'Remove 1'])
+
+    await press('Row 1', 'End')
+    await press('Row 3', 'ArrowUp')
+    expect(moved).toEqual([1, 3, 2])
+    expect(focused()).toBe('Row 2')
+  })
+
+  it('moves to the next row’s own button from any button of a row', async () => {
+    const { moved, focused, press } = mountGrid()
+    await press('Remove 0', 'ArrowDown')
+    expect(moved).toEqual([1])
+    expect(focused()).toBe('Row 1')
+  })
+
+  it('moves along a row with Right and Left, staying at its ends and selecting nothing', async () => {
+    const { moved, focused, press, button } = mountGrid({ withThree: 0 })
+    button('Row 0').element.focus()
+    expect((await press('Row 0', 'ArrowRight')).defaultPrevented).toBe(true)
+    expect(focused()).toBe('Checkout')
+    await press('Checkout', 'ArrowRight')
+    expect(focused()).toBe('Remove 0')
+    await press('Remove 0', 'ArrowRight')
+    expect(focused()).toBe('Remove 0')
+
+    await press('Remove 0', 'ArrowLeft')
+    await press('Checkout', 'ArrowLeft')
+    await press('Row 0', 'ArrowLeft')
+    expect(focused()).toBe('Row 0')
+    expect(moved).toEqual([])
+  })
+
+  it('passes over a button that is disabled, which can’t take the focus', async () => {
+    const { focused, press, button } = mountGrid({ withThree: 0, disabled: true })
+    button('Row 0').element.focus()
+    await press('Row 0', 'ArrowRight')
+    expect(focused()).toBe('Remove 0')
+    await press('Remove 0', 'ArrowLeft')
+    expect(focused()).toBe('Row 0')
+  })
+
+  it('leaves Enter and Space to the button they are pressed on', async () => {
+    const { moved, press } = mountGrid()
+    for (const key of ['Enter', ' ']) {
+      expect((await press('Row 1', key)).defaultPrevented, key).toBe(false)
+      expect((await press('Remove 1', key)).defaultPrevented, key).toBe(false)
+    }
+    expect(moved).toEqual([])
+  })
+
+  it('keeps the Tab stop on a row the keys rest on without selecting it, until the focus leaves the list', async () => {
+    const { moved, selected, focused, press, tabStops, button, wrapper } = mountGrid({ unselectable: 1 })
+    button('Row 0').element.focus()
+    await press('Row 0', 'ArrowDown')
+    expect(moved).toEqual([1])
+    expect(selected.value).toBe(0)
+    expect(focused()).toBe('Row 1')
+    // Tab from here must reach this row's Remove, not the selected row's.
+    expect(tabStops()).toEqual(['Row 1', 'Remove 1'])
+
+    // Along the row is not leaving the list.
+    await press('Row 1', 'ArrowRight')
+    expect(focused()).toBe('Remove 1')
+    expect(tabStops()).toEqual(['Row 1', 'Remove 1'])
+
+    wrapper.get<HTMLElement>('[data-testid="outside"]').element.focus()
+    await wrapper.vm.$nextTick()
+    expect(tabStops()).toEqual(['Row 0', 'Remove 0'])
+  })
+
+  it('goes back to the selected row as the Tab stop when the focused row is removed with the focus on it', async () => {
+    const { tabStops, button, wrapper } = mountGrid({ unselectable: 2 })
+    button('Remove 2').element.focus()
+    await wrapper.vm.$nextTick()
+    expect(tabStops()).toEqual(['Row 2', 'Remove 2'])
+
+    // A browser says the focus has gone, to nowhere, when the element that had it is removed.
+    button('Remove 2').element.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await wrapper.vm.$nextTick()
+    expect(tabStops()).toEqual(['Row 0', 'Remove 0'])
   })
 })

@@ -629,6 +629,56 @@ test('lists a repository whose folder is gone, says so, and lets the user remove
   await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toHaveCount(0)
 })
 
+test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {
+  const after = await createScratchRepository(fixtures, 'after-gone')
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'gone', path: join(fixtures.root, 'moved-away') },
+    { id: 'after', path: after },
+  ])
+  const repositories = sidebar().getByRole('grid', { name: 'Repositories' })
+  const repository = (name: string) => repositories.getByRole('button', { name: new RegExp(`^${name}`) })
+  const remove = repositories.getByRole('button', { name: 'Remove moved-away from the list' })
+  const openRepository = window.getByTestId('header-repo')
+  await expect(diffViewer()).toContainText('Changes in')
+
+  await repository('sample').focus()
+  await window.keyboard.press('ArrowDown')
+  await expect(repository('moved-away')).toBeFocused()
+  // Well past the third of a second the keys rest before a repository is opened.
+  await window.waitForTimeout(800)
+  await expect(openRepository).toHaveText('sample')
+  await expect(repository('moved-away')).toHaveAttribute('aria-pressed', 'false')
+  await expect(status()).toHaveText('Ready')
+
+  // Removing it is the fix, so Tab goes to its Remove, though another repository is the open one.
+  await window.keyboard.press('Tab')
+  await expect(remove).toBeFocused()
+  await window.keyboard.press('ArrowLeft')
+  await expect(repository('moved-away')).toBeFocused()
+
+  // The keys go on past it, and the repository they stop on opens.
+  await window.keyboard.press('ArrowDown')
+  await expect(repository('after-gone')).toBeFocused()
+  await expect(openRepository).toHaveText('after-gone')
+  await expect(diffViewer()).toContainText('Start')
+
+  // Enter still tries to open it, as a click does.
+  await window.keyboard.press('ArrowUp')
+  await expect(openRepository).toHaveText('after-gone')
+  await window.keyboard.press('Enter')
+  await expect(openRepository).toHaveText('moved-away')
+
+  await window.keyboard.press('ArrowRight')
+  await expect(remove).toBeFocused()
+  await window.keyboard.press('Enter')
+  await expect(repositories.getByRole('row')).toHaveCount(2)
+  await expect(openRepository).toHaveText('sample')
+  // Tab comes back into the list at the open repository.
+  await expect(repositories.locator('button[aria-pressed][tabindex="0"]')).toHaveText(/^sample/)
+  await expect.poll(savedRepositoryPaths).toEqual([fixtures.sample, after])
+})
+
 test('shows commits and branch switches made outside the app, on F5 and when the window regains focus', async () => {
   const repo = await createScratchRepository(fixtures, 'refreshed')
   await launch([{ id: 'refreshed', path: repo }])
@@ -743,6 +793,31 @@ test.describe('checking out branches', () => {
     await expect(status()).toHaveText('Switched to feature/local')
     await expect(window.getByTestId('header-branch')).toHaveText('feature/local')
     await expect(sidebar().getByRole('button', { name: /^feature\/local\s*HEAD/ })).toBeVisible()
+    expect(await headInGit()).toBe('feature/local')
+  })
+
+  test('the arrow keys select a real repository’s branches, local then remote, and Checkout is a key away', async () => {
+    await launch([{ id: 'repo', path: repo }])
+    await expect(diffViewer()).toContainText('Changes in')
+    await sidebar().getByRole('button', { name: /^main\s*HEAD/ }).focus()
+
+    await window.keyboard.press('Home')
+    await expect(branchRow('feature/local')).toBeFocused()
+    await expect(branchRow('feature/local')).toHaveAttribute('aria-pressed', 'true')
+    const tip = (await fixtureGit(repo, 'rev-parse', '--short=7', 'feature/local')).trim()
+    await expect(status()).toHaveText(`Selected feature/local (tip ${tip})`)
+    await expect(diffViewer()).toContainText(`Changes in ${tip}`)
+
+    // The end of the list is a remote branch: the keys run from Local into Remote.
+    await window.keyboard.press('End')
+    await expect(sidebar().getByRole('grid', { name: 'Remote branches' }).locator('button:focus')).toHaveAttribute('aria-pressed', 'true')
+    await expect(status()).toHaveText(/^Selected origin\//)
+
+    await window.keyboard.press('Home')
+    await window.keyboard.press('ArrowRight')
+    await expect(checkoutButton()).toBeFocused()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText('Switched to feature/local')
     expect(await headInGit()).toBe('feature/local')
   })
 
