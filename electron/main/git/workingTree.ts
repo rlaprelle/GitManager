@@ -28,16 +28,28 @@ const SUBMODULE = 'S'
  * Ignored ones (`!`) and headers (`#`) aren't asked for, and are skipped if they come anyway.
  */
 export function parseWorkingTree(output: string): WorkingTreeChange[] {
-  const fields = output.split(NUL).values()
-  const changes: WorkingTreeChange[] = []
-  for (const entry of fields) {
-    const change = changeIn(entry, () => fields.next().value ?? '')
-    if (change) changes.push(change)
-  }
-  return changes
+  return listChanges(output).map(({ change }) => change)
 }
 
-function changeIn(entry: string, nextField: () => string): WorkingTreeChange | null {
+/** An entry as parsed, with its `sub` field (`N...`, or `S` and what changed in a submodule), which the diff needs. */
+interface ListedChange {
+  change: WorkingTreeChange
+  sub: string
+}
+
+function listChanges(output: string): ListedChange[] {
+  const fields = output.split(NUL)
+  const listed: ListedChange[] = []
+  for (let index = 0; index < fields.length; index++) {
+    const entry = fields[index]!
+    // A rename's old path is the field after it.
+    const change = changeIn(entry, () => fields[++index]!)
+    if (change) listed.push(change)
+  }
+  return listed
+}
+
+function changeIn(entry: string, nextField: () => string): ListedChange | null {
   switch (entry[0]) {
     case '1':
       return tracked(entry, 8)
@@ -46,7 +58,7 @@ function changeIn(entry: string, nextField: () => string): WorkingTreeChange | n
     case 'u':
       return conflicted(entry)
     case '?':
-      return untracked(entry.slice(2))
+      return { change: untracked(entry.slice(2)), sub: '' }
     default:
       return null
   }
@@ -58,35 +70,32 @@ function split(entry: string, count: number): { fields: string[]; path: string }
   return { fields, path: entry.slice(fields.join(' ').length + 1) }
 }
 
-function tracked(entry: string, fieldCount: number): WorkingTreeChange {
+function tracked(entry: string, fieldCount: number): ListedChange {
   const { fields, path } = split(entry, fieldCount)
   const [, xy = '', sub = '', inHead = '', , inWorkingTree = ''] = fields
   return {
-    path,
-    status: statusFrom(inHead, inWorkingTree),
-    kind: sub.startsWith(SUBMODULE) ? 'submodule' : 'file',
-    untracked: false,
-    staged: stagedState(xy),
-    conflicted: false,
+    change: { path, status: statusFrom(inHead, inWorkingTree), kind: kindOf(sub), untracked: false, staged: stagedState(xy), conflicted: false },
+    sub,
   }
 }
 
-function renamed(entry: string, oldPath: string): WorkingTreeChange {
-  return { ...tracked(entry, 9), status: 'R', oldPath }
+function renamed(entry: string, oldPath: string): ListedChange {
+  const { change, sub } = tracked(entry, 9)
+  return { change: { ...change, status: 'R', oldPath }, sub }
 }
 
 /** The second mode is our side's, which is what the last commit has. */
-function conflicted(entry: string): WorkingTreeChange {
+function conflicted(entry: string): ListedChange {
   const { fields, path } = split(entry, 10)
   const [, , sub = '', , ours = '', , inWorkingTree = ''] = fields
   return {
-    path,
-    status: statusFrom(ours, inWorkingTree),
-    kind: sub.startsWith(SUBMODULE) ? 'submodule' : 'file',
-    untracked: false,
-    staged: 'none',
-    conflicted: true,
+    change: { path, status: statusFrom(ours, inWorkingTree), kind: kindOf(sub), untracked: false, staged: 'none', conflicted: true },
+    sub,
   }
+}
+
+function kindOf(sub: string): 'file' | 'submodule' {
+  return sub.startsWith(SUBMODULE) ? 'submodule' : 'file'
 }
 
 function untracked(path: string): WorkingTreeChange {
@@ -105,9 +114,8 @@ function stagedState([staged = NOTHING_STAGED, since = NOTHING_STAGED]: string):
   return since === NOTHING_STAGED ? 'all' : 'part'
 }
 
-/** Whether a submodule's entry says its own files have changes (`M`) or files it doesn't track (`U`). */
-function changesInsideSubmodule(entry: string): boolean {
-  const sub = entry.split(' ', 3)[2] ?? ''
+/** Whether a submodule's `sub` field says its own files have changes (`M`) or files it doesn't track (`U`). */
+function changesInsideSubmodule(sub: string): boolean {
   return sub[2] === 'M' || sub[3] === 'U'
 }
 
@@ -122,13 +130,13 @@ export async function readWorkingTree(folder: string): Promise<WorkingTreeChange
  * Rejects with git's GitOutputTooLarge past `maxDiffBytes`.
  */
 export async function workingTreeDiff(folder: string, path: string, maxDiffBytes: number): Promise<FileDiff> {
-  const status = await runGit(folder, WORKING_TREE_STATUS)
-  const change = parseWorkingTree(status).find((candidate) => candidate.path === path)
-  if (!change) throw new GitError(noUncommittedChanges(path))
+  const listed = listChanges(await runGit(folder, WORKING_TREE_STATUS)).find(({ change }) => change.path === path)
+  if (!listed) throw new GitError(noUncommittedChanges(path))
+  const { change, sub } = listed
   if (change.kind === 'folder') return untrackedFolder(folder, path)
   if (change.untracked) return { kind: 'hunks', hunks: parseUnifiedDiff(await newFileDiff(folder, path, maxDiffBytes)) }
   const diff = await trackedDiff(folder, change, maxDiffBytes)
-  if (change.kind === 'submodule') return submoduleDiff(diff, submoduleEntryOf(status, path))
+  if (change.kind === 'submodule') return submoduleChange(diff, sub)
   return { kind: 'hunks', hunks: parseUnifiedDiff(diff) }
 }
 
@@ -157,28 +165,20 @@ async function trackedDiff(folder: string, change: WorkingTreeChange, maxOutputB
   return runGit(folder, ['--literal-pathspecs', 'diff-index', '-p', '--no-ext-diff', '-M', base, '--', ...paths], { maxOutputBytes })
 }
 
-/** Git's empty tree, in each of its hash formats: what a repository's first commit is compared with. */
-const EMPTY_TREE: Record<string, string> = {
-  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
-  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
-}
-
+/** The last commit, or before the first one git's empty tree (in the repository's hash format), to compare with. */
 async function lastCommitOrEmptyTree(folder: string): Promise<string> {
   const head = (await runGit(folder, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { okExitCodes: [1] })).trim()
-  if (head) return head
-  const format = (await runGit(folder, ['rev-parse', '--show-object-format'])).trim()
-  return EMPTY_TREE[format] ?? EMPTY_TREE.sha1!
-}
-
-function submoduleEntryOf(status: string, path: string): string {
-  return status.split(NUL).find((entry) => entry.startsWith('1 ') && split(entry, 8).path === path) ?? ''
+  return head || (await runGit(folder, ['hash-object', '-t', 'tree', '/dev/null'])).trim()
 }
 
 const SUBPROJECT_LINE = /^([-+])Subproject commit ([0-9a-f]+)/
 
-/** A submodule's diff is one line per side, `Subproject commit <hash>` (with `-dirty` when it has changes). */
-function submoduleDiff(diff: string, entry: string): FileDiff {
+/**
+ * A submodule's diff is one line per side, `Subproject commit <hash>` (with `-dirty` when it has changes);
+ * a side with no line hasn't the submodule. `sub` is its status entry's field saying what changed inside.
+ */
+export function submoduleChange(diff: string, sub: string): FileDiff {
   const lines = parseUnifiedDiff(diff).flatMap((hunk) => hunk.lines)
   const side = (sign: string) => lines.map((line) => SUBPROJECT_LINE.exec(line)).find((match) => match?.[1] === sign)?.[2] ?? null
-  return { kind: 'submodule', from: side('-'), to: side('+'), changesInside: changesInsideSubmodule(entry) }
+  return { kind: 'submodule', from: side('-'), to: side('+'), changesInside: changesInsideSubmodule(sub) }
 }

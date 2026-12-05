@@ -100,6 +100,8 @@ interface CheckoutRequest {
 const NO_BRANCHES: Branches = { local: [], remote: [], remotes: [] }
 const NO_HISTORY: HistoryPage = { commits: [], hasMore: false }
 const NO_DIFF: FileDiff = { kind: 'hunks', hunks: [] }
+/** What the diff area shows a file of when the Uncommitted changes row is selected, rather than a commit. */
+const UNCOMMITTED = 'uncommitted'
 
 export function useGitManager(source: GitDataSource, options: GitManagerOptions) {
   const repositories = ref<Repository[]>([])
@@ -191,7 +193,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * The open repository has uncommitted changes, so the history shows their row. Its count is the repository
    * list's, which the row's own reading of them updates (`agreeOnCount`): the two never disagree.
    */
-  const hasUncommitted = computed(() => (repository.value?.changedFileCount ?? 0) > 0)
+  const hasUncommitted = computed(() => Boolean(repository.value?.changedFileCount))
 
   const files = computed(() => filesLoad.value.value)
 
@@ -416,18 +418,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function openFile(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
     const changed = file.value
-    const read = repo && changed && diffReader(repo, changed)
-    if (!read) return
+    const shown = uncommittedSelected.value ? UNCOMMITTED : commit.value
+    if (!repo || !changed || !shown) return
     diffShownWhole.value = false
-    await start(diffLoad, restMs, read, reportDiffFailure)
+    await start(diffLoad, restMs, diffReader(repo, shown, changed), reportDiffFailure)
   }
 
   /** Reads one file's diff: an uncommitted change's against the last commit, or a commit's file's against its parent. */
-  function diffReader(repo: Repository, changed: FileChange): (() => Promise<FileDiff>) | null {
-    if (uncommittedSelected.value) return () => source.getWorkingTreeDiff(repo.id, changed.path)
-    const target = commit.value
-    if (!target) return null
-    return async () => ({ kind: 'hunks', hunks: await source.getFileDiff(repo.id, target.hash, changed.path) })
+  function diffReader(repo: Repository, shown: Commit | typeof UNCOMMITTED, changed: FileChange): () => Promise<FileDiff> {
+    if (shown === UNCOMMITTED) return () => source.getWorkingTreeDiff(repo.id, changed.path)
+    return async () => ({ kind: 'hunks', hunks: await source.getFileDiff(repo.id, shown.hash, changed.path) })
   }
 
   /** A diff too large for git to answer is said in the diff area, as the reason; any other failure is reported as a failed load. */

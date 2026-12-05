@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { parseWorkingTree } from '../workingTree'
+import { parseWorkingTree, submoduleChange } from '../workingTree'
 
 const NUL = '\0'
 const HASH = 'a'.repeat(40)
@@ -71,7 +71,37 @@ describe('parseWorkingTree', () => {
     ])
   })
 
+  it('marks a conflicted submodule', () => {
+    const output = [`u UU S... ${LINK} ${LINK} ${LINK} ${LINK} ${HASH} ${HASH} ${HASH} libs/core`, ''].join(NUL)
+    expect(parseWorkingTree(output)).toEqual([
+      { path: 'libs/core', status: 'M', kind: 'submodule', untracked: false, staged: 'none', conflicted: true },
+    ])
+  })
+
   it('skips headers and ignored files, which it doesn’t ask for', () => {
     expect(parseWorkingTree(['# branch.oid ' + HASH, '! ignored.log', ordinary('.M', 'a.txt'), ''].join(NUL))).toHaveLength(1)
+  })
+})
+
+describe('submoduleChange', () => {
+  const OLD = '3'.repeat(40)
+  const NEW = '4'.repeat(40)
+  const diff = (...lines: string[]) =>
+    ['diff --git a/libs/core b/libs/core', '--- a/libs/core', '+++ b/libs/core', '@@ -1 +1 @@', ...lines, ''].join('\n')
+
+  it('reads the commit on each side, and what its sub field says changed inside', () => {
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${NEW}-dirty`), 'SC.U')).toEqual({
+      kind: 'submodule',
+      from: OLD,
+      to: NEW,
+      changesInside: true,
+    })
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${NEW}`), 'SC..')).toMatchObject({ changesInside: false })
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${OLD}-dirty`), 'S.M.')).toMatchObject({ changesInside: true })
+  })
+
+  it('has no commit on a side the submodule isn’t on: added since the last commit, or removed', () => {
+    expect(submoduleChange(diff(`+Subproject commit ${NEW}`), 'SC..')).toMatchObject({ from: null, to: NEW })
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`), 'S...')).toMatchObject({ from: OLD, to: null })
   })
 })

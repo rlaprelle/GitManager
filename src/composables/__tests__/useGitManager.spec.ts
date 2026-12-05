@@ -2449,6 +2449,38 @@ describe('useGitManager showing the uncommitted changes', () => {
       expect(paths(gm)).toEqual(['.gitignore'])
     })
 
+    it('shows the newest commit when the changes went between reading the list and reading them', async () => {
+      const { source, storefront } = changeableSource()
+      const held = heldSource(source)
+      const gm = await openedOnStorefront(held.source)
+      held.hold('getWorkingTreeFiles')
+      const refreshed = gm.refresh()
+      await settle()
+      expect(gm.repository.value?.changedFileCount).toBe(storefrontWorkingTree.length)
+      storefront.workingTree = []
+      await held.callsTo('getWorkingTreeFiles')[0]!.release()
+      await refreshed
+
+      expect(gm.repository.value?.changedFileCount).toBe(0)
+      expect(gm.uncommittedSelected.value).toBe(false)
+      expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    })
+
+    it('reports changes that couldn’t be read again, and reads no diff for them', async () => {
+      const held = heldSource()
+      const gm = await openedOnStorefront(held.source)
+      held.hold('getWorkingTreeFiles')
+      held.hold('getWorkingTreeDiff')
+      const refreshed = gm.refresh()
+      await settle()
+      await held.callsTo('getWorkingTreeFiles')[0]!.fail(new Error('index.lock exists'))
+      await refreshed
+
+      expect(gm.status.value).toBe('Couldn’t load uncommitted changes: index.lock exists')
+      expect(held.callsTo('getWorkingTreeDiff')).toEqual([])
+      expect(gm.uncommittedSelected.value).toBe(true)
+    })
+
     it('shows the row for changes made outside the app, without moving the selection to it', async () => {
       const repositories = structuredClone(sampleRepositories)
       const inventory = repositories[0]!
