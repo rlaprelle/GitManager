@@ -95,7 +95,16 @@ function pressLocalDelete(branch: LocalBranch): void {
 const deleteLabel = (kind: ListedBranch['kind'], name: string) =>
   props.deleting?.kind === kind && props.deleting.name === name ? `Deleting ${name}…` : `Delete ${name}`
 
-const remoteNames = computed(() => remoteNamesOf(props.remoteBranches).join(', '))
+/**
+ * The heading over the remote branches names the remotes they come from, by the repository's real remote names
+ * ('team/sub', not 'team'). A remote with no branch here yet is left out: the heading labels the rows beneath it,
+ * and it doesn't show at all when there are none, so naming such a remote would promise rows that aren't there.
+ */
+const remoteHeading = computed(() => {
+  const names = remoteNamesOf(props.remoteBranches, props.remotes)
+  // A ref a removed remote left behind belongs to no remote: then there is no name to give.
+  return names.length ? `Remote · ${names.join(', ')}` : 'Remote'
+})
 
 /**
  * Each local branch with what its row says about tracking: a mark where its counts would be ('local only'),
@@ -264,7 +273,7 @@ const deleteCell = 'mr-1 flex flex-none'
         </div>
       </div>
 
-      <h3 v-if="remoteBranches.length" class="mt-3.5 mb-1 px-2 text-[12px] font-semibold text-gm-soft">Remote · {{ remoteNames }}</h3>
+      <h3 v-if="remoteBranches.length" class="mt-3.5 mb-1 px-2 text-[12px] font-semibold text-gm-soft">{{ remoteHeading }}</h3>
       <div v-if="remoteBranches.length" role="grid" aria-label="Remote branches" class="flex flex-col gap-0.5">
         <div
           v-for="(branch, index) in remoteBranches"

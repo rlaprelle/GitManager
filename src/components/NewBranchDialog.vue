@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { BranchStart, BranchLists, Commit, CreateBranchRequest } from '@/types/git'
+import type { BranchStart, Branches, Commit, CreateBranchRequest } from '@/types/git'
 import { shortHash } from '@/lib/format'
 import { branchNameProblem } from '@/lib/newBranch'
 import GmIcon from './GmIcon.vue'
@@ -11,8 +11,11 @@ const props = defineProps<{
   creating: boolean
   /** Why the last attempt failed. */
   error: string | null
-  /** The repository's branches: the ones a branch can start from, and the names already taken. */
-  branches: BranchLists
+  /**
+   * The repository's branches: the ones a branch can start from, and the names already taken. Its remotes, by
+   * name, say how a remote branch's name splits, since one may hold a slash ('team/sub').
+   */
+  branches: Branches
   /** The history on screen: the commits a branch can start from. */
   commits: Commit[]
   /** The checked-out branch, the default start; '' when HEAD is detached. */
@@ -35,7 +38,7 @@ const commitChoice = ref<string | null>(null)
 /** The name's problem shows once there is something to judge, not on an empty form. */
 const nameTouched = ref(false)
 
-const nameProblem = computed(() => branchNameProblem(name.value, props.branches))
+const nameProblem = computed(() => branchNameProblem(name.value, props.branches, props.branches.remotes))
 /** Each kind of start is offered only when there is something to choose. */
 const hasBranches = computed(() => props.branches.local.length + props.branches.remote.length > 0)
 const hasCommits = computed(() => props.commits.length > 0)

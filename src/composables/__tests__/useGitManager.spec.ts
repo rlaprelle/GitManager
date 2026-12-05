@@ -924,6 +924,23 @@ describe('useGitManager', () => {
       expect(asking.currentBranch.value).toBe('release/2.4')
     })
 
+    it('goes by the remotes’ real names: team/sub/main is main’s, and team/sub/topic checks out as topic', async () => {
+      const source = new MockGitDataSource()
+      const getBranches = source.getBranches.bind(source)
+      source.getBranches = async (repoId) => {
+        const branches = await getBranches(repoId)
+        const teamSub = [{ name: 'team/sub/main', tipHash: branches.remote[0]!.tipHash }, { name: 'team/sub/topic', tipHash: branches.remote[0]!.tipHash }]
+        return { ...branches, remote: [...branches.remote, ...teamSub], remotes: [...branches.remotes, 'team/sub'] }
+      }
+      source.checkout = async () => ({ kind: 'confirm', commitsLeft: 1 })
+      const slashed = await loadedManager(source)
+      expect(slashed.checkoutableRemotes.value).toContain('team/sub/topic')
+      expect(slashed.checkoutableRemotes.value).not.toContain('team/sub/main')
+
+      await slashed.checkoutRemoteBranch('team/sub/topic')
+      expect(slashed.pendingCheckout.value?.destination).toBe('topic')
+    })
+
     it('cancelling the question changes nothing', async () => {
       const source = new MockGitDataSource()
       source.checkout = async () => ({ kind: 'confirm', commitsLeft: 1 })
