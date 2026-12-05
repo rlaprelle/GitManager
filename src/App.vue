@@ -80,16 +80,21 @@ const {
   files,
   currentBranch,
   headLabel,
-  headerSyncLabel,
+  headerSync,
+  remoteButtons,
   historyMessage,
   diffMode,
   activeHunks,
   diffMessage,
   load,
   selectRepository,
+  moveToRepository,
   selectBranch,
+  moveToBranch,
   selectCommit,
+  moveToCommit,
   selectFile,
+  moveToFile,
   setDiffMode,
   openCompare,
   closeCompare,
@@ -193,7 +198,7 @@ const pendingCommits = computed(() => pluralize(pendingCheckout.value?.commitsLe
 
 const accentStyle = computed(() => (props.accent ? { '--color-gm-accent': props.accent } : {}))
 
-/** Sizes the user dragged the panes to; published as CSS variables on the root for the panes below. */
+/** Sizes the user dragged the panes to; set as CSS variables on the root for the panes below. */
 const { sizes: paneSizes, paneVars, setPaneSize, resetPaneSize } = usePaneSizes()
 const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
 
@@ -240,7 +245,8 @@ onUnmounted(() => {
       <AppHeader
         :repo-name="repository.name"
         :current-branch="headLabel"
-        :sync-label="headerSyncLabel"
+        :sync="headerSync"
+        :remote-buttons="remoteButtons"
         :operations="operations"
         :running="runningOperation"
         :locked="mergeSession !== null"
@@ -293,6 +299,7 @@ onUnmounted(() => {
             :selected-id="repository.id"
             :can-clone="canClone"
             @select="selectRepository"
+            @move="moveToRepository"
             @add="addRepository"
             @clone="openCloneDialog"
             @remove="removeRepository"
@@ -309,6 +316,7 @@ onUnmounted(() => {
           <BranchList
             :local-branches="branches.local"
             :remote-branches="branches.remote"
+            :remotes="branches.remotes"
             :current-branch="currentBranch"
             :selected-branch="selectedBranch"
             :can-checkout="canCheckout"
@@ -319,6 +327,7 @@ onUnmounted(() => {
             :can-create-branch="canCreateBranch"
             :can-delete="canDelete"
             @select="selectBranch"
+            @move="moveToBranch"
             @checkout="checkoutBranch"
             @checkout-remote="checkoutRemoteBranch"
             @new-branch="openNewBranchDialog"
@@ -348,6 +357,7 @@ onUnmounted(() => {
             :remote-branch-names="remoteBranchNames"
             :now="now"
             @select="selectCommit"
+            @move="moveToCommit"
             @show-more="showMoreHistory"
           />
           <PaneDivider
@@ -375,6 +385,7 @@ onUnmounted(() => {
             :compare-view="compareView"
             :compare-labels="compareLabels"
             @select-file="selectFile"
+            @move-to-file="moveToFile"
             @set-diff-mode="setDiffMode"
             @open-compare="openCompare"
             @close-compare="closeCompare"

@@ -2,8 +2,8 @@
 export type FileStatus = 'A' | 'M' | 'D' | 'R'
 
 /**
- * One hunk of a diff. Each line starts with '+', '-' or ' ' (context),
- * exactly as in `git diff` output.
+ * One hunk of a diff. Each line starts with '+', '-' or ' ' (context), exactly as in `git diff`
+ * output, or with '\' for git's "\ No newline at end of file" note about the line before it.
  */
 export interface Hunk {
   oldStart: number
@@ -44,16 +44,29 @@ export interface Commit {
   author: string
   /** Author date, ISO 8601. The UI formats it ('Today 11:42'). */
   date: string
-  /** Branch names pointing at this commit; remote ones start with 'origin/'. */
+  /** Branch names pointing at this commit, as the branch list names them ('main', 'origin/main'). */
   refs: string[]
   graph: GraphRow
 }
 
+/** The branch a local branch tracks: where Pull brings commits from, and what its counts are measured against. */
+export interface TrackedBranch {
+  /** The tracked branch, as the branch list names it ('origin/main'), whether or not it still exists. */
+  name: string
+  /** A remote's branch, or (git allows it) another local branch of this repository. Only this says which: a local branch may be called 'origin/main'. */
+  kind: ListedBranch['kind']
+  /** The tracked branch no longer exists. For a remote's branch that means deleted there, as of the last fetch. */
+  gone: boolean
+}
+
 export interface LocalBranch {
   name: string
+  /** Commits it has that its upstream doesn't, and the other way round; both 0 when it tracks nothing. */
   ahead: number
   behind: number
   tipHash: string
+  /** What it tracks, or null when it tracks nothing. */
+  upstream: TrackedBranch | null
 }
 
 export interface RemoteBranch {
@@ -81,9 +94,16 @@ export interface Repository {
   problem: string | null
 }
 
-export interface Branches {
+/** A repository's branches. */
+export interface BranchLists {
   local: LocalBranch[]
   remote: RemoteBranch[]
+}
+
+/** What the branch list shows: the branches, and the repository's remotes by name ('origin'). */
+export interface Branches extends BranchLists {
+  /** Every remote, including one that has no branch here yet. */
+  remotes: string[]
 }
 
 /** The newest commits of a repository, newest first. */

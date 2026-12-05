@@ -108,7 +108,7 @@ describe('layoutLanes', () => {
 })
 
 describe('primaryBranchTip', () => {
-  const local = (name: string, tipHash: string) => ({ name, ahead: 0, behind: 0, tipHash })
+  const local = (name: string, tipHash: string) => ({ name, ahead: 0, behind: 0, tipHash, upstream: null })
   const remote = (name: string, tipHash: string) => ({ name, tipHash })
 
   it('is main’s tip, wherever main comes in the list', () => {

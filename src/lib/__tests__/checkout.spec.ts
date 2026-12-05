@@ -51,30 +51,43 @@ describe('localNameOf', () => {
 })
 
 describe('remotesToCheckOut', () => {
-  const local = (name: string) => ({ name, ahead: 0, behind: 0, tipHash: 'a1' })
+  const local = (name: string) => ({ name, ahead: 0, behind: 0, tipHash: 'a1', upstream: null })
   const remote = (name: string) => ({ name, tipHash: 'b2' })
 
   it('offers the remote branches that have no local branch of their name', () => {
     const branches = {
       local: [local('main'), local('feature/x')],
       remote: [remote('origin/main'), remote('origin/feature/x'), remote('origin/feature/y'), remote('origin/release/2.4')],
+      remotes: ['origin'],
     }
     expect(remotesToCheckOut(branches)).toEqual(['origin/feature/y', 'origin/release/2.4'])
   })
 
-  it('offers nothing for a name with no branch after the remote', () => {
-    expect(remotesToCheckOut({ local: [], remote: [remote('origin'), remote('origin/')] })).toEqual([])
+  it('goes by the remotes’ real names: team/sub/feature checks out as feature, not sub/feature', () => {
+    const remoteBranches = [remote('team/sub/feature'), remote('team/sub/topic')]
+    const branches = { local: [local('feature'), local('sub/topic')], remote: remoteBranches, remotes: ['team/sub'] }
+    expect(remotesToCheckOut(branches)).toEqual(['team/sub/topic'])
+  })
+
+  it('offers nothing for a name with no branch after the remote, or that no listed remote owns', () => {
+    const remoteBranches = [remote('origin'), remote('origin/'), remote('gone/main')]
+    expect(remotesToCheckOut({ local: [], remote: remoteBranches, remotes: ['origin'] })).toEqual([])
   })
 })
 
 describe('destinationOf', () => {
   it('is the local branch, or the remote branch without its remote', () => {
-    expect(destinationOf({ local: 'main' })).toBe('main')
-    expect(destinationOf({ remote: 'origin/feature/x' })).toBe('feature/x')
+    expect(destinationOf({ local: 'main' }, ['origin'])).toBe('main')
+    expect(destinationOf({ remote: 'origin/feature/x' }, ['origin'])).toBe('feature/x')
   })
 
-  it('is the remote branch’s whole name when there is no remote in it to drop', () => {
-    expect(destinationOf({ remote: 'main' })).toBe('main')
-    expect(destinationOf({ remote: 'origin/' })).toBe('origin/')
+  it('drops a remote whose name has a slash in it whole', () => {
+    expect(destinationOf({ remote: 'team/sub/feature' }, ['origin', 'team/sub'])).toBe('feature')
+  })
+
+  it('is the remote branch’s whole name when no listed remote owns it', () => {
+    expect(destinationOf({ remote: 'main' }, ['origin'])).toBe('main')
+    expect(destinationOf({ remote: 'origin/' }, ['origin'])).toBe('origin/')
+    expect(destinationOf({ remote: 'gone/main' }, ['origin'])).toBe('gone/main')
   })
 })

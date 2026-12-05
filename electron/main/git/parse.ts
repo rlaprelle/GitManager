@@ -1,5 +1,5 @@
 import { pluralWord } from '../../../src/lib/format'
-import type { Branches, FileChange, FileStatus } from '../../../src/types/git'
+import type { BranchLists, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
 // Parsers for the machine-readable git output GitCliDataSource asks for. Each documents the
 // exact format string it expects; the commands that produce it live in GitCliDataSource.
@@ -38,11 +38,11 @@ export function deletedTipIn(stdout: string): string | null {
 /** The `for-each-ref` patterns for every branch parseBranches reads: local and remote-tracking. */
 export const BRANCH_REFS = [LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX]
 
-/** `for-each-ref --format=%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)`. */
-export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)'
+/** `for-each-ref --format=%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)`. */
+export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)'
 
-export function parseBranches(output: string): Branches {
-  const branches: Branches = { local: [], remote: [] }
+export function parseBranches(output: string): BranchLists {
+  const branches: BranchLists = { local: [], remote: [] }
   const lines = output.split('\n')
   for (const line of lines) addBranch(branches, line)
   for (const line of lines) markDefault(branches, line)
@@ -50,7 +50,7 @@ export function parseBranches(output: string): Branches {
 }
 
 /** A remote's HEAD (refs/remotes/origin/HEAD, a symbolic ref) names its default branch. */
-function markDefault(branches: Branches, line: string): void {
+function markDefault(branches: BranchLists, line: string): void {
   const [refname = '', , , symref = ''] = line.split(NUL)
   if (!refname.startsWith(REMOTE_BRANCH_PREFIX) || !refname.endsWith('/HEAD')) return
   const named = branches.remote.find((branch) => `${REMOTE_BRANCH_PREFIX}${branch.name}` === symref)
@@ -58,11 +58,12 @@ function markDefault(branches: Branches, line: string): void {
 }
 
 /** Adds one BRANCH_FORMAT line's branch. Symbolic refs (origin/HEAD) aren't branches: see markDefault. */
-function addBranch(branches: Branches, line: string): void {
-  const [refname = '', tipHash = '', track = '', symref = ''] = line.split(NUL)
+function addBranch(branches: BranchLists, line: string): void {
+  const [refname = '', tipHash = '', track = '', symref = '', upstream = ''] = line.split(NUL)
   if (!refname || symref) return
   if (refname.startsWith(LOCAL_BRANCH_PREFIX)) {
-    branches.local.push({ name: refname.slice(LOCAL_BRANCH_PREFIX.length), ...parseTrack(track), tipHash })
+    const name = refname.slice(LOCAL_BRANCH_PREFIX.length)
+    branches.local.push({ name, ...parseTrack(track), tipHash, upstream: trackedBranch(upstream, track) })
   }
   if (refname.startsWith(REMOTE_BRANCH_PREFIX)) {
     branches.remote.push({ name: refname.slice(REMOTE_BRANCH_PREFIX.length), tipHash })
@@ -76,6 +77,27 @@ const TRACK_GONE = 'gone'
 function parseTrack(track: string): { ahead: number; behind: number } {
   const count = (word: string) => Number(new RegExp(`${word} (\\d+)`).exec(track)?.[1] ?? 0)
   return { ahead: count('ahead'), behind: count('behind') }
+}
+
+/**
+ * What a local branch tracks, from its `%(upstream)` (a full ref, or '' when it tracks nothing) and its
+ * `%(upstream:track)`. Git goes on naming an upstream that no longer exists, and says 'gone' of it.
+ *
+ * An upstream that isn't a local branch is a remote's. That is nearly always a remote-tracking branch
+ * (refs/remotes/origin/main, named 'origin/main' as in the branch list); a remote whose fetch refspec keeps
+ * its branches somewhere else is rare, and its branch is named by its ref, less 'refs/'. It is still said
+ * to be tracked, because Pull and Push do go to it.
+ */
+function trackedBranch(upstreamRef: string, track: string): TrackedBranch | null {
+  if (!upstreamRef) return null
+  const gone = track === TRACK_GONE
+  if (upstreamRef.startsWith(LOCAL_BRANCH_PREFIX)) {
+    return { name: upstreamRef.slice(LOCAL_BRANCH_PREFIX.length), kind: 'local', gone }
+  }
+  const name = upstreamRef.startsWith(REMOTE_BRANCH_PREFIX)
+    ? upstreamRef.slice(REMOTE_BRANCH_PREFIX.length)
+    : upstreamRef.replace(/^refs\//, '')
+  return { name, kind: 'remote', gone }
 }
 
 /** `log -z --format=%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%D`: one NUL-terminated record per commit. */
@@ -260,7 +282,7 @@ export interface PushedRef {
 }
 
 /** The `PushedRef` flags the data source acts on. */
-export const PUSH_FLAG = { rejected: '!', upToDate: '=' } as const
+export const PUSH_FLAG = { rejected: '!', upToDate: '=', created: '*' } as const
 
 /** `push --porcelain` stdout: 'To <url>', then '<flag>\t<from>:<to>\t<summary>' per ref, then 'Done'. */
 export function parsePushPorcelain(stdout: string): PushedRef[] {
@@ -272,14 +294,45 @@ export function parsePushPorcelain(stdout: string): PushedRef[] {
 }
 
 /**
+ * How a branch stood with the remote branch it was pushed onto, before the push:
+ * - `tracked`: it tracks that branch, which is there to pull from;
+ * - `thought-deleted`: it tracks that branch, which had gone from here as of the last fetch;
+ * - `untracked`: it tracked nothing, and this push would have made it track that branch.
+ */
+export type PushedOnto = 'tracked' | 'thought-deleted' | 'untracked'
+
+/** A push the remote may refuse: the branch, the remote branch as the status bar names it, and how the two stood. */
+export interface RefusablePush {
+  branch: string
+  upstream: string
+  onto: PushedOnto
+}
+
+/**
  * Why a push was refused, from its porcelain summary, as one line for the status bar (after
  * "Failed: "). Null when the summary isn't a refusal this knows.
  */
-export function pushRefusal(summary: string, branch: string, upstream: string): string | null {
-  if (summary.startsWith('[rejected]')) return `${upstream} has commits that ${branch} doesn’t have. Pull them first, then push again.`
+export function pushRefusal(summary: string, push: RefusablePush): string | null {
+  if (summary.startsWith('[rejected]')) return remoteHasMore(push)
   const remote = /^\[remote rejected\] \((.*)\)$/.exec(summary)
   if (remote) return `the remote refused the push: ${remote[1]}`
   return null
+}
+
+/**
+ * The remote branch has commits the pushed one lacks, and what to do about it. Only a branch that tracks a
+ * branch it can see has anything to pull: the others are told the way that is open to them, since their
+ * Pull button would only say why it can't run.
+ */
+function remoteHasMore({ branch, upstream, onto }: RefusablePush): string {
+  switch (onto) {
+    case 'tracked':
+      return `${upstream} has commits that ${branch} doesn’t have. Pull them first, then push again.`
+    case 'thought-deleted':
+      return `${upstream} is on the remote again, with commits that ${branch} doesn’t have. Fetch, pull them, then push again.`
+    case 'untracked':
+      return `${upstream} has commits that ${branch} doesn’t have, and ${branch} doesn’t track it yet. Fetch, merge ${upstream} into ${branch}, then push again.`
+  }
 }
 
 /** 'a, b and c', or 'a, b, c and 4 more'. */

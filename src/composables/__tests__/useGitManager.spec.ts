@@ -1,16 +1,23 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { expiryJobDiff, reservationConfigDiff, sampleCompareDiff, skuLookupDiff } from '@/data/sampleDiffs'
 import { invertHunks } from '@/lib/diff'
 import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { noteText } from '@/lib/tracking'
 import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
-import { HISTORY_LIMIT, NO_TEXT_CHANGES, useGitManager } from '../useGitManager'
+import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
 
 function manager(source: GitDataSource = new MockGitDataSource()) {
   return useGitManager(source, { comparePaths: { ...SAMPLE_COMPARE_PATHS } })
+}
+
+/** The header's note about the checked-out branch, as it reads, with how loudly it is said. */
+function headerNote(gm: ReturnType<typeof manager>) {
+  const note = gm.headerSync.value
+  return note && { text: noteText(note), tone: note.tone }
 }
 
 async function loadedManager(source?: GitDataSource) {
@@ -46,8 +53,8 @@ describe('useGitManager', () => {
       expect(gm.files.value.map((file) => file.status)).toEqual(['A', 'M'])
     })
 
-    it('reports how far the checked-out branch is ahead of origin', () => {
-      expect(gm.headerSyncLabel.value).toBe('↑2 vs origin')
+    it('reports how far the checked-out branch is ahead of the branch it tracks, by name', () => {
+      expect(headerNote(gm)).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
     })
 
     it('asks for at most HISTORY_LIMIT commits and passes on whether there are more', async () => {
@@ -74,9 +81,22 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Opened storefront-web')
     })
 
-    it('hides the sync label for a repository that is level with origin', async () => {
+    it('says nothing in the header for a branch that is level with origin’s branch of its name', async () => {
       await gm.selectRepository('pricing')
-      expect(gm.headerSyncLabel.value).toBeNull()
+      expect(gm.headerSync.value).toBeNull()
+    })
+
+    it('says in the header that a new branch is local only, once it is the one checked out', async () => {
+      await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: false })
+      expect(headerNote(gm)).toEqual({ text: '↑2 vs origin/feature/stock-reservations', tone: 'warning' })
+      await gm.checkoutBranch('topic')
+      expect(headerNote(gm)).toEqual({ text: 'local only', tone: 'muted' })
+    })
+
+    it('says in the header that the branch the checked-out one tracks was deleted', async () => {
+      await gm.deleteBranch({ kind: 'remote', name: 'origin/feature/stock-reservations' })
+      await gm.confirmDelete(false)
+      expect(headerNote(gm)).toEqual({ text: 'origin/feature/stock-reservations was deleted', tone: 'warning' })
     })
 
     it('selecting a local branch jumps to its tip commit', async () => {
@@ -226,7 +246,7 @@ describe('useGitManager', () => {
       expect(failing.status.value).toBe(message)
       expect(failing.repository.value?.name).toBe('inventory-service')
       expect(failing.historyLoading.value || failing.filesLoading.value || failing.diffLoading.value).toBe(false)
-      if (method === 'getBranches') expect(failing.branches.value).toEqual({ local: [], remote: [] })
+      if (method === 'getBranches') expect(failing.branches.value).toEqual({ local: [], remote: [], remotes: [] })
       if (method === 'getHistory') expect(failing.commits.value).toEqual([])
       if (method === 'getCommitFiles') expect(failing.files.value).toEqual([])
       if (method === 'getFileDiff') expect(failing.activeHunks.value).toEqual([])
@@ -441,7 +461,7 @@ describe('useGitManager', () => {
         id,
         name: id,
         currentBranch: 'main',
-        localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: commits[0]!.hash }],
+        localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: commits[0]!.hash, upstream: null }],
         remoteBranches: [],
         commits,
       }
@@ -805,7 +825,7 @@ describe('useGitManager', () => {
       expect(gm.repositories.value).toEqual([])
       expect(gm.repository.value).toBeUndefined()
       expect(gm.commits.value).toEqual([])
-      expect(gm.branches.value).toEqual({ local: [], remote: [] })
+      expect(gm.branches.value).toEqual({ local: [], remote: [], remotes: [] })
     })
   })
 
@@ -904,6 +924,23 @@ describe('useGitManager', () => {
       expect(asking.currentBranch.value).toBe('release/2.4')
     })
 
+    it('goes by the remotes’ real names: team/sub/main is main’s, and team/sub/topic checks out as topic', async () => {
+      const source = new MockGitDataSource()
+      const getBranches = source.getBranches.bind(source)
+      source.getBranches = async (repoId) => {
+        const branches = await getBranches(repoId)
+        const teamSub = [{ name: 'team/sub/main', tipHash: branches.remote[0]!.tipHash }, { name: 'team/sub/topic', tipHash: branches.remote[0]!.tipHash }]
+        return { ...branches, remote: [...branches.remote, ...teamSub], remotes: [...branches.remotes, 'team/sub'] }
+      }
+      source.checkout = async () => ({ kind: 'confirm', commitsLeft: 1 })
+      const slashed = await loadedManager(source)
+      expect(slashed.checkoutableRemotes.value).toContain('team/sub/topic')
+      expect(slashed.checkoutableRemotes.value).not.toContain('team/sub/main')
+
+      await slashed.checkoutRemoteBranch('team/sub/topic')
+      expect(slashed.pendingCheckout.value?.destination).toBe('topic')
+    })
+
     it('cancelling the question changes nothing', async () => {
       const source = new MockGitDataSource()
       source.checkout = async () => ({ kind: 'confirm', commitsLeft: 1 })
@@ -944,7 +981,7 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Already up to date with origin/feature/stock-reservations')
       await gm.push()
       expect(gm.status.value).toBe('Pushed 2 commits to origin/feature/stock-reservations')
-      expect(gm.headerSyncLabel.value).toBeNull()
+      expect(gm.headerSync.value).toBeNull()
       expect(gm.branches.value.local.find((branch) => branch.name === 'feature/stock-reservations')!.ahead).toBe(0)
     })
 
@@ -1008,17 +1045,13 @@ describe('useGitManager', () => {
       expect(failing.runningOperation.value).toBeNull()
     })
 
-    it('shows a detached HEAD as such, and refuses to pull or push without a branch', async () => {
+    it('shows a detached HEAD as such, with nothing to say of what it tracks', async () => {
       const source = new MockGitDataSource()
       const listRepositories = source.listRepositories.bind(source)
       source.listRepositories = async () => (await listRepositories()).map((repo) => ({ ...repo, currentBranch: null }))
       const detached = await loadedManager(source)
       expect(detached.headLabel.value).toBe('detached HEAD')
-      expect(detached.headerSyncLabel.value).toBeNull()
-      await detached.pull()
-      expect(detached.status.value).toBe('Failed: no branch is checked out')
-      await detached.push()
-      expect(detached.status.value).toBe('Failed: no branch is checked out')
+      expect(detached.headerSync.value).toBeNull()
     })
 
     it('a failed checkout leaves the current branch alone', async () => {
@@ -1455,6 +1488,443 @@ describe('useGitManager comparing files from branches, repositories and disk', (
     await gm.swapComparePaths()
     expect(gm.leftSide.value).toEqual(right)
     expect(gm.rightSide.value).toEqual(left)
+  })
+})
+
+describe('useGitManager saying why Fetch, Pull and Push can’t run', () => {
+  const AVAILABLE = { available: true, note: null }
+  const ALL_AVAILABLE = { fetch: AVAILABLE, pull: AVAILABLE, push: AVAILABLE }
+  const unavailable = (note: string) => ({ available: false, note })
+  const CHECKED_OUT = 'feature/stock-reservations'
+
+  /** The sample source with its first repository changed, and a record of the fetches, pulls and pushes that reach it. */
+  function sourceWithInventory(change: (inventory: SampleRepository) => void) {
+    const repositories = structuredClone(sampleRepositories)
+    change(repositories[0]!)
+    const source = new MockGitDataSource(repositories)
+    const reached: string[] = []
+    const { fetch, pull, push } = source
+    source.fetch = async (repoId) => (reached.push('fetch'), fetch.call(source, repoId))
+    source.pull = async (repoId, branch) => (reached.push('pull'), pull.call(source, repoId, branch))
+    source.push = async (repoId, branch) => (reached.push('push'), push.call(source, repoId, branch))
+    return { source, reached }
+  }
+
+  /** The checked-out sample branch as one that tracks nothing, or whose remote branch has gone. */
+  function withoutRemoteBranch(upstream: SampleRepository['localBranches'][number]['upstream']) {
+    return sourceWithInventory((inventory) => {
+      inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== `origin/${CHECKED_OUT}`)
+      Object.assign(inventory.localBranches[0]!, { ahead: 0, behind: 0, upstream })
+    })
+  }
+
+  it('holds nothing back for a branch that tracks a remote’s branch, nor before a repository is open', async () => {
+    expect(manager().remoteButtons.value).toEqual(ALL_AVAILABLE)
+    expect((await loadedManager()).remoteButtons.value).toEqual(ALL_AVAILABLE)
+  })
+
+  it('holds Pull back for a local-only branch, saying why when it is pressed, and says where Push will create it', async () => {
+    const { source, reached } = withoutRemoteBranch(null)
+    const gm = await loadedManager(source)
+    expect(gm.remoteButtons.value).toEqual({
+      fetch: AVAILABLE,
+      pull: unavailable(`${CHECKED_OUT} is local only, so there is nothing to pull`),
+      push: { available: true, note: `Push will create origin/${CHECKED_OUT} and track it` },
+    })
+
+    await gm.pull()
+    expect(gm.status.value).toBe(`${CHECKED_OUT} is local only, so there is nothing to pull`)
+    // Said in the status bar, as commentary: nothing failed, and nothing ran.
+    expect(gm.toasts.value).toEqual([])
+    expect(gm.runningOperation.value).toBeNull()
+    expect(reached).toEqual([])
+
+    await gm.push()
+    expect(gm.status.value).toBe(`Pushed ${CHECKED_OUT} to origin as a new branch; it now tracks origin/${CHECKED_OUT}`)
+    expect(gm.remoteButtons.value).toEqual(ALL_AVAILABLE)
+  })
+
+  it('holds Pull back when the remote branch was deleted, and says Push will create it again', async () => {
+    const { source, reached } = withoutRemoteBranch({ name: `origin/${CHECKED_OUT}`, kind: 'remote', gone: true })
+    const gm = await loadedManager(source)
+    expect(gm.remoteButtons.value).toEqual({
+      fetch: AVAILABLE,
+      pull: unavailable(`origin/${CHECKED_OUT} was deleted`),
+      push: { available: true, note: `Push will create origin/${CHECKED_OUT} again` },
+    })
+
+    await gm.pull()
+    expect(gm.status.value).toBe(`origin/${CHECKED_OUT} was deleted`)
+    expect(reached).toEqual([])
+
+    await gm.push()
+    expect(gm.status.value).toBe(`Pushed ${CHECKED_OUT}, creating origin/${CHECKED_OUT} again`)
+    expect(gm.remoteButtons.value).toEqual(ALL_AVAILABLE)
+  })
+
+  it('holds Pull and Push back with a detached HEAD, and Fetch still runs', async () => {
+    const { source, reached } = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    const gm = await loadedManager(source)
+    const reason = unavailable('No branch is checked out')
+    expect(gm.remoteButtons.value).toEqual({ fetch: AVAILABLE, pull: reason, push: reason })
+
+    await gm.pull()
+    expect(gm.status.value).toBe('No branch is checked out')
+    await gm.fetchRemote()
+    expect(gm.status.value).toBe('Fetched: everything was up to date')
+    await gm.push()
+    expect(gm.status.value).toBe('No branch is checked out')
+    expect(reached).toEqual(['fetch'])
+    expect(gm.toasts.value).toEqual([])
+  })
+
+  it('holds all three back in a repository with no remote', async () => {
+    const { source, reached } = sourceWithInventory(() => {})
+    const getBranches = source.getBranches.bind(source)
+    source.getBranches = async (repoId) => {
+      const { local } = await getBranches(repoId)
+      return { local: local.map((branch) => ({ ...branch, ahead: 0, behind: 0, upstream: null })), remote: [], remotes: [] }
+    }
+    const gm = await loadedManager(source)
+    const reason = unavailable('This repository has no remote')
+    expect(gm.remoteButtons.value).toEqual({ fetch: reason, pull: reason, push: reason })
+
+    for (const press of [gm.fetchRemote, gm.pull, gm.push]) {
+      await gm.selectCommit(1)
+      await press()
+      expect(gm.status.value).toBe('This repository has no remote')
+    }
+    expect(reached).toEqual([])
+  })
+
+  it('holds nothing back while the branches load, then goes by them', async () => {
+    const held = heldSource(sourceWithInventory((inventory) => (inventory.currentBranch = null)).source)
+    held.hold('getBranches')
+    const opening = manager(held.source)
+    const loaded = opening.load()
+    await settle()
+    expect(opening.repository.value?.name).toBe('inventory-service')
+    expect(opening.remoteButtons.value).toEqual(ALL_AVAILABLE)
+
+    await held.callsTo('getBranches')[0]!.release()
+    await loaded
+    expect(opening.remoteButtons.value.pull).toEqual(unavailable('No branch is checked out'))
+  })
+
+  it('leaves the answer to the source when the branches couldn’t be read', async () => {
+    const { source, reached } = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    source.getBranches = async () => {
+      throw new Error('unreadable')
+    }
+    const gm = await loadedManager(source)
+    expect(gm.remoteButtons.value).toEqual(ALL_AVAILABLE)
+
+    // The buttons know nothing, so the press goes ahead; there is still no branch to pull into.
+    await gm.pull()
+    expect(gm.toasts.value.map((toast) => toast.message)).toContain('Failed: No branch is checked out')
+    expect(reached).toEqual([])
+  })
+})
+
+describe('useGitManager following the arrow keys', () => {
+  /**
+   * The sample source, and what was read from it for a selection: a commit's files or a file's diff
+   * (`read`), and the repositories whose history was asked for (`opened`).
+   */
+  function recordingSource() {
+    const source = new MockGitDataSource()
+    const read: string[] = []
+    const opened: string[] = []
+    const getHistory = source.getHistory.bind(source)
+    source.getHistory = (repoId, limit) => {
+      opened.push(repoId)
+      return getHistory(repoId, limit)
+    }
+    const getCommitFiles = source.getCommitFiles.bind(source)
+    source.getCommitFiles = (repoId, hash) => {
+      read.push(`files of ${hash}`)
+      return getCommitFiles(repoId, hash)
+    }
+    const getFileDiff = source.getFileDiff.bind(source)
+    source.getFileDiff = (repoId, hash, path) => {
+      read.push(`diff of ${path}`)
+      return getFileDiff(repoId, hash, path)
+    }
+    return { source, read, opened }
+  }
+
+  /** A loaded manager, and the lists of what it reads from here on. */
+  async function followingKeys(prepare: (source: MockGitDataSource) => void = () => {}) {
+    const { source, read, opened } = recordingSource()
+    prepare(source)
+    const gm = await loadedManager(source)
+    read.length = 0
+    opened.length = 0
+    return { gm, read, opened }
+  }
+
+  const keysRest = () => vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+  const keysRestOnRepository = () => vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS)
+
+  /** Lists the pricing repository as one whose folder has gone. */
+  function withPricingMissing(source: MockGitDataSource): void {
+    const listRepositories = source.listRepositories.bind(source)
+    source.listRepositories = async () =>
+      (await listRepositories()).map((repo) => (repo.id === 'pricing' ? { ...repo, problem: 'Folder not found' } : repo))
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('moving to a commit selects it at once, as a click would, and reads it only when the keys have rested', async () => {
+    const { gm, read } = await followingKeys()
+    await gm.selectFile(1)
+    await gm.openCompare()
+    read.length = 0
+
+    void gm.moveToCommit(3)
+    expect(gm.commit.value?.hash).toBe('2d6e914')
+    expect(gm.status.value).toBe('Viewing commit 2d6e914')
+    expect(gm.selectedFileIndex.value).toBe(0)
+    expect(gm.compareOpen.value).toBe(false)
+    expect(gm.filesLoading.value).toBe(true)
+    expect(gm.files.value).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(KEYS_REST_MS - 1)
+    expect(read).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(read).toEqual(['files of 2d6e914', 'diff of src/main/java/com/example/inventory/catalog/SkuLookup.java'])
+    expect(gm.filesLoading.value).toBe(false)
+    expect(gm.file.value?.path).toMatch(/SkuLookup\.java$/)
+    expect(gm.activeHunks.value).toEqual(skuLookupDiff)
+  })
+
+  it('reads only the commit the keys stop on, however many they passed', async () => {
+    const { gm, read } = await followingKeys()
+    for (const index of [1, 2, 3, 4]) {
+      void gm.moveToCommit(index)
+      // A key held down repeats well inside the time the keys must rest.
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS / 3)
+    }
+    await keysRest()
+
+    const stoppedOn = gm.commits.value[4]!.hash
+    expect(gm.commit.value?.hash).toBe(stoppedOn)
+    expect(read.filter((entry) => entry.startsWith('files of'))).toEqual([`files of ${stoppedOn}`])
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('a click while the keys rest is read at once, and the commit the keys were on never is', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToCommit(3)
+    await gm.selectCommit(1)
+    const clicked = gm.commits.value[1]!.hash
+    expect(read[0]).toBe(`files of ${clicked}`)
+
+    await keysRest()
+    expect(read).not.toContain('files of 2d6e914')
+    expect(gm.commit.value?.hash).toBe(clicked)
+    expect(gm.filesLoading.value).toBe(false)
+  })
+
+  it('a commit the keys left for another repository is never read into it', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToCommit(3)
+    await gm.selectRepository('storefront')
+    await keysRest()
+
+    expect(read).not.toContain('files of 2d6e914')
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('a refresh while the keys rest neither reads the commit early nor reads it twice', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToCommit(3)
+    await gm.refresh()
+    expect(read).toEqual([])
+    expect(gm.commit.value?.hash).toBe('2d6e914')
+
+    await keysRest()
+    expect(read.filter((entry) => entry.startsWith('files of'))).toEqual(['files of 2d6e914'])
+  })
+
+  it('ignores a move to a commit that isn’t in the history', async () => {
+    const { gm, read } = await followingKeys()
+    await gm.moveToCommit(99)
+    await keysRest()
+    expect(gm.commit.value?.hash).toBe('9f3a1c2')
+    expect(gm.status.value).toBe('Ready')
+    expect(read).toEqual([])
+  })
+
+  it('moving to a file selects it at once and reads its diff only when the keys have rested', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToFile(1)
+    expect(gm.file.value?.path).toBe('src/main/resources/application.yml')
+    expect(gm.diffLoading.value).toBe(true)
+    expect(gm.activeHunks.value).toEqual([])
+    expect(read).toEqual([])
+
+    await keysRest()
+    expect(read).toEqual(['diff of src/main/resources/application.yml'])
+    expect(gm.diffLoading.value).toBe(false)
+    expect(gm.activeHunks.value).toEqual(reservationConfigDiff)
+  })
+
+  it('reads only the file the keys stop on, and a clicked file at once', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToFile(1)
+    void gm.moveToFile(0)
+    await keysRest()
+    expect(read).toEqual(['diff of src/main/java/com/example/inventory/reservation/ReservationExpiryJob.java'])
+    expect(gm.activeHunks.value).toEqual(expiryJobDiff)
+
+    read.length = 0
+    void gm.moveToFile(0)
+    await gm.selectFile(1)
+    expect(read).toEqual(['diff of src/main/resources/application.yml'])
+    await keysRest()
+    expect(read).toHaveLength(1)
+    expect(gm.activeHunks.value).toEqual(reservationConfigDiff)
+  })
+
+  it('says so when the commit the keys stopped on can’t be read', async () => {
+    const { source } = recordingSource()
+    const gm = await loadedManager(source)
+    source.getCommitFiles = async () => {
+      throw new Error('object file is empty')
+    }
+    void gm.moveToCommit(3)
+    await keysRest()
+    expect(gm.status.value).toBe('Couldn’t load changed files: object file is empty')
+    expect(gm.filesLoading.value).toBe(false)
+    expect(gm.files.value).toEqual([])
+  })
+
+  it('moving to a branch selects it at once, as a click would, and reads its newest commit when the keys have rested', async () => {
+    const { gm, read } = await followingKeys()
+    void gm.moveToBranch('main')
+    expect(gm.selectedBranch.value).toBe('main')
+    expect(gm.commit.value?.hash).toBe('c81f5a3')
+    expect(gm.status.value).toBe('Selected main (tip c81f5a3)')
+    expect(gm.filesLoading.value).toBe(true)
+    expect(read).toEqual([])
+
+    await keysRest()
+    expect(read[0]).toBe('files of c81f5a3')
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('reads only the branch the keys stop on, and a clicked branch at once', async () => {
+    const { gm, read } = await followingKeys()
+    for (const branch of ['main', 'bugfix/sku-null-check', 'origin/release/2.4']) void gm.moveToBranch(branch)
+    await keysRest()
+    expect(read.filter((entry) => entry.startsWith('files of'))).toEqual(['files of e5d9a72'])
+
+    read.length = 0
+    void gm.moveToBranch('main')
+    await gm.selectBranch('bugfix/sku-null-check')
+    expect(read[0]).toBe('files of 2d6e914')
+    await keysRest()
+    expect(read).not.toContain('files of c81f5a3')
+    expect(gm.selectedBranch.value).toBe('bugfix/sku-null-check')
+  })
+
+  it('moving to a repository makes it the open one at once, and reads it when the keys have rested a third of a second', async () => {
+    const { gm, opened } = await followingKeys()
+    void gm.moveToRepository('storefront')
+    expect(gm.repository.value?.name).toBe('storefront-web')
+    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(gm.selectedBranch.value).toBe('develop')
+    expect(gm.historyLoading.value).toBe(true)
+    expect(gm.commits.value).toEqual([])
+    expect(gm.branches.value.local).toEqual([])
+
+    // The rest that is long enough for a commit is not long enough for a repository.
+    await keysRest()
+    expect(opened).toEqual([])
+    await vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS - KEYS_REST_MS - 1)
+    expect(opened).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(opened).toEqual(['storefront'])
+    expect(gm.historyLoading.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.branches.value.local.map((branch) => branch.name)).toContain('develop')
+    expect(gm.files.value.length).toBeGreaterThan(0)
+  })
+
+  it('opens only the repository the keys stop on, however many they were tapped past', async () => {
+    const { gm, opened } = await followingKeys()
+    for (const id of ['pricing', 'storefront', 'buildtools']) {
+      void gm.moveToRepository(id)
+      // A tap at a time: slower than a held key, and still inside the time the keys must rest.
+      await vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS - 80)
+    }
+    expect(opened).toEqual([])
+    await keysRestOnRepository()
+    expect(opened).toEqual(['buildtools'])
+    expect(gm.repository.value?.name).toBe('build-tools')
+  })
+
+  it('a click on a repository while the keys rest opens it at once, and the one the keys were on never opens', async () => {
+    const { gm, opened } = await followingKeys()
+    void gm.moveToRepository('storefront')
+    await gm.selectRepository('pricing')
+    expect(opened).toEqual(['pricing'])
+    await keysRestOnRepository()
+    expect(opened).toEqual(['pricing'])
+    expect(gm.repository.value?.name).toBe('pricing-api')
+  })
+
+  it('passes over a repository whose row shows a problem, which a click still tries to open', async () => {
+    const { gm, opened } = await followingKeys(withPricingMissing)
+    await gm.moveToRepository('pricing')
+    await keysRestOnRepository()
+    expect(gm.repository.value?.name).toBe('inventory-service')
+    expect(gm.status.value).toBe('Ready')
+    expect(opened).toEqual([])
+
+    await gm.selectRepository('pricing')
+    expect(gm.repository.value?.name).toBe('pricing-api')
+    expect(gm.status.value).toBe('Opened pricing-api')
+    expect(opened).toEqual(['pricing'])
+  })
+
+  it('still opens the repository the keys were on before they came to rest on one that can’t be opened', async () => {
+    const { gm, opened } = await followingKeys(withPricingMissing)
+    void gm.moveToRepository('storefront')
+    void gm.moveToRepository('pricing')
+    await keysRestOnRepository()
+    // The highlight never left storefront-web, so that is what the screen must show.
+    expect(opened).toEqual(['storefront'])
+    expect(gm.repository.value?.name).toBe('storefront-web')
+  })
+
+  it('skips a refresh while the keys rest on a repository, as it does while one opens', async () => {
+    const { gm, opened } = await followingKeys()
+    void gm.moveToRepository('storefront')
+    await gm.refresh({ announce: true })
+    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(opened).toEqual([])
+
+    await keysRestOnRepository()
+    expect(opened).toEqual(['storefront'])
+  })
+
+  it('ignores a move to a repository that isn’t on the list', async () => {
+    const { gm, opened } = await followingKeys()
+    await gm.moveToRepository('no-such-repository')
+    await keysRestOnRepository()
+    expect(gm.repository.value?.name).toBe('inventory-service')
+    expect(opened).toEqual([])
   })
 })
 

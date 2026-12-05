@@ -1,4 +1,5 @@
 import { localNameOf } from '../../../src/lib/checkout'
+import { splitRemoteBranch } from '../../../src/lib/refs'
 import {
   checkedOutRefusal,
   defaultBranchRefusal,
@@ -7,7 +8,7 @@ import {
   movedOnRemote,
   movedSincePreview,
 } from '../../../src/lib/deleteBranch'
-import type { Branches, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
+import type { BranchLists, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
 import { networkAccessFor } from './network'
 import { LOCAL_BRANCH_PREFIX, PUSH_FLAG, REMOTE_BRANCH_PREFIX, deletedTipIn, localBranchRef, parsePushPorcelain } from './parse'
 import { GitError, runGit } from './runGit'
@@ -23,7 +24,7 @@ import { GitError, runGit } from './runGit'
 /** What the app needs to know about the repository; GitCliDataSource reads it once per call. */
 export interface DeleteContext {
   folder: string
-  branches: Branches
+  branches: BranchLists
   /** The checked-out branch, or null when HEAD is detached. */
   currentBranch: string | null
   /** False for a HEAD with no commits (a new or orphan branch): it keeps nothing. */
@@ -137,9 +138,9 @@ async function deleteRemote({ folder }: DeleteContext, remoteBranch: string, tip
 
 /** The remote a remote branch is on, and its name there. */
 async function ownerOf(folder: string, remoteBranch: string): Promise<{ remote: string; branch: string }> {
-  const branch = localNameOf(remoteBranch, await remotesOf(folder))
-  if (branch === null) throw new GitError(`${remoteBranch} belongs to no remote`)
-  return { remote: remoteBranch.slice(0, -(branch.length + 1)), branch }
+  const owner = splitRemoteBranch(remoteBranch, await remotesOf(folder))
+  if (owner === null) throw new GitError(`${remoteBranch} belongs to no remote`)
+  return owner
 }
 
 /** The branch HEAD points at in `ls-remote --symref` output ('ref: refs/heads/main\tHEAD'), or null when it points at none. */

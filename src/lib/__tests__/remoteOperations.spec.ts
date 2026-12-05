@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { fetchedMessage, publishedMessage, pulledMessage, pushedMessage, remoteChanges } from '../remoteOperations'
+import {
+  fetchedMessage,
+  firstPushMessage,
+  nowTrackingMessage,
+  pulledMessage,
+  pushedMessage,
+  recreatedMessage,
+  remoteChanges,
+} from '../remoteOperations'
 
 const branch = (name: string, tipHash: string) => ({ name, tipHash })
 
@@ -38,7 +46,15 @@ describe('pull and push wording', () => {
     expect(pushedMessage(0, 'origin/feature')).toBe('Nothing to push; origin/feature is up to date')
   })
 
-  it('says where a published branch went and what it tracks now', () => {
-    expect(publishedMessage('feature/x', 'origin')).toBe('Published feature/x to origin; it now tracks origin/feature/x')
+  it('says where a first push made the branch and what it tracks now', () => {
+    expect(firstPushMessage('feature/x', 'origin')).toBe('Pushed feature/x to origin as a new branch; it now tracks origin/feature/x')
+  })
+
+  it('says a first push went to a branch the remote already had, which it tracks now', () => {
+    expect(nowTrackingMessage('feature/x', 'origin/feature/x')).toBe('Pushed feature/x to origin/feature/x, which it now tracks')
+  })
+
+  it('says a push made a deleted branch again', () => {
+    expect(recreatedMessage('feature/x', 'origin/feature/x')).toBe('Pushed feature/x, creating origin/feature/x again')
   })
 })

@@ -220,7 +220,7 @@ describe('App merging', () => {
 
   it('says in the dialog which branch is merged while the picked name is a local branch’s and a remote one’s', async () => {
     const repositories = structuredClone(sampleRepositories)
-    repositories[0]!.localBranches.push({ name: 'origin/main', ahead: 0, behind: 0, tipHash: '2d6e914' })
+    repositories[0]!.localBranches.push({ name: 'origin/main', ahead: 0, behind: 0, tipHash: '2d6e914', upstream: null })
     await mountApp(new MockGitDataSource(repositories))
     await chooseBranch('origin/main')
     expect(wrapper.get('[data-testid="merge-shared-name"]').text()).toBe(

@@ -10,7 +10,7 @@ import {
   movedForwardMessage,
 } from '../../../src/lib/merge'
 import type {
-  Branches,
+  BranchLists,
   ConflictFile,
   MergeOutcome,
   MergePreview,
@@ -72,19 +72,19 @@ interface MergePlan {
   stages: Stage[]
 }
 
-export async function previewMerge(folder: string, branches: Branches, branch: string): Promise<MergePreview> {
+export async function previewMerge(folder: string, branches: BranchLists, branch: string): Promise<MergePreview> {
   return (await planMerge(folder, branches, branch)).preview
 }
 
 /** The three versions of each file the user can resolve. */
-export async function mergeConflicts(folder: string, branches: Branches, request: MergeRequest): Promise<ConflictFile[]> {
+export async function mergeConflicts(folder: string, branches: BranchLists, request: MergeRequest): Promise<ConflictFile[]> {
   const plan = await plannedFor(folder, branches, request)
   return Promise.all(plan.preview.conflicts.map((path) => conflictFile(folder, plan.stages, path)))
 }
 
 export async function merge(
   folder: string,
-  branches: Branches,
+  branches: BranchLists,
   request: MergeRequest,
   resolutions: MergeResolution[],
 ): Promise<OperationResult> {
@@ -103,7 +103,7 @@ export async function merge(
 }
 
 /** The plan for a request, refused if either branch has moved, or another is checked out, since its preview. */
-async function plannedFor(folder: string, branches: Branches, request: MergeRequest): Promise<MergePlan> {
+async function plannedFor(folder: string, branches: BranchLists, request: MergeRequest): Promise<MergePlan> {
   if (!FULL_HASH.test(request.ours) || !FULL_HASH.test(request.theirs)) throw new GitError('Not a merge this app worked out')
   const plan = await planMerge(folder, branches, request.branch)
   const { into, ours, theirs } = plan.preview
@@ -111,7 +111,7 @@ async function plannedFor(folder: string, branches: Branches, request: MergeRequ
   return plan
 }
 
-async function planMerge(folder: string, branches: Branches, branch: string): Promise<MergePlan> {
+async function planMerge(folder: string, branches: BranchLists, branch: string): Promise<MergePlan> {
   const into = await checkedOutBranch(folder)
   if (into === null) throw new GitError('no branch is checked out: check out the branch to merge into first')
   if ((await unfinishedOperation(folder)) !== null) throw new GitError(MERGE_IN_PROGRESS)
@@ -165,7 +165,7 @@ async function exists(path: string): Promise<boolean> {
  * does to git; the dialog offers it once and says which it means (`sharedNameNote`), and Pull
  * doesn't offer an upstream that is shadowed so.
  */
-function refOf(branches: Branches, branch: string, into: string): string {
+function refOf(branches: BranchLists, branch: string, into: string): string {
   if (branches.local.some((candidate) => candidate.name === branch)) {
     if (branch === into) throw new GitError(`${branch} is the branch you’re on: pick another to merge into it`)
     return `${LOCAL_BRANCH_PREFIX}${branch}`
@@ -174,7 +174,7 @@ function refOf(branches: Branches, branch: string, into: string): string {
   throw new GitError(`Unknown branch: ${branch}`)
 }
 
-function isRemoteBranch(branches: Branches, branch: string): boolean {
+function isRemoteBranch(branches: BranchLists, branch: string): boolean {
   return !branches.local.some((candidate) => candidate.name === branch)
 }
 

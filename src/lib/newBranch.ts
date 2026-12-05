@@ -1,7 +1,6 @@
-import type { BranchStart, Branches } from '@/types/git'
+import type { BranchStart, BranchLists } from '@/types/git'
 import { localNameOf } from './checkout'
 import { pluralize, shortHash } from './format'
-import { splitRemoteBranch } from './refs'
 
 /** One of git's rules for a branch name (`git check-ref-format --branch`), and how to say it's broken. */
 interface NameRule {
@@ -42,12 +41,11 @@ function nestsWith(name: string, existing: string): boolean {
  * refused when a local branch has it; when a remote branch has it whole ('origin/main'), since a local
  * branch of that name would be taken for the remote one (the branch list, labels, and merging an
  * upstream all go by name); and when a remote branch has it after its remote ('origin/feature/x' for
- * 'feature/x'): Push would publish a local twin that doesn't track the remote branch onto it (or be
- * refused), and Checkout on the remote branch is the way to work on it. A data source passes `remotes`,
- * the remotes' real names, since one may hold a slash ('team/sub'); the dialog, which is told only the
- * branches, leaves it out and takes the first segment, as elsewhere in the UI (`splitRemoteBranch`).
+ * 'feature/x'): Push would send a local twin that doesn't track the remote branch onto it (or be
+ * refused), and Checkout on the remote branch is the way to work on it. `remotes` are the remotes' real
+ * names, since one may hold a slash ('team/sub'): its remote branch 'team/sub/main' is a twin of 'main'.
  */
-export function branchNameProblem(name: string, branches: Branches, remotes?: string[]): string | null {
+export function branchNameProblem(name: string, branches: BranchLists, remotes: string[]): string | null {
   if (name === '') return 'Enter a name for the branch'
   const broken = NAME_RULES.find((rule) => rule.breaks(name))
   if (broken) return `"${name}" can’t be a branch name: ${broken.reason}`
@@ -55,16 +53,11 @@ export function branchNameProblem(name: string, branches: Branches, remotes?: st
   if (local) return `A local branch ${local.name} already exists`
   const shadowed = branches.remote.find((branch) => sameName(branch.name, name))
   if (shadowed) return `${shadowed.name} is a remote branch: a local branch of that name would be taken for it`
-  const remote = branches.remote.find((branch) => sameName(nameOnRemote(branch.name, remotes) ?? '', name))
+  const remote = branches.remote.find((branch) => sameName(localNameOf(branch.name, remotes) ?? '', name))
   if (remote) return `${remote.name} already exists: check it out to work on it`
   const nesting = branches.local.find((branch) => nestsWith(name, branch.name))
   if (nesting) return `${name} can’t exist alongside ${nesting.name}: git keeps branches as files, and one would be a folder`
   return null
-}
-
-/** A remote branch's name on its remote, or null when it has none (or, with `remotes` given, no remote has it). */
-function nameOnRemote(remoteBranch: string, remotes: string[] | undefined): string | null {
-  return remotes ? localNameOf(remoteBranch, remotes) : (splitRemoteBranch(remoteBranch)?.branch ?? null)
 }
 
 /** How the user knows a start: the branch's name, or the commit's short hash. */

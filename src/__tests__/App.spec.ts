@@ -6,6 +6,7 @@ import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { heldSource } from '@/composables/__tests__/heldSource'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
+import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
 import App from '../App.vue'
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
@@ -20,6 +21,11 @@ function statusText(wrapper: Awaited<ReturnType<typeof mountApp>>) {
 
 function buttonByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) {
   return wrapper.findAll('button').find((b) => b.text().includes(text))!
+}
+
+/** A row of the history or of the changed files: both are listboxes, and their rows options. */
+function rowByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) {
+  return wrapper.findAll('[role="option"]').find((row) => row.text().includes(text))!
 }
 
 /** A branch row in the sidebar, by its exact name. */
@@ -71,7 +77,7 @@ describe('App', () => {
 
   it('selecting a commit updates the diff panel', async () => {
     const wrapper = await mountApp()
-    await buttonByText(wrapper, 'Paginate GET /items').trigger('click')
+    await rowByText(wrapper, 'Paginate GET /items').trigger('click')
     expect(wrapper.text()).toContain('Changes in 18c4b6f · Paginate GET /items')
     expect(statusText(wrapper)).toBe('Viewing commit 18c4b6f')
   })
@@ -92,10 +98,92 @@ describe('App', () => {
 
   it('selecting a file shows that file’s diff', async () => {
     const wrapper = await mountApp()
-    await buttonByText(wrapper, 'application.yml').trigger('click')
+    await rowByText(wrapper, 'application.yml').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('src/main/resources/application.yml')
     expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+  })
+
+  describe('following the arrow keys', () => {
+    beforeEach(() => {
+      // Only the wait for the keys to rest is faked: flushPromises needs a real setImmediate.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const commitRows = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
+      wrapper.findAll('section[aria-label="Commit graph"] [role="option"]')
+    const fileRows = (wrapper: Awaited<ReturnType<typeof mountApp>>) => wrapper.findAll('[aria-label="Changed files"] [role="option"]')
+    const selected = (rows: ReturnType<typeof commitRows>) => rows.findIndex((row) => row.attributes('aria-selected') === 'true')
+
+    it('an arrow key in the history moves the highlight at once, and the commit is read when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await commitRows(wrapper)[0]!.trigger('keydown', { key: 'ArrowDown' })
+      await commitRows(wrapper)[1]!.trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(selected(commitRows(wrapper))).toBe(2)
+      expect(statusText(wrapper)).toBe('Viewing commit c81f5a3')
+      expect(wrapper.text()).toContain("Changes in c81f5a3 · Merge branch 'bugfix/sku-null-check'")
+      expect(fileRows(wrapper)).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(fileRows(wrapper).length).toBeGreaterThan(0)
+      expect(wrapper.find('[data-testid="unified-diff"]').exists()).toBe(true)
+    })
+
+    it('an arrow key in the changed files moves the highlight at once, and the diff follows when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await fileRows(wrapper)[0]!.trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(selected(fileRows(wrapper))).toBe(1)
+      expect(wrapper.get('[aria-label="Diff viewer"]').text()).not.toContain('hold-duration: 15m')
+
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+    })
+
+    it('an arrow key in the branches selects the next branch at once, and its newest commit is read when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await branchRow(wrapper, 'feature/stock-reservations').trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(branchRow(wrapper, 'main').attributes('aria-pressed')).toBe('true')
+      expect(statusText(wrapper)).toBe('Selected main (tip c81f5a3)')
+      // Checkout belongs to the branch the keys are on now.
+      expect(buttonByText(wrapper, 'Checkout').element.closest('[role="row"]')!.textContent).toContain('main')
+      expect(fileRows(wrapper)).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(fileRows(wrapper).length).toBeGreaterThan(0)
+    })
+
+    it('an arrow key in the repositories opens the next one: its name at once, its history when the keys rest', async () => {
+      const wrapper = await mountApp()
+      await buttonByText(wrapper, 'inventory-service').trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
+      expect(statusText(wrapper)).toBe('Opened pricing-api')
+      expect(wrapper.text()).toContain('Loading history…')
+
+      // Long enough for a commit or a branch, not for a repository.
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Loading history…')
+
+      await vi.advanceTimersByTimeAsync(REPOSITORY_KEYS_REST_MS - KEYS_REST_MS)
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Loading history…')
+      expect(commitRows(wrapper).length).toBeGreaterThan(0)
+    })
   })
 
   it('checks out a branch and moves HEAD to it', async () => {
@@ -203,6 +291,34 @@ describe('App', () => {
     await flushPromises()
     expect(statusText(wrapper)).toBe('Pushed 2 commits to origin/feature/stock-reservations')
     expect(wrapper.text()).not.toContain('↑2 vs origin')
+  })
+
+  it('a button that can’t work says why on the button and, when pressed, in the status bar', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const inventory = repositories[0]!
+    inventory.remoteBranches = inventory.remoteBranches.filter((branch) => branch.name !== 'origin/feature/stock-reservations')
+    Object.assign(inventory.localBranches[0]!, { ahead: 0, behind: 0, upstream: null })
+    const wrapper = await mountApp(new MockGitDataSource(repositories))
+
+    const pull = buttonByText(wrapper, 'Pull')
+    expect(pull.attributes('aria-disabled')).toBe('true')
+    expect(pull.attributes('title')).toBe('feature/stock-reservations is local only, so there is nothing to pull')
+    await pull.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe('feature/stock-reservations is local only, so there is nothing to pull')
+
+    const push = buttonByText(wrapper, 'Push')
+    expect(push.attributes('aria-disabled')).toBeUndefined()
+    expect(push.attributes('title')).toBe('Push will create origin/feature/stock-reservations and track it')
+    await push.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe(
+      'Pushed feature/stock-reservations to origin as a new branch; it now tracks origin/feature/stock-reservations',
+    )
+    // The branch tracks origin's now, so there is something to pull from and nothing unusual about a push.
+    expect(buttonByText(wrapper, 'Pull').attributes('aria-disabled')).toBeUndefined()
+    expect(buttonByText(wrapper, 'Pull').attributes('title')).toBeUndefined()
+    expect(buttonByText(wrapper, 'Push').attributes('title')).toBeUndefined()
   })
 
   it('shows a fetch running on its button, with every write button waiting', async () => {
@@ -358,7 +474,7 @@ describe('App', () => {
       files: [],
     }))
     const wrapper = await mountApp(new MockGitDataSource([long]))
-    const rows = () => wrapper.findAll('section[aria-label="Commit graph"] button[aria-pressed]')
+    const rows = () => wrapper.findAll('section[aria-label="Commit graph"] [role="option"]')
     expect(rows()).toHaveLength(200)
     await wrapper.get('[data-testid="show-more-history"]').trigger('click')
     await flushPromises()
@@ -519,6 +635,23 @@ describe('App', () => {
       expect(branchRow(wrapper, 'bugfix/sku-null-check')).toBeUndefined()
     })
 
+    it('marks the local copy of a deleted remote branch, in its row and, once it is checked out, in the header', async () => {
+      const wrapper = await mountApp()
+      const tracking = (name: string) => branchRow(wrapper, name).find('[data-testid="branch-tracking"]')
+      expect(tracking('bugfix/sku-null-check').exists()).toBe(false)
+
+      await selectAndDelete(wrapper, 'origin/bugfix/sku-null-check')
+      await questionOf(wrapper).answer('Delete')
+      await flushPromises()
+      expect(tracking('bugfix/sku-null-check').text()).toBe('remote deleted')
+      expect(tracking('bugfix/sku-null-check').attributes('data-kind')).toBe('warning')
+
+      await branchRow(wrapper, 'bugfix/sku-null-check').trigger('click')
+      await buttonByText(wrapper, 'Checkout').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="header-sync"]').text()).toBe('origin/bugfix/sku-null-check was deleted')
+    })
+
     it('says on the button that a delete is running, once it is more than a look at the branch', async () => {
       const held = heldSource()
       const wrapper = await mountApp(held.source)
@@ -592,10 +725,27 @@ describe('App', () => {
       expect(branchRow(wrapper, 'topic').attributes('aria-pressed')).toBe('true')
     })
 
+    it('marks the new branch local only, in its row and in the header, until it is pushed', async () => {
+      stubDialogs()
+      const wrapper = await mountApp()
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      await newBranchDialog(wrapper).get('input[type="text"]').setValue('topic')
+      await newBranchDialog(wrapper).get('form').trigger('submit')
+      await flushPromises()
+      const tracking = () => branchRow(wrapper, 'topic').find('[data-testid="branch-tracking"]')
+      expect(tracking().text()).toBe('local only')
+      expect(wrapper.get('[data-testid="header-sync"]').text()).toBe('local only')
+
+      await buttonByText(wrapper, 'Push').trigger('click')
+      await flushPromises()
+      expect(tracking().exists()).toBe(false)
+      expect(wrapper.find('[data-testid="header-sync"]').exists()).toBe(false)
+    })
+
     it('starts the branch from the commit selected in the history, and shows a refusal in the dialog', async () => {
       stubDialogs()
       const wrapper = await mountApp()
-      await buttonByText(wrapper, 'Reserve stock at checkout').trigger('click')
+      await rowByText(wrapper, 'Reserve stock at checkout').trigger('click')
       await flushPromises()
       await wrapper.get('button[aria-label="New branch…"]').trigger('click')
       const dialog = newBranchDialog(wrapper)
@@ -623,6 +773,32 @@ describe('App', () => {
       expect(newBranchDialog(refusing).attributes('open')).toBeUndefined()
     })
 
+    it('splits remote branches by the remotes’ real names, in the list and in the dialog', async () => {
+      stubDialogs()
+      const source = new MockGitDataSource()
+      const getBranches = source.getBranches.bind(source)
+      source.getBranches = async (repoId) => {
+        const branches = await getBranches(repoId)
+        const tipHash = branches.remote[0]!.tipHash
+        const teamSub = [{ name: 'team/sub/main', tipHash }, { name: 'team/sub/topic', tipHash }]
+        return { ...branches, remote: [...branches.remote, ...teamSub], remotes: [...branches.remotes, 'team/sub'] }
+      }
+      const wrapper = await mountApp(source)
+      expect(wrapper.get('nav').text()).toContain('Remote · origin, team/sub')
+
+      // team/sub/main is main's, which is here already; team/sub/topic would check out as topic.
+      await branchRow(wrapper, 'team/sub/main').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('nav button').some((button) => button.text() === 'Checkout')).toBe(false)
+      await branchRow(wrapper, 'team/sub/topic').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('nav button').some((button) => button.text() === 'Checkout')).toBe(true)
+
+      await wrapper.get('button[aria-label="New branch…"]').trigger('click')
+      await newBranchDialog(wrapper).get('input[type="text"]').setValue('topic')
+      expect(newBranchDialog(wrapper).text()).toContain('team/sub/topic already exists: check it out to work on it')
+    })
+
     it('offers New branch only on a host that creates branches', async () => {
       const without = mount(App, {
         props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] },
@@ -638,7 +814,7 @@ describe('App', () => {
         return (await mountApp(source)).find('button[aria-label="New branch…"]')
       }
       const noHistory = (source: MockGitDataSource) => (source.getHistory = async () => ({ commits: [], hasMore: false }))
-      const noBranches = (source: MockGitDataSource) => (source.getBranches = async () => ({ local: [], remote: [] }))
+      const noBranches = (source: MockGitDataSource) => (source.getBranches = async () => ({ local: [], remote: [], remotes: [] }))
 
       expect((await newBranchButton(noHistory)).exists()).toBe(true)
       expect((await newBranchButton(noBranches)).exists()).toBe(true)

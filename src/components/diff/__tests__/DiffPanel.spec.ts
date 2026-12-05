@@ -66,6 +66,11 @@ function buttonByText(wrapper: ReturnType<typeof mountPanel>, text: string) {
   return wrapper.findAll('button').find((b) => b.text().includes(text))!
 }
 
+/** A changed file's row in the list: an option of its listbox. */
+function fileRow(wrapper: ReturnType<typeof mountPanel>, text: string) {
+  return wrapper.findAll('[role="option"]').find((row) => row.text().includes(text))!
+}
+
 describe('DiffPanel in commit mode', () => {
   it('titles the panel with the commit and lists its files', () => {
     const wrapper = mountPanel()
@@ -116,7 +121,7 @@ describe('DiffPanel in commit mode', () => {
         compareLabels: { left: '', right: '' },
       },
     })
-    const row = wrapper.get('button[aria-pressed="true"]')
+    const row = wrapper.get('[role="option"][aria-selected="true"]')
     expect(row.text()).toContain('R')
     expect(row.text()).toContain('guide.md')
     expect(row.text()).toContain('renamed from GUIDE.md')
@@ -157,12 +162,19 @@ describe('DiffPanel in commit mode', () => {
 
   it('emits file selection, diff mode changes and compare', async () => {
     const wrapper = mountPanel()
-    await buttonByText(wrapper, 'application.yml').trigger('click')
+    await fileRow(wrapper, 'application.yml').trigger('click')
     await buttonByText(wrapper, 'Simple diff').trigger('click')
     await buttonByText(wrapper, 'Compare two files').trigger('click')
     expect(wrapper.emitted('selectFile')).toEqual([[1]])
     expect(wrapper.emitted('setDiffMode')).toEqual([['simple']])
     expect(wrapper.emitted('openCompare')).toHaveLength(1)
+  })
+
+  it('tells a file the arrow keys moved to from one that was clicked', async () => {
+    const wrapper = mountPanel()
+    await fileRow(wrapper, 'ReservationExpiryJob.java').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.emitted('moveToFile')).toEqual([[1]])
+    expect(wrapper.emitted('selectFile')).toBeUndefined()
   })
 
   it('emits a switch back to the git diff', async () => {
