@@ -12,6 +12,8 @@ export interface CompareLookup {
   /** A working-tree path made absolute, refused when it leaves the repository. */
   insideFolder(folder: string, path: string): string
   pickedFiles: PickedFiles
+  /** The most a diff, or a branch's file read to be diffed, may be before it is too large (`runGit`'s `maxOutputBytes`). */
+  maxOutputBytes: number
 }
 
 /** A file on disk to diff, and how to tidy up after (a branch's version is a temporary copy). */
@@ -55,14 +57,14 @@ export async function compareSides(lookup: CompareLookup, left: CompareSide, rig
     if (failed) throw failed.reason
     const [a, b] = ready as [Materialized, Materialized]
     // Exit code 1 means "the files differ", which is the answer, not a failure.
-    return await gitDiffNoIndex(a.path, b.path)
+    return await gitDiffNoIndex(a.path, b.path, lookup.maxOutputBytes)
   } finally {
     await Promise.all(ready.map((side) => side.cleanup()))
   }
 }
 
-function gitDiffNoIndex(left: string, right: string): Promise<string> {
-  return runGit(tmpdir(), ['diff', '--no-index', '--no-ext-diff', '--', left, right], { okExitCodes: [1] })
+function gitDiffNoIndex(left: string, right: string, maxOutputBytes: number): Promise<string> {
+  return runGit(tmpdir(), ['diff', '--no-index', '--no-ext-diff', '--', left, right], { okExitCodes: [1], maxOutputBytes })
 }
 
 async function materialize(lookup: CompareLookup, side: CompareSide): Promise<Materialized> {
@@ -71,7 +73,8 @@ async function materialize(lookup: CompareLookup, side: CompareSide): Promise<Ma
   if (side.branch === null) return existingFile(lookup.insideFolder(folder, side.path))
   await requireBranch(lookup, folder, side.branch)
   // A file too large to read is on the branch: only that failure says something else.
-  const bytes = await runGitBytes(folder, ['cat-file', 'blob', `${side.branch}:${treePath(side.path)}`]).catch((error: unknown) => {
+  const read = ['cat-file', 'blob', `${side.branch}:${treePath(side.path)}`]
+  const bytes = await runGitBytes(folder, read, { maxOutputBytes: lookup.maxOutputBytes }).catch((error: unknown) => {
     throw error instanceof GitOutputTooLarge ? error : new GitError(`${side.path} isn’t on ${side.branch}`)
   })
   const temporary = await mkdtemp(join(tmpdir(), 'git-manager-compare-'))

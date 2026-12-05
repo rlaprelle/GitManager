@@ -45,6 +45,11 @@ export interface RunGitOptions {
   signal?: AbortSignal
   /** Extra environment for this command only (a merge builds its tree in a private index: GIT_INDEX_FILE). */
   env?: Record<string, string>
+  /**
+   * The most stdout git may write before it is stopped and the call rejects with GitOutputTooLarge.
+   * MAX_GIT_OUTPUT_BYTES unless given: tests give a small one rather than make git write 64 MB.
+   */
+  maxOutputBytes?: number
 }
 
 /** How a command that talks to a remote runs: where git and ssh ask for sign-in, and when a stalled transfer fails. */
@@ -84,7 +89,13 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {})
     const child = execFile(
       'git',
       [...FIXED_SETTINGS, ...(options.network?.settings ?? []), ...args],
-      { cwd, encoding: 'utf8', maxBuffer: MAX_GIT_OUTPUT_BYTES, windowsHide: true, env: { ...environmentFor(options.network), ...options.env } },
+      {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: options.maxOutputBytes ?? MAX_GIT_OUTPUT_BYTES,
+        windowsHide: true,
+        env: { ...environmentFor(options.network), ...options.env },
+      },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout)
         if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())
@@ -100,12 +111,12 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {})
 }
 
 /** Runs git like runGit, resolving with stdout as bytes: file contents, which may be binary. */
-export function runGitBytes(cwd: string, args: string[]): Promise<Buffer> {
+export function runGitBytes(cwd: string, args: string[], options: Pick<RunGitOptions, 'maxOutputBytes'> = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       [...FIXED_SETTINGS, ...args],
-      { cwd, encoding: 'buffer', maxBuffer: MAX_GIT_OUTPUT_BYTES, windowsHide: true, env: environmentFor(undefined) },
+      { cwd, encoding: 'buffer', maxBuffer: options.maxOutputBytes ?? MAX_GIT_OUTPUT_BYTES, windowsHide: true, env: environmentFor(undefined) },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout)
         if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())

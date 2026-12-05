@@ -184,6 +184,27 @@ export async function createLongRepository(fixtures: Fixtures, name: string, cou
   return repo
 }
 
+/**
+ * Commits these files (path → content) on main in one `git fast-import` run, then checks them out:
+ * thousands written and added one by one take most of a minute on GitHub's Windows runners.
+ */
+export async function commitManyInFixture(fixtures: Fixtures, repo: string, files: ReadonlyMap<string, string>, message: string) {
+  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`
+  let stream = 'commit refs/heads/main\n'
+  stream += `committer Grace Hopper <grace@example.com> ${Math.floor(Date.now() / 1000)} +0000\n`
+  stream += data(message)
+  stream += 'from refs/heads/main^0\n'
+  for (const [path, content] of files) stream += `M 644 inline ${path}\n${data(content)}`
+  stream += '\n'
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('git', ['fast-import', '--quiet'], { cwd: repo })
+    child.on('error', reject)
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`git fast-import exited ${code}`))))
+    child.stdin.end(stream)
+  })
+  await userGit(fixtures, repo, 'reset', '--quiet', '--hard')
+}
+
 /** Moves a file with `git mv` (optionally rewriting it) and commits, as the user would. */
 export async function renameInFixture(
   fixtures: Fixtures,

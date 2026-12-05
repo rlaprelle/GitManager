@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import { GitError, GitOutputTooLarge, runGit, runGitBytes } from '../runGit'
 
 // `git hash-object --stdin` waits for its input to end, which never comes: a command that runs until stopped.
@@ -54,30 +53,36 @@ describe('runGit when git can’t start', () => {
 })
 
 describe('runGit when git says more than it may', () => {
+  // A limit of a kilobyte and a file of two: the same refusal as at the real 64 MB, without writing 64 MB.
+  const LIMIT = 1024
   let folder = ''
 
   beforeAll(async () => {
-    // An empty file and one just over the limit: `diff --no-index` prints the whole of the larger one.
+    // An empty file and one over the limit: `diff --no-index` prints the whole of the larger one.
     folder = await mkdtemp(join(tmpdir(), 'git-manager-large-output-'))
     await writeFile(join(folder, 'empty.txt'), '')
-    const line = `${'x'.repeat(99)}\n`
-    await writeFile(join(folder, 'large.txt'), line.repeat(Math.ceil(MAX_GIT_OUTPUT_BYTES / line.length) + 1))
+    await writeFile(join(folder, 'large.txt'), `${'x'.repeat(99)}\n`.repeat(20))
   })
 
   afterAll(async () => {
-    // A virus scanner may still be reading the large file it has just seen written (GitHub's Windows runners).
-    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 })
   })
 
   const LARGE_DIFF = ['diff', '--no-index', '--', 'empty.txt', 'large.txt']
 
   it('stops git and says its output was too large', async () => {
-    const failure = await runGit(folder, LARGE_DIFF, { okExitCodes: [1] }).catch((error: unknown) => error)
+    const failure = await runGit(folder, LARGE_DIFF, { okExitCodes: [1], maxOutputBytes: LIMIT }).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(GitOutputTooLarge)
-  }, 60_000)
+  }, 20_000)
 
   it('says the same for a command that reads bytes', async () => {
-    const failure = await runGitBytes(folder, LARGE_DIFF).catch((error: unknown) => error)
+    const failure = await runGitBytes(folder, LARGE_DIFF, { maxOutputBytes: LIMIT }).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(GitOutputTooLarge)
-  }, 60_000)
+  }, 20_000)
+
+  it('reads the same output whole when no limit is given', async () => {
+    const diff = await runGit(folder, LARGE_DIFF, { okExitCodes: [1] })
+    expect(diff).toContain('+++ b/large.txt')
+    expect(Buffer.byteLength(diff)).toBeGreaterThan(LIMIT)
+  }, 20_000)
 })

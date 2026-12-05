@@ -4,7 +4,7 @@ import { describeGitDataSourceContract } from '../../../../src/services/__tests_
 import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
+import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 import {
@@ -508,11 +508,11 @@ describe('GitCliDataSource reading the fixture repositories', () => {
   })
 
   it('says a diff is too large to show when git’s output for it is over the limit', async () => {
+    // A limit of a kilobyte and a file of two: the same refusal as at the real 64 MB, without writing 64 MB.
     const folder = await createScratchRepository(fixtures, 'huge')
-    const line = `${'x'.repeat(99)}\n`
-    await commitInFixture(fixtures, folder, 'huge.txt', line.repeat(Math.ceil(MAX_GIT_OUTPUT_BYTES / line.length) + 1), 'Add a huge file')
+    await commitInFixture(fixtures, folder, 'huge.txt', `${'x'.repeat(99)}\n`.repeat(20), 'Add a huge file')
     await writeFile(join(folder, 'small.txt'), 'small\n')
-    const source = sourceFor({ id: 'huge', path: folder })
+    const source = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: folder }]), async () => null, async () => null, 1024)
     const { commits } = await source.getHistory('huge', 10)
 
     await expect(source.getFileDiff('huge', commits[0]!.hash, 'huge.txt')).rejects.toThrow(DIFF_TOO_LARGE)
@@ -521,6 +521,10 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     // ...and a branch's version, which is read out of git before it is diffed.
     const onMain = { kind: 'repository' as const, repoId: 'huge', branch: 'main', path: 'huge.txt' }
     await expect(source.compareFiles(working('huge', 'small.txt'), onMain)).rejects.toThrow(DIFF_TOO_LARGE)
+    // Without a limit of its own, the source reads the same diffs whole.
+    const unlimited = sourceFor({ id: 'huge', path: folder })
+    expect(await unlimited.getFileDiff('huge', commits[0]!.hash, 'huge.txt')).toHaveLength(1)
+    expect(await unlimited.compareFiles(working('huge', 'small.txt'), onMain)).toHaveLength(1)
   })
 
   /** The labels on main's tip, in a fresh repository with origin, after `configure` has run in it. */

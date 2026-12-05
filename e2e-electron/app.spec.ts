@@ -8,6 +8,7 @@ import {
   type Fixtures,
   MERGE_TEXT,
   commitInFixture,
+  commitManyInFixture,
   createFixtures,
   createLongRepository,
   createMergeRepository,
@@ -30,7 +31,7 @@ import {
   primaryFontsLoaded,
 } from '../e2e/support/pageChecks'
 import { IpcChannel } from '../electron/shared/channels'
-import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../src/lib/largeDiff'
+import { DIFF_TOO_LARGE } from '../src/lib/largeDiff'
 import type { GitManagerBridge, IpcResult } from '../src/types/bridge'
 import { createFailureEvidence } from './support/failureEvidence'
 
@@ -778,17 +779,12 @@ test('shows a renamed and edited file as one rename, diffed against its old self
 })
 
 test('summarises a large diff, says when one is too large for git’s output, and lists thousands of files', async () => {
-  // Writing 3,000 files and a 64 MB one, then committing them, takes most of the usual 30 s on GitHub's runners.
-  test.setTimeout(120_000)
   const repo = await createScratchRepository(fixtures, 'large-diffs')
   // In git's order: big.txt, then 3,000 files under gen/, then huge.txt, which is last.
-  await writeFile(join(repo, 'big.txt'), Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n') + '\n')
-  await mkdir(join(repo, 'gen'))
-  for (let i = 0; i < 3000; i++) await writeFile(join(repo, 'gen', `file${String(i).padStart(4, '0')}.txt`), `generated ${i}\n`)
-  const line = `${'x'.repeat(99)}\n`
-  await writeFile(join(repo, 'huge.txt'), line.repeat(Math.ceil(MAX_GIT_OUTPUT_BYTES / line.length) + 1))
-  await gitInFixture(fixtures, repo, 'add', '--all')
-  await gitInFixture(fixtures, repo, 'commit', '--quiet', '-m', 'Add generated and huge files')
+  const files = new Map([['big.txt', Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n') + '\n']])
+  for (let i = 0; i < 3000; i++) files.set(`gen/file${String(i).padStart(4, '0')}.txt`, `generated ${i}\n`)
+  files.set('huge.txt', 'huge in name only\n')
+  await commitManyInFixture(fixtures, repo, files, 'Add generated and huge files')
   await launch([{ id: 'large-diffs', path: repo }])
 
   await expect(diffViewer()).toContainText('3,002 files changed')
@@ -797,9 +793,12 @@ test('summarises a large diff, says when one is too large for git’s output, an
   await summary.getByRole('button', { name: 'Show the diff anyway' }).click()
   await expect(window.getByTestId('unified-diff').locator('[data-kind="add"]')).toHaveCount(2500)
 
-  const files = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option')
-  expect(await files.count(), 'rows in the page').toBeLessThan(60)
-  await files.first().focus()
+  // Main answers as it does for a diff over git's 64 MB (proved with real git, at a small limit, in
+  // GitCliDataSource.spec), without this test writing 64 MB.
+  await answerSlowly(IpcChannel.GetFileDiff, { ok: false, message: DIFF_TOO_LARGE }, 0)
+  const rows = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option')
+  expect(await rows.count(), 'rows in the page').toBeLessThan(60)
+  await rows.first().focus()
   await window.keyboard.press('End')
   const huge = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option', { name: /huge\.txt/ })
   await expect(huge).toBeFocused()
