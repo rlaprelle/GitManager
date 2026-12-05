@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { FileChange } from '@/types/git'
+import { UNMEASURED_ROWS } from '@/lib/rowWindow'
 import ChangedFileList from '../ChangedFileList.vue'
 
 const FILES: FileChange[] = [
@@ -83,5 +84,56 @@ describe('ChangedFileList', () => {
     await rows(wrapper)[3]!.trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('select')).toEqual([[3]])
     wrapper.unmount()
+  })
+
+  it('centres the name of a file at the top of the repository, which has no folder line under it', () => {
+    const wrapper = mountList(0, { files: [{ path: 'pom.xml', status: 'M' }, ...FILES] })
+    expect(rows(wrapper)[0]!.classes()).toContain('items-center')
+    expect(rows(wrapper)[0]!.findAll('.font-mono.text-gm-faint')).toHaveLength(0)
+    expect(rows(wrapper)[1]!.classes()).toContain('items-start')
+    wrapper.unmount()
+  })
+
+  describe('with thousands of files', () => {
+    const MANY: FileChange[] = Array.from({ length: 3000 }, (_, i) => ({ path: `gen/File${i}.ts`, status: 'A' }))
+
+    it('counts them all, with thousands grouped', () => {
+      const wrapper = mountList(0, { files: MANY })
+      expect(wrapper.get('h3').text()).toBe('3,000 files changed')
+      wrapper.unmount()
+    })
+
+    it('draws only the first rows where nothing can be measured, and the selected one', () => {
+      const wrapper = mountList(2500, { files: MANY })
+      const drawn = rows(wrapper).map((row) => row.attributes('data-list-row'))
+      expect(drawn).toHaveLength(UNMEASURED_ROWS + 1)
+      expect(drawn.at(-1)).toBe('2500')
+      wrapper.unmount()
+    })
+
+    it('says where each row drawn is in the whole list, for a screen reader', () => {
+      const wrapper = mountList(2500, { files: MANY })
+      const last = rows(wrapper).at(-1)!
+      expect(last.attributes('aria-setsize')).toBe('3000')
+      expect(last.attributes('aria-posinset')).toBe('2501')
+      expect(last.attributes('aria-selected')).toBe('true')
+      expect(last.text()).toContain('File2500.ts')
+      wrapper.unmount()
+    })
+
+    it('places each row at its own place in a list as tall as all of them', () => {
+      const wrapper = mountList(2500, { files: MANY })
+      expect(wrapper.get('[role="listbox"]').attributes('style')).toContain(`height: ${3000 * 44 - 2}px`)
+      expect(rows(wrapper).at(-1)!.attributes('style')).toContain(`top: ${2500 * 44}px`)
+      wrapper.unmount()
+    })
+
+    it('goes to the last file with End, though it isn’t drawn', async () => {
+      const wrapper = mountList(0, { files: MANY })
+      rows(wrapper)[0]!.element.focus()
+      await rows(wrapper)[0]!.trigger('keydown', { key: 'End' })
+      expect(wrapper.emitted('move')).toEqual([[2999]])
+      wrapper.unmount()
+    })
   })
 })

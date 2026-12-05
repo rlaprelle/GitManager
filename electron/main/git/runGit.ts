@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
 import { stopProcessTree } from './processTree'
 
 /** A git command failed; the message is git's own explanation, without its "fatal:" prefix. */
@@ -18,6 +19,21 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * Git wrote more than MAX_GIT_OUTPUT_BYTES, and was stopped. Said in general words: a caller that
+ * knows what the output was (a diff) says it in its own.
+ */
+export class GitOutputTooLarge extends GitError {
+  override name = 'GitOutputTooLarge'
+
+  constructor() {
+    super('Git’s output was too large to read')
+  }
+}
+
+/** Node's code for a child process that wrote more than `maxBuffer`, which it then stops. */
+const OUTPUT_TOO_LARGE = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+
 export interface RunGitOptions {
   /** Exit codes that mean success for this command (`diff --no-index` exits 1 when files differ). */
   okExitCodes?: number[]
@@ -29,6 +45,11 @@ export interface RunGitOptions {
   signal?: AbortSignal
   /** Extra environment for this command only (a merge builds its tree in a private index: GIT_INDEX_FILE). */
   env?: Record<string, string>
+  /**
+   * The most stdout git may write before it is stopped and the call rejects with GitOutputTooLarge.
+   * MAX_GIT_OUTPUT_BYTES unless given: tests give a small one rather than make git write 64 MB.
+   */
+  maxOutputBytes?: number
 }
 
 /** How a command that talks to a remote runs: where git and ssh ask for sign-in, and when a stalled transfer fails. */
@@ -62,17 +83,22 @@ const ENVIRONMENT = {
 /** Commands that don't talk to a remote never need to sign in, so Git Credential Manager never shows a window for them. */
 const NO_SIGN_IN = { GCM_INTERACTIVE: 'never' }
 
-const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
-
 /** Runs the installed git with an argument list (no shell) in `cwd`, resolving with its stdout. */
 export function runGit(cwd: string, args: string[], options: RunGitOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
       [...FIXED_SETTINGS, ...(options.network?.settings ?? []), ...args],
-      { cwd, encoding: 'utf8', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: { ...environmentFor(options.network), ...options.env } },
+      {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: options.maxOutputBytes ?? MAX_GIT_OUTPUT_BYTES,
+        windowsHide: true,
+        env: { ...environmentFor(options.network), ...options.env },
+      },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout)
+        if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())
         if (typeof error.code === 'number' && options.okExitCodes?.includes(error.code)) return resolve(stdout)
         if (error.code === 'ENOENT') return reject(new GitError('Git is not installed, or not on the PATH'))
         reject(new GitError(gitMessage(stderr) || error.message, stderr, stdout))
@@ -85,14 +111,15 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {})
 }
 
 /** Runs git like runGit, resolving with stdout as bytes: file contents, which may be binary. */
-export function runGitBytes(cwd: string, args: string[]): Promise<Buffer> {
+export function runGitBytes(cwd: string, args: string[], options: Pick<RunGitOptions, 'maxOutputBytes'> = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       [...FIXED_SETTINGS, ...args],
-      { cwd, encoding: 'buffer', maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true, env: environmentFor(undefined) },
+      { cwd, encoding: 'buffer', maxBuffer: options.maxOutputBytes ?? MAX_GIT_OUTPUT_BYTES, windowsHide: true, env: environmentFor(undefined) },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout)
+        if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())
         const message = stderr.toString('utf8')
         reject(new GitError(gitMessage(message) || error.message, message))
       },

@@ -4,6 +4,7 @@ import { expiryJobDiff, reservationConfigDiff, sampleCompareDiff, skuLookupDiff 
 import { invertHunks } from '@/lib/diff'
 import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { DIFF_TOO_LARGE, LARGE_DIFF_LINES, diffSize } from '@/lib/largeDiff'
 import { noteText } from '@/lib/tracking'
 import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -438,6 +439,122 @@ describe('useGitManager', () => {
       await empty.load()
       await empty.openCompare()
       expect(empty.diffMessage.value).toBeNull()
+    })
+  })
+
+  describe('a diff too large to draw at once', () => {
+    /** A diff of one new file of `count` lines: large past LARGE_DIFF_LINES. */
+    function addedLines(count: number): Hunk[] {
+      return [{ oldStart: 0, newStart: 1, context: '', lines: Array.from({ length: count }, (_, i) => `+line ${i}`) }]
+    }
+
+    const LARGE = addedLines(LARGE_DIFF_LINES + 1)
+
+    /** The mock, except that every file diff and comparison answers with `hunks`. */
+    function answering(hunks: Hunk[]) {
+      const source = new MockGitDataSource()
+      source.getFileDiff = async () => structuredClone(hunks)
+      source.compareFiles = async () => structuredClone(hunks)
+      return source
+    }
+
+    it('is summarised, with its lines added and removed and its size', async () => {
+      const large = await loadedManager(answering(LARGE))
+      expect(large.largeDiff.value).toEqual(diffSize(LARGE))
+      expect(large.diffMessage.value).toBeNull()
+    })
+
+    it('leaves a diff within the limits to be drawn', async () => {
+      const small = await loadedManager(answering(addedLines(LARGE_DIFF_LINES)))
+      expect(small.largeDiff.value).toBeNull()
+    })
+
+    it('is drawn whole once the user asks', async () => {
+      const large = await loadedManager(answering(LARGE))
+      large.showLargeDiff()
+      expect(large.largeDiff.value).toBeNull()
+      expect(large.activeHunks.value).toEqual(LARGE)
+    })
+
+    it('is summarised again for the next file or commit', async () => {
+      const large = await loadedManager(answering(LARGE))
+      large.showLargeDiff()
+      await large.selectFile(1)
+      expect(large.largeDiff.value).not.toBeNull()
+
+      large.showLargeDiff()
+      await large.selectCommit(1)
+      expect(large.largeDiff.value).not.toBeNull()
+    })
+
+    it('stays drawn when the window comes back and the comparison is read again', async () => {
+      const large = await loadedManager(answering(LARGE))
+      await large.openCompare()
+      expect(large.largeDiff.value).not.toBeNull()
+      large.showLargeDiff()
+      await large.refresh()
+      expect(large.largeDiff.value).toBeNull()
+    })
+
+    it('keeps a comparison summarised after a commit’s diff was shown whole, and the other way round', async () => {
+      const large = await loadedManager(answering(LARGE))
+      large.showLargeDiff()
+      await large.openCompare()
+      expect(large.largeDiff.value).not.toBeNull()
+
+      large.showLargeDiff()
+      await large.setRightPath('other.yml')
+      expect(large.largeDiff.value).not.toBeNull()
+
+      large.closeCompare()
+      expect(large.largeDiff.value).toBeNull()
+    })
+
+    it('is not summarised while it loads', async () => {
+      const held = heldSource(answering(LARGE))
+      held.hold('getFileDiff')
+      const slow = manager(held.source)
+      const loaded = slow.load()
+      await settle()
+      expect(slow.largeDiff.value).toBeNull()
+      await held.callsTo('getFileDiff')[0]!.release()
+      await loaded
+      expect(slow.largeDiff.value).not.toBeNull()
+    })
+  })
+
+  describe('a diff larger than git’s output may be', () => {
+    function tooLarge(): Promise<Hunk[]> {
+      return Promise.reject(new Error(DIFF_TOO_LARGE))
+    }
+
+    it('says so in the diff area and the status bar, without a toast', async () => {
+      const source = new MockGitDataSource()
+      source.getFileDiff = tooLarge
+      const large = await loadedManager(source)
+      expect(large.diffMessage.value).toBe(DIFF_TOO_LARGE)
+      expect(large.largeDiff.value).toBeNull()
+      expect(large.status.value).toBe(DIFF_TOO_LARGE)
+      expect(large.toasts.value).toEqual([])
+    })
+
+    it('says so for a comparison too', async () => {
+      const source = new MockGitDataSource()
+      source.compareFiles = tooLarge
+      const large = await loadedManager(source)
+      await large.openCompare()
+      expect(large.diffMessage.value).toBe(DIFF_TOO_LARGE)
+      expect(large.status.value).toBe(DIFF_TOO_LARGE)
+      expect(large.toasts.value).toEqual([])
+    })
+
+    it('says the next diff that fails for another reason couldn’t load', async () => {
+      const source = new MockGitDataSource()
+      source.getFileDiff = tooLarge
+      const large = await loadedManager(source)
+      source.getFileDiff = () => Promise.reject(new Error('disk error'))
+      await large.selectFile(1)
+      expect(large.diffMessage.value).toBe('Couldn’t load this diff')
     })
   })
 

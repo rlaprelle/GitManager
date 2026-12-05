@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commitDateLabel, headLabel, lastFetchLabel, pluralWord, pluralize, renameLabel, shortHash, splitPath, syncLabel } from '../format'
+import { commitDateLabel, countLabel, headLabel, lastFetchLabel, pluralWord, pluralize, renameLabel, shortHash, splitPath, syncLabel } from '../format'
 
 describe('splitPath', () => {
   it('splits a forward-slash path into file name and directory', () => {
@@ -50,6 +50,17 @@ describe('pluralize', () => {
 
   it('uses the plural for zero', () => {
     expect(pluralize(0, 'commit', 'commits')).toBe('0 commits')
+  })
+
+  it('groups the thousands', () => {
+    expect(pluralize(3000, 'file changed', 'files changed')).toBe('3,000 files changed')
+  })
+})
+
+describe('countLabel', () => {
+  it('groups the thousands', () => {
+    expect(countLabel(999)).toBe('999')
+    expect(countLabel(1234567)).toBe('1,234,567')
   })
 })
 

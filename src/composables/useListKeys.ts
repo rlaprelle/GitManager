@@ -1,4 +1,4 @@
-import { type Ref, ref, watch } from 'vue'
+import { type Ref, nextTick, ref, watch } from 'vue'
 import { isPressKey, rowAfterKey, rowsPerPage, stopAfterKey } from '@/lib/listKeys'
 
 // Moves the keyboard's focus through a list of rows: the history, a commit's changed files, and the
@@ -12,8 +12,11 @@ import { isPressKey, rowAfterKey, rowsPerPage, stopAfterKey } from '@/lib/listKe
 //     Left go along the rest.
 
 /**
- * Marks a row, on whatever element the list makes its rows of. The rows are found by it, in the order
- * they are in the document, so a row's place among them is its index.
+ * Marks a row, on whatever element the list makes its rows of. The rows are found by it. Left empty, a
+ * row's index is its place among them in the document. A list that draws only some of its rows (those in
+ * sight: the changed files) gives each row its index as the value, and draws the selected row always, so
+ * that the keys can go on from it: a key that leads to a row not drawn selects it, and the focus goes to
+ * it once it is.
  */
 export const LIST_ROW = 'data-list-row'
 
@@ -73,17 +76,19 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
     const rows = rowsOf(list)
     const [firstRow] = rows
     if (!firstRow) return
-    const focused = rows.findIndex((row) => row.contains(event.target as Node))
+    const focusedRow = rows.find((row) => row.row.contains(event.target as Node))
     if (isPressKey(event.key)) {
       // Only on the row itself: a button has its own Enter and Space.
-      if (event.target === rows[focused]) press(event, focused)
+      if (focusedRow && event.target === focusedRow.row) press(event, focusedRow.index)
       return
     }
-    if (focused >= 0 && movedAlong(event, rows[focused]!)) return
-    const from = focused >= 0 ? focused : options.selected()
-    const pageSize = rowsPerPage((scroller.value ?? list).clientHeight, firstRow.offsetHeight)
-    const target = rowAfterKey(event.key, { from, count: rows.length, pageSize })
-    if (target !== null) moveTo(event, rows[target]!, target)
+    if (focusedRow && movedAlong(event, focusedRow.row)) return
+    const from = focusedRow ? focusedRow.index : options.selected()
+    const pageSize = rowsPerPage((scroller.value ?? list).clientHeight, firstRow.row.offsetHeight)
+    // A list that draws only some of its rows knows how many it has; any other has drawn them all.
+    const count = drawsSome(firstRow.row) ? options.count() : rows.length
+    const target = rowAfterKey(event.key, { from, count, pageSize })
+    if (target !== null) moveTo(event, list, target)
   }
 
   function press(event: KeyboardEvent, index: number): void {
@@ -108,10 +113,23 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
     return true
   }
 
-  /** Keeps the key from scrolling the list by itself, selects the row unless it is selected already, and focuses it. */
-  function moveTo(event: KeyboardEvent, row: HTMLElement, index: number): void {
+  /**
+   * Keeps the key from scrolling the list by itself, selects the row unless it is selected already, and
+   * focuses it: at once, or where the row isn't drawn, once the list has drawn it as the one selected.
+   */
+  function moveTo(event: KeyboardEvent, list: HTMLElement, index: number): void {
     event.preventDefault()
     if (index !== options.selected()) options.move(index)
+    const row = rowAt(list, index)
+    if (row) return show(event, row, index)
+    void nextTick(() => {
+      const drawn = rowAt(list, index)
+      if (drawn) show(event, drawn, index)
+    })
+  }
+
+  /** Scrolls a row into sight, and puts the focus on it. */
+  function show(event: KeyboardEvent, row: HTMLElement, index: number): void {
     // The first row brings back what heads the list (its heading, the buttons beside it): showing the
     // row alone would leave them scrolled out of sight, where the keys went down the list and came back.
     if (index === FIRST_ROW && scroller.value) scroller.value.scrollTop = 0
@@ -157,14 +175,32 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
   return { onKeydown, scroller, tabindexOf, onFocusin, onFocusout }
 }
 
-/** The place among a list's rows of the one that holds `element`, or null when none does. */
+/** The index of the row of a list that holds `element`, or null when none does. */
 function rowHolding(element: Node | null, list: HTMLElement): number | null {
-  const index = rowsOf(list).findIndex((row) => row.contains(element))
-  return index >= 0 ? index : null
+  return rowsOf(list).find(({ row }) => row.contains(element))?.index ?? null
 }
 
-function rowsOf(list: HTMLElement): HTMLElement[] {
-  return Array.from(list.querySelectorAll<HTMLElement>(`[${LIST_ROW}]`))
+/** A row in the page, and its index in the list. */
+interface DrawnRow {
+  row: HTMLElement
+  index: number
+}
+
+/** The rows in the page, in document order, each with its index: its LIST_ROW value, or else its place. */
+function rowsOf(list: HTMLElement): DrawnRow[] {
+  return Array.from(list.querySelectorAll<HTMLElement>(`[${LIST_ROW}]`), (row, place) => ({
+    row,
+    index: drawsSome(row) ? Number(row.getAttribute(LIST_ROW)) : place,
+  }))
+}
+
+/** Whether a row carries its own index, as the rows of a list that draws only some of them do. */
+function drawsSome(row: HTMLElement): boolean {
+  return row.getAttribute(LIST_ROW) !== ''
+}
+
+function rowAt(list: HTMLElement, index: number): HTMLElement | undefined {
+  return rowsOf(list).find((drawn) => drawn.index === index)?.row
 }
 
 /**
