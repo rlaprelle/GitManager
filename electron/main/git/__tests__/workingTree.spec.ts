@@ -89,19 +89,29 @@ describe('submoduleChange', () => {
   const diff = (...lines: string[]) =>
     ['diff --git a/libs/core b/libs/core', '--- a/libs/core', '+++ b/libs/core', '@@ -1 +1 @@', ...lines, ''].join('\n')
 
-  it('reads the commit on each side, and what its sub field says changed inside', () => {
-    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${NEW}-dirty`), 'SC.U')).toEqual({
+  const there = (sub: string, inHead: string | null = OLD) => ({ sub, inHead, inWorkingTree: true })
+
+  it('takes the last commit’s side from status and the checked-out one from the diff, with what its sub field says changed inside', () => {
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${NEW}-dirty`), there('SC.U'))).toEqual({
       kind: 'submodule',
       from: OLD,
       to: NEW,
       changesInside: true,
     })
-    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${NEW}`), 'SC..')).toMatchObject({ changesInside: false })
-    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${OLD}-dirty`), 'S.M.')).toMatchObject({ changesInside: true })
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${NEW}`), there('SC..'))).toMatchObject({ changesInside: false })
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`, `+Subproject commit ${OLD}-dirty`), there('S.M.'))).toMatchObject({ changesInside: true })
+  })
+
+  it('is at the last commit’s commit when the diff has no checked-out line: only its own files changed, or it was staged elsewhere and checked out back', () => {
+    expect(submoduleChange('', there('S..U'))).toEqual({ kind: 'submodule', from: OLD, to: OLD, changesInside: true })
+    expect(submoduleChange('', there('SC..'))).toEqual({ kind: 'submodule', from: OLD, to: OLD, changesInside: false })
   })
 
   it('has no commit on a side the submodule isn’t on: added since the last commit, or removed', () => {
-    expect(submoduleChange(diff(`+Subproject commit ${NEW}`), 'SC..')).toMatchObject({ from: null, to: NEW })
-    expect(submoduleChange(diff(`-Subproject commit ${OLD}`), 'S...')).toMatchObject({ from: OLD, to: null })
+    expect(submoduleChange(diff(`+Subproject commit ${NEW}`), there('SC..', null))).toMatchObject({ from: null, to: NEW })
+    expect(submoduleChange(diff(`-Subproject commit ${OLD}`), { sub: 'S...', inHead: OLD, inWorkingTree: false })).toMatchObject({
+      from: OLD,
+      to: null,
+    })
   })
 })

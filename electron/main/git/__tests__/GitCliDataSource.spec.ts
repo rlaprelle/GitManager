@@ -1685,6 +1685,30 @@ describe('GitCliDataSource reading uncommitted changes', () => {
     expect(await source().getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: now, changesInside: true })
   })
 
+  describe('a submodule at the last commit’s commit, which diff-index alone shows nothing for', () => {
+    async function atRecordedCommit(name: string) {
+      const repo = await createWorkingTreeRepository(fixtures, name)
+      const core = join(repo, 'libs', 'core')
+      const recorded = (await fixtureGit(repo, 'rev-parse', 'HEAD:libs/core')).trim()
+      await gitInFixture(fixtures, core, 'checkout', '--quiet', recorded)
+      return { repo, core, recorded, source: sourceFor({ id: 'tree', path: repo }) }
+    }
+
+    it('with only files it doesn’t track inside', async () => {
+      const { recorded, source } = await atRecordedCommit('submodule-untracked-only')
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: recorded, changesInside: true })
+    })
+
+    it('staged at another commit, then checked out back', async () => {
+      const { repo, core, recorded, source } = await atRecordedCommit('submodule-staged-elsewhere')
+      await rm(join(core, 'scratch.txt'))
+      await gitInFixture(fixtures, core, 'checkout', '--quiet', 'HEAD~1')
+      await gitInFixture(fixtures, repo, 'add', 'libs/core')
+      await gitInFixture(fixtures, core, 'checkout', '--quiet', recorded)
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: recorded, changesInside: false })
+    })
+  })
+
   it('refuses a path that has no uncommitted changes, before it reaches git as anything', async () => {
     await expect(source().getWorkingTreeDiff('tree', 'README.md')).rejects.toThrow('README.md has no uncommitted changes')
     await expect(source().getWorkingTreeDiff('tree', '--output=x')).rejects.toThrow('has no uncommitted changes')
