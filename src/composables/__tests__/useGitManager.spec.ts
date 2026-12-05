@@ -1202,6 +1202,18 @@ describe('useGitManager creating a branch', () => {
     expect(gm.compareOpen.value).toBe(true)
   })
 
+  it('leaves the uncommitted changes for the new branch’s tip, the newest commit as much as any other', async () => {
+    const gm = await loadedManager()
+    await gm.selectRepository('storefront')
+    expect(gm.uncommittedSelected.value).toBe(true)
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'develop' }, checkout: false })
+    expect(gm.selectedBranch.value).toBe('topic')
+    expect(gm.uncommittedSelected.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.files.value.map((file) => file.path)).toEqual(['.gitignore'])
+  })
+
   it('keeps the selected commit when the new branch’s tip isn’t in the history on screen', async () => {
     const source = new MockGitDataSource()
     const getHistory = source.getHistory.bind(source)
@@ -2393,6 +2405,56 @@ describe('useGitManager showing the uncommitted changes', () => {
     expect(paths(gm)).toEqual(['.gitignore'])
   })
 
+  describe('read beside the history, which they don’t need', () => {
+    it('reads them while the history is still loading', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      held.hold('getHistory')
+      const opened = gm.selectRepository('storefront')
+      await settle()
+      expect(gm.historyLoading.value).toBe(true)
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(gm.filesLoading.value).toBe(false)
+      expect(gm.activeHunks.value).not.toEqual([])
+      await held.callsTo('getHistory')[0]!.release()
+      await opened
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+    })
+
+    it('shows them though the history couldn’t be read', async () => {
+      const source = new MockGitDataSource()
+      const getHistory = source.getHistory.bind(source)
+      source.getHistory = async (repoId, limit) => {
+        if (repoId === 'storefront') throw new Error('bad object HEAD')
+        return getHistory(repoId, limit)
+      }
+      const gm = await openedOnStorefront(source)
+      expect(gm.historyMessage.value).toBe('Couldn’t load history')
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(gm.file.value?.path).toBe('src/cart/CartDrawer.tsx')
+      expect(gm.activeHunks.value).not.toEqual([])
+    })
+
+    it('opens the newest commit once the history comes, when the changes had gone before it', async () => {
+      const { source, storefront } = changeableSource()
+      const held = heldSource(source)
+      const gm = await loadedManager(held.source)
+      const listed = (await source.listRepositories()).find((repo) => repo.id === 'storefront')!
+      source.listRepositories = async () => [listed]
+      storefront.workingTree = []
+      held.hold('getHistory')
+      const opened = gm.selectRepository('storefront')
+      await settle()
+      expect(gm.uncommittedSelected.value).toBe(false)
+      await held.callsTo('getHistory')[0]!.release()
+      await opened
+      expect(gm.commit.value?.hash).toBe('5f8c2a4')
+      expect(paths(gm)).toEqual(['.gitignore'])
+    })
+  })
+
   describe('kept up to date by a refresh', () => {
     it('reads the files and the selected file’s diff again, keeping that file selected by its path', async () => {
       const { source, storefront } = changeableSource()
@@ -2438,6 +2500,21 @@ describe('useGitManager showing the uncommitted changes', () => {
 
       expect(gm.file.value?.path).toBe('src/legacy/analytics.js')
       expect(gm.activeHunks.value).toEqual(storefrontWorkingTree[3]!.diff.kind === 'hunks' && storefrontWorkingTree[3]!.diff.hunks)
+    })
+
+    it('summarises the first file’s large diff again when the one drawn anyway has no changes any more', async () => {
+      const { source, storefront } = changeableSource()
+      const large = Array.from({ length: LARGE_DIFF_LINES + 1 }, (_, i) => `+line ${i}`)
+      source.getWorkingTreeDiff = async () => ({ kind: 'hunks', hunks: [{ oldStart: 0, newStart: 1, context: '', lines: large }] })
+      const gm = await openedOnStorefront(source)
+      await gm.selectFile(3)
+      gm.showLargeDiff()
+      expect(gm.largeDiff.value).toBeNull()
+      storefront.workingTree = storefront.workingTree.slice(0, 2)
+
+      await gm.refresh()
+      expect(gm.file.value?.path).toBe('src/cart/CartDrawer.tsx')
+      expect(gm.largeDiff.value).not.toBeNull()
     })
 
     it('selects the first file when the selected one has no changes any more', async () => {

@@ -320,20 +320,29 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
     parents.resetParentSearch()
-    // A repository with uncommitted changes opens on them.
+    // A repository with uncommitted changes opens on them. They don't need the history, so they are read beside
+    // it, and stay readable when it fails; a commit's files wait for it.
     resetCommitView(0, repo.changedFileCount > 0)
-    filesLoad.clear()
-    detailsLoad.clear()
-    diffLoad.clear()
+    const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
       start(historyLoad, restMs, () => source.getHistory(repo.id, historyLimit.value), reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
     ])
-    if (!historyLoaded) return
+    if (!historyLoaded) return readingUncommitted
     // A branch picked while the history was loading had no commits to jump to yet: jump now.
     if (selectedBranch.value !== repo.currentBranch) resetCommitView(tipIndexOf(selectedBranch.value))
-    await Promise.all([openSelection(), merging.resumeSavedMerge(repo)])
+    // Still on the uncommitted changes, they are being read. Otherwise a commit is selected: a branch was picked
+    // meanwhile, or the changes had gone before the history came, with no newest commit to open yet.
+    const opening = uncommittedSelected.value ? readingUncommitted : openSelection()
+    await Promise.all([opening, merging.resumeSavedMerge(repo)])
+  }
+
+  /** Empties the panes that show the selected commit, until there is one to read. */
+  async function clearCommitAreas(): Promise<void> {
+    filesLoad.clear()
+    detailsLoad.clear()
+    diffLoad.clear()
   }
 
   function tipHashOf(name: string | null): string | undefined {
@@ -826,7 +835,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectedBranch.value = name
     const tipHash = tipHashOf(name)
     const tipIndex = commits.value.findIndex((candidate) => candidate.hash === tipHash)
-    if (tipIndex < 0 || tipIndex === selectedCommitIndex.value) return
+    // Already on its tip: nothing to move to. The Uncommitted changes row is never a branch's tip.
+    if (tipIndex < 0 || (!uncommittedSelected.value && tipIndex === selectedCommitIndex.value)) return
     resetCommitView(tipIndex)
     await openCommit()
   }
@@ -1140,10 +1150,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     agreeOnCount(repoId, files.value.length)
     if (files.value.length === 0) return showNewestCommit()
     const kept = files.value.findIndex((candidate) => candidate.path === keepPath)
-    selectedFileIndex.value = Math.max(kept, 0)
-    const changed = file.value!
-    const read = () => source.getWorkingTreeDiff(repoId, changed.path)
-    await (kept < 0 ? diffLoad.run(read, reportDiffFailure) : diffLoad.refresh(read, reportDiffFailure))
+    // The file has gone: the first one is opened as a click would open it, so a large diff is summarised again.
+    if (kept < 0) {
+      selectedFileIndex.value = 0
+      return openFile()
+    }
+    selectedFileIndex.value = kept
+    await diffLoad.refresh(() => source.getWorkingTreeDiff(repoId, files.value[kept]!.path), reportDiffFailure)
   }
 
   /**
