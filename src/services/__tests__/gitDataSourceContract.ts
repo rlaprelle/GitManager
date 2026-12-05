@@ -208,6 +208,7 @@ export function describeGitDataSourceContract(
       await source.chooseCloneFolder()
       const before = await listedNames(source)
       await expect(source.cloneRepository({ url: '--upload-pack=calc.exe', name: 'x' })).rejects.toThrow('isn’t a repository URL')
+      await expect(source.cloneRepository({ url: '-x@host:repo.git', name: 'x' })).rejects.toThrow('isn’t a repository URL')
       await expect(source.cloneRepository({ url: 'ext::sh -c calc', name: 'x' })).rejects.toThrow('isn’t a repository URL')
       await expect(source.cloneRepository({ url, name: '..' })).rejects.toThrow('can’t be a folder name')
       await expect(source.cloneRepository({ url, name: 'a\\b' })).rejects.toThrow('can’t be a folder name')
