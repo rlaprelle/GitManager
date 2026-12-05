@@ -14,6 +14,7 @@ import type {
   CheckoutTarget,
   ConflictFile,
   FileChange,
+  FileDiff,
   HistoryPage,
   Hunk,
   ListedBranch,
@@ -24,6 +25,7 @@ import type {
   PickedFile,
   Repository,
   UnfinishedOperation,
+  WorkingTreeChange,
 } from '@/types/git'
 
 /** The operations that change a repository; a host shows the buttons only for those it offers. */
@@ -59,6 +61,16 @@ export interface GitDataSource {
   getCommitDetails(repoId: string, hash: string): Promise<CommitDetails>
   getCommitFiles(repoId: string, hash: string): Promise<FileChange[]>
   getFileDiff(repoId: string, hash: string, path: string): Promise<Hunk[]>
+  /**
+   * What differs from the last commit, staged or not, each path once, in git's order; empty when nothing does.
+   * As many entries as the repository's `changedFileCount` counts, read the same way.
+   */
+  getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]>
+  /**
+   * One uncommitted change against the last commit (against nothing, before the first commit): a file's hunks,
+   * an untracked folder's files, or a submodule's commits. Rejects a path getWorkingTreeFiles doesn't list now.
+   */
+  getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff>
   /**
    * Diff of two files, each in a listed repository (working tree or a branch; paths relative to the
    * repository) or picked on disk. Rejects an unknown repository, branch or picked file, and a

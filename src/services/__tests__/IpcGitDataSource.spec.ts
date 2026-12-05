@@ -18,6 +18,8 @@ function recordingBridge() {
     getCommitDetails: (...args) => (calls.push(['getCommitDetails', ...args]), mock.getCommitDetails(...args)),
     getCommitFiles: (...args) => (calls.push(['getCommitFiles', ...args]), mock.getCommitFiles(...args)),
     getFileDiff: (...args) => (calls.push(['getFileDiff', ...args]), mock.getFileDiff(...args)),
+    getWorkingTreeFiles: (...args) => (calls.push(['getWorkingTreeFiles', ...args]), mock.getWorkingTreeFiles(...args)),
+    getWorkingTreeDiff: (...args) => (calls.push(['getWorkingTreeDiff', ...args]), mock.getWorkingTreeDiff(...args)),
     compareFiles: (...args) => (calls.push(['compareFiles', ...args]), mock.compareFiles(...args)),
     chooseCompareFile: (...args) => (calls.push(['chooseCompareFile', ...args]), mock.chooseCompareFile()),
     listBranchFiles: (...args) => (calls.push(['listBranchFiles', ...args]), mock.listBranchFiles(...args)),
@@ -114,6 +116,8 @@ describe('IpcGitDataSource', () => {
     await source.getHistory('inventory', 5)
     await source.getCommitFiles('inventory', '9f3a1c2')
     await source.getFileDiff('inventory', '9f3a1c2', 'src/main/resources/application.yml')
+    await source.getWorkingTreeFiles('inventory')
+    await source.getWorkingTreeDiff('inventory', 'requests.http')
     await source.compareFiles(
       reactive({ kind: 'repository' as const, repoId: 'inventory', branch: null, path: 'a.yml' }),
       { kind: 'repository', repoId: 'inventory', branch: 'main', path: 'pom.xml' },
@@ -136,6 +140,8 @@ describe('IpcGitDataSource', () => {
       ['getHistory', 'inventory', 5],
       ['getCommitFiles', 'inventory', '9f3a1c2'],
       ['getFileDiff', 'inventory', '9f3a1c2', 'src/main/resources/application.yml'],
+      ['getWorkingTreeFiles', 'inventory'],
+      ['getWorkingTreeDiff', 'inventory', 'requests.http'],
       [
         'compareFiles',
         { kind: 'repository', repoId: 'inventory', branch: null, path: 'a.yml' },

@@ -21,6 +21,8 @@ export type GitBridge = Pick<
   | 'getCommitDetails'
   | 'getCommitFiles'
   | 'getFileDiff'
+  | 'getWorkingTreeFiles'
+  | 'getWorkingTreeDiff'
   | 'compareFiles'
   | 'chooseCompareFile'
   | 'listBranchFiles'

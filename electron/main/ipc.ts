@@ -55,6 +55,8 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.GetCommitDetails, (repoId, hash) => source.getCommitDetails(text(repoId), text(hash)))
   handle(IpcChannel.GetCommitFiles, (repoId, hash) => source.getCommitFiles(text(repoId), text(hash)))
   handle(IpcChannel.GetFileDiff, (repoId, hash, path) => source.getFileDiff(text(repoId), text(hash), text(path)))
+  handle(IpcChannel.GetWorkingTreeFiles, (repoId) => source.getWorkingTreeFiles(text(repoId)))
+  handle(IpcChannel.GetWorkingTreeDiff, (repoId, path) => source.getWorkingTreeDiff(text(repoId), text(path)))
   handle(IpcChannel.CompareFiles, (left, right) => source.compareFiles(compareSide(left), compareSide(right)))
   handle(IpcChannel.ChooseCompareFile, () => source.chooseCompareFile())
   handle(IpcChannel.ListBranchFiles, (repoId, branch) => source.listBranchFiles(text(repoId), text(branch)))

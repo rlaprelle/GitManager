@@ -700,11 +700,11 @@ describe('useGitManager', () => {
     it('updates the repository list: changed files and the checked-out branch', async () => {
       const { source, inventory } = changeableSource()
       const gm = await loadedManager(source)
-      inventory.changedFileCount = 7
+      inventory.workingTree = inventory.workingTree.slice(0, 2)
       inventory.currentBranch = 'main'
 
       await gm.refresh()
-      expect(gm.repository.value?.changedFileCount).toBe(7)
+      expect(gm.repository.value?.changedFileCount).toBe(2)
       expect(gm.headLabel.value).toBe('main')
     })
 
@@ -932,7 +932,7 @@ describe('useGitManager', () => {
       expect(gm.currentBranch.value).toBe('main')
       expect(gm.selectedBranch.value).toBe('main')
       expect(gm.commit.value?.hash).toBe(selected)
-      expect(gm.status.value).toBe('Switched to main; 3 uncommitted changes came along')
+      expect(gm.status.value).toBe('Switched to main; 6 uncommitted changes came along')
       expect(gm.operationRunning.value).toBe(false)
     })
 
@@ -947,7 +947,7 @@ describe('useGitManager', () => {
       expect(gm.commit.value?.hash).toBe(selected)
       expect(gm.branches.value.local.map((branch) => branch.name)).toContain('release/2.4')
       expect(gm.checkoutableRemotes.value).not.toContain('origin/release/2.4')
-      expect(gm.status.value).toBe('Switched to a new branch release/2.4, tracking origin/release/2.4; 3 uncommitted changes came along')
+      expect(gm.status.value).toBe('Switched to a new branch release/2.4, tracking origin/release/2.4; 6 uncommitted changes came along')
     })
 
     it('runs one operation at a time, and refreshes only after it', async () => {
@@ -971,7 +971,7 @@ describe('useGitManager', () => {
       await checkingOut
       expect(busy.operationRunning.value).toBe(false)
       expect(busy.currentBranch.value).toBe('main')
-      expect(busy.status.value).toBe('Switched to main; 3 uncommitted changes came along')
+      expect(busy.status.value).toBe('Switched to main; 6 uncommitted changes came along')
     })
 
     it('waits for a refresh already running before checking out', async () => {
@@ -1187,7 +1187,7 @@ describe('useGitManager creating a branch', () => {
     await gm.createBranch({ name: 'topic', start: { kind: 'commit', hash: '4e7b0d9' }, checkout: true })
     expect(gm.currentBranch.value).toBe('topic')
     expect(gm.headLabel.value).toBe('topic')
-    expect(gm.status.value).toBe('Switched to a new branch topic, from 4e7b0d9; 3 uncommitted changes came along')
+    expect(gm.status.value).toBe('Switched to a new branch topic, from 4e7b0d9; 6 uncommitted changes came along')
     expect(gm.commit.value?.hash).toBe('4e7b0d9')
   })
 

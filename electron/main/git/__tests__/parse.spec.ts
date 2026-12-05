@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   branchNamedBy,
   checkoutRefusal,
-  countStatusEntries,
   deletedTipIn,
   mergeOverwriteRefusal,
   parseBranches,
@@ -188,13 +187,6 @@ describe('parseNameStatus on output that was cut off', () => {
     expect(parseNameStatus(['M', 'README.md', 'R100'].join(NUL))).toEqual(whole)
     expect(parseNameStatus(['M', 'README.md', 'R100', 'old.txt'].join(NUL))).toEqual(whole)
     expect(parseNameStatus(['M', 'README.md', 'R100', 'old.txt', ''].join(NUL))).toEqual(whole)
-  })
-})
-
-describe('countStatusEntries', () => {
-  it('counts one entry per NUL-terminated path', () => {
-    expect(countStatusEntries([' M a.txt', '?? b.txt', 'A  c/d.txt', ''].join(NUL))).toBe(3)
-    expect(countStatusEntries('')).toBe(0)
   })
 })
 

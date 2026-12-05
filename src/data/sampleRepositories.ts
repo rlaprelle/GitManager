@@ -1,5 +1,6 @@
 import type { ConflictFile, TrackedBranch } from '@/types/git'
 import type { SampleCommit, SampleFileChange, SampleRepository } from './sampleTypes'
+import { inventoryWorkingTree, storefrontWorkingTree } from './sampleWorkingTree'
 import {
   checkoutServiceDiff,
   ciCacheDiff,
@@ -105,7 +106,7 @@ const inventoryService: SampleRepository = {
   name: 'inventory-service',
   path: 'C:\\dev\\inventory-service',
   currentBranch: 'feature/stock-reservations',
-  changedFileCount: 3,
+  workingTree: inventoryWorkingTree,
   lastFetch: minutesAgo(12),
   mergeConflicts: { main: MAIN_INTO_RESERVATIONS },
   localBranches: [
@@ -277,7 +278,7 @@ const pricingApi: SampleRepository = {
   name: 'pricing-api',
   path: 'C:\\dev\\pricing-api',
   currentBranch: 'main',
-  changedFileCount: 0,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '7c1d2e0', upstream: origin('main') }],
   remoteBranches: [
@@ -333,7 +334,7 @@ const storefrontWeb: SampleRepository = {
   name: 'storefront-web',
   path: 'C:\\dev\\storefront-web',
   currentBranch: 'develop',
-  changedFileCount: 1,
+  workingTree: storefrontWorkingTree,
   lastFetch: minutesAgo(12),
   localBranches: [
     { name: 'develop', ahead: 1, behind: 0, tipHash: '5f8c2a4', upstream: origin('develop') },
@@ -399,7 +400,7 @@ const buildTools: SampleRepository = {
   name: 'build-tools',
   path: 'C:\\dev\\build-tools',
   currentBranch: 'main',
-  changedFileCount: 0,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: origin('main') }],
   remoteBranches: [{ name: 'origin/main', tipHash: '4c6b9e2', isDefault: true }],
@@ -444,7 +445,7 @@ const dotfiles: SampleRepository = {
   name: 'dotfiles',
   path: 'C:\\dev\\dotfiles',
   currentBranch: 'main',
-  changedFileCount: 0,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8', upstream: origin('main') }],
   remoteBranches: [{ name: 'origin/main', tipHash: '6d2a0f8', isDefault: true }],

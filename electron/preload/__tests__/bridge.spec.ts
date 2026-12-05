@@ -28,6 +28,8 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCl
   getCommitDetails: ['repo', HASH],
   getCommitFiles: ['repo', HASH],
   getFileDiff: ['repo', HASH, 'src/app.ts'],
+  getWorkingTreeFiles: ['repo'],
+  getWorkingTreeDiff: ['repo', 'build/'],
   compareFiles: [WORKING_FILE, PICKED_FILE],
   chooseCompareFile: [],
   listBranchFiles: ['repo', 'origin/main'],

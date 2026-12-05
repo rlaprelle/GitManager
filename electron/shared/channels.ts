@@ -10,6 +10,8 @@ export const IpcChannel = {
   GetCommitDetails: 'git:get-commit-details',
   GetCommitFiles: 'git:get-commit-files',
   GetFileDiff: 'git:get-file-diff',
+  GetWorkingTreeFiles: 'git:get-working-tree-files',
+  GetWorkingTreeDiff: 'git:get-working-tree-diff',
   CompareFiles: 'git:compare-files',
   ChooseCompareFile: 'compare:choose-file',
   ListBranchFiles: 'git:list-branch-files',

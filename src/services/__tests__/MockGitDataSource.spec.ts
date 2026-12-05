@@ -70,7 +70,7 @@ describe('MockGitDataSource clone', () => {
 describe('MockGitDataSource checkout', () => {
   it('reports the sample’s uncommitted changes as coming along', async () => {
     const result = await new MockGitDataSource().checkout('inventory', { local: 'main' })
-    expect(result).toEqual({ kind: 'switched', branch: 'main', message: 'Switched to main; 3 uncommitted changes came along' })
+    expect(result).toEqual({ kind: 'switched', branch: 'main', message: 'Switched to main; 6 uncommitted changes came along' })
   })
 
   it('never changes the sample data, or another source', async () => {

@@ -319,3 +319,50 @@ export async function createMergeRepository(fixtures: Fixtures, name: string): P
 export async function switchToNewBranchInFixture(fixtures: Fixtures, repo: string, branch: string): Promise<void> {
   await userGit(fixtures, repo, 'switch', '--quiet', '-c', branch)
 }
+
+/**
+ * A repository with one uncommitted change of each kind, made as the user would make them outside the app:
+ * - changed.txt: changed, nothing staged;
+ * - staged.txt: changed and staged;
+ * - partly.txt: changed and staged, then changed again;
+ * - moved.txt: renamed from to-move.txt with `git mv` (a staged rename);
+ * - removed.txt: deleted, not staged;
+ * - new.txt: untracked;
+ * - build/: an untracked folder of two files, one.txt and two.txt;
+ * - libs/core: a submodule checked out at its first commit rather than its second, with an untracked file inside.
+ */
+export async function createWorkingTreeRepository(fixtures: Fixtures, name: string): Promise<string> {
+  const core = await createScratchRepository(fixtures, `${name}-core`)
+  await commitInFixture(fixtures, core, 'core.txt', 'core\n', 'Core')
+  const repo = await createScratchRepository(fixtures, name)
+  for (const path of ['changed.txt', 'staged.txt', 'partly.txt', 'removed.txt']) await writeFile(join(repo, path), `${path}\n`)
+  await writeFile(join(repo, 'to-move.txt'), ['one', 'two', 'three', ''].join('\n'))
+  await userGit(fixtures, repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', core, 'libs/core')
+  await commitInFixture(fixtures, repo, 'changed.txt', 'changed.txt\n', 'Add the files')
+
+  await writeFile(join(repo, 'changed.txt'), 'changed.txt\nchanged\n')
+  await writeFile(join(repo, 'staged.txt'), 'staged.txt\nstaged\n')
+  await writeFile(join(repo, 'partly.txt'), 'partly.txt\nstaged\n')
+  await userGit(fixtures, repo, 'add', 'staged.txt', 'partly.txt')
+  await writeFile(join(repo, 'partly.txt'), 'partly.txt\nstaged\nnot staged\n')
+  await userGit(fixtures, repo, 'mv', 'to-move.txt', 'moved.txt')
+  await rm(join(repo, 'removed.txt'))
+  await writeFile(join(repo, 'new.txt'), 'new\n')
+  await mkdir(join(repo, 'build'))
+  await writeFile(join(repo, 'build', 'one.txt'), '1\n')
+  await writeFile(join(repo, 'build', 'two.txt'), '2\n')
+  await userGit(fixtures, join(repo, 'libs', 'core'), 'checkout', '--quiet', 'HEAD~1')
+  await writeFile(join(repo, 'libs', 'core', 'scratch.txt'), 'scratch\n')
+  return repo
+}
+
+/** A repository with no commits yet: staged.txt staged, loose.txt untracked. */
+export async function createUncommittedRepository(fixtures: Fixtures, name: string): Promise<string> {
+  const repo = join(fixtures.root, name)
+  await mkdir(repo)
+  await userGit(fixtures, repo, 'init', '--quiet', '-b', 'main')
+  await writeFile(join(repo, 'staged.txt'), 'staged\n')
+  await userGit(fixtures, repo, 'add', 'staged.txt')
+  await writeFile(join(repo, 'loose.txt'), 'loose\n')
+  return repo
+}

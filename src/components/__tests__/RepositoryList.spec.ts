@@ -4,7 +4,7 @@ import { sampleRepositories } from '@/data/sampleRepositories'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
-const listed: Repository[] = sampleRepositories.map((repo) => ({ ...repo, problem: null }))
+const listed: Repository[] = sampleRepositories.map((repo) => ({ ...repo, changedFileCount: repo.workingTree.length, problem: null }))
 
 function mountList(selectedId = 'inventory', repositories = listed) {
   return mount(RepositoryList, { props: { repositories, selectedId } })
@@ -43,7 +43,7 @@ describe('RepositoryList', () => {
 
   it('shows a changed-files badge only for repositories with local changes', () => {
     const texts = rows(mountList()).map((r) => r.text())
-    expect(texts[0]).toContain('3 changed')
+    expect(texts[0]).toContain('6 changed')
     expect(texts[1]).not.toContain('changed')
   })
 

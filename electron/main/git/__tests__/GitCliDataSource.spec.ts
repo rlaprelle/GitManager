@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promise
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
+import { FOLDER_FILES_SHOWN } from '../workingTree'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 import {
@@ -16,6 +17,8 @@ import {
   createRepositoryWithRemote,
   createLongRepository,
   createScratchRepository,
+  createUncommittedRepository,
+  createWorkingTreeRepository,
   fixtureGit,
   gitInFixture,
   originOf,
@@ -1626,5 +1629,113 @@ describe('GitCliDataSource talking to a remote', () => {
   it('says when there is no remote to push to', async () => {
     const folder = await createScratchRepository(fixtures, 'nowhere-to-push')
     await expect(sourceFor({ id: 'repo', path: folder }).push('repo', 'main')).rejects.toThrow('This repository has no remote')
+  })
+})
+
+describe('GitCliDataSource reading uncommitted changes', () => {
+  let folder: string
+  const source = () => sourceFor({ id: 'tree', path: folder })
+  const changed = (lines: string[]) => lines.filter((line) => line[0] !== ' ')
+  const hunkLines = async (path: string) => {
+    const diff = await source().getWorkingTreeDiff('tree', path)
+    if (diff.kind !== 'hunks') throw new Error(`${path}: ${diff.kind}`)
+    return changed(diff.hunks.flatMap((hunk) => hunk.lines))
+  }
+
+  beforeAll(async () => {
+    folder = await createWorkingTreeRepository(fixtures, 'working-tree')
+  })
+
+  it('lists each changed path once, with how much of it is staged, and the count says as many', async () => {
+    const files = await source().getWorkingTreeFiles('tree')
+    const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false }
+    expect(files).toEqual([
+      { ...plain, path: 'changed.txt', status: 'M' },
+      { ...plain, path: 'libs/core', status: 'M', kind: 'submodule' },
+      { ...plain, path: 'moved.txt', status: 'R', oldPath: 'to-move.txt', staged: 'all' },
+      { ...plain, path: 'partly.txt', status: 'M', staged: 'part' },
+      { ...plain, path: 'removed.txt', status: 'D' },
+      { ...plain, path: 'staged.txt', status: 'M', staged: 'all' },
+      { ...plain, path: 'build/', status: 'A', kind: 'folder', untracked: true },
+      { ...plain, path: 'new.txt', status: 'A', untracked: true },
+    ])
+    const [summary] = await source().listRepositories()
+    expect(summary!.changedFileCount).toBe(files.length)
+  })
+
+  it('diffs each file against the last commit, staged and not staged together', async () => {
+    expect(await hunkLines('changed.txt')).toEqual(['+changed'])
+    expect(await hunkLines('staged.txt')).toEqual(['+staged'])
+    expect(await hunkLines('partly.txt')).toEqual(['+staged', '+not staged'])
+    expect(await hunkLines('removed.txt')).toEqual(['-removed.txt'])
+    expect(await hunkLines('new.txt')).toEqual(['+new'])
+  })
+
+  it('diffs a moved file against its old self, which is no change at all', async () => {
+    expect(await source().getWorkingTreeDiff('tree', 'moved.txt')).toEqual({ kind: 'hunks', hunks: [] })
+  })
+
+  it('lists an untracked folder’s files', async () => {
+    expect(await source().getWorkingTreeDiff('tree', 'build/')).toEqual({ kind: 'folder', files: ['build/one.txt', 'build/two.txt'], more: 0 })
+  })
+
+  it('gives a submodule’s commit before and now, and whether it has changes of its own', async () => {
+    const core = join(folder, 'libs', 'core')
+    const [now, recorded] = [(await fixtureGit(core, 'rev-parse', 'HEAD')).trim(), (await fixtureGit(core, 'rev-parse', 'HEAD@{1}')).trim()]
+    expect(await source().getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: now, changesInside: true })
+  })
+
+  it('refuses a path that has no uncommitted changes, before it reaches git as anything', async () => {
+    await expect(source().getWorkingTreeDiff('tree', 'README.md')).rejects.toThrow('README.md has no uncommitted changes')
+    await expect(source().getWorkingTreeDiff('tree', '--output=x')).rejects.toThrow('has no uncommitted changes')
+  })
+
+  it('names a folder’s first files and counts the rest', async () => {
+    const many = await createScratchRepository(fixtures, 'many-untracked')
+    await mkdir(join(many, 'out'))
+    const total = FOLDER_FILES_SHOWN + 3
+    for (let i = 0; i < total; i++) await writeFile(join(many, 'out', `${String(i).padStart(5, '0')}.txt`), '')
+    const diff = await sourceFor({ id: 'many', path: many }).getWorkingTreeDiff('many', 'out/')
+    expect(diff).toMatchObject({ kind: 'folder', more: 3 })
+    expect(diff.kind === 'folder' && diff.files.length).toBe(FOLDER_FILES_SHOWN)
+  })
+
+  it('says a diff over the limit is too large to show, for a known file and a new one', async () => {
+    const huge = await createScratchRepository(fixtures, 'huge-uncommitted')
+    await commitInFixture(fixtures, huge, 'big.txt', 'small\n', 'Small')
+    await writeFile(join(huge, 'big.txt'), 'x'.repeat(4096))
+    await writeFile(join(huge, 'new.txt'), 'y'.repeat(4096))
+    const limited = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: huge }]), async () => null, async () => null, 1024)
+    await expect(limited.getWorkingTreeDiff('huge', 'big.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+    await expect(limited.getWorkingTreeDiff('huge', 'new.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+  })
+
+  it('marks the files an unfinished merge left with conflicts, and diffs one with its conflict markers', async () => {
+    const merging = await createMergeRepository(fixtures, 'merge-left-unfinished')
+    await gitInFixture(fixtures, merging, 'merge', 'feature/login').catch(() => {})
+    const source = sourceFor({ id: 'merging', path: merging })
+    const files = await source.getWorkingTreeFiles('merging')
+    expect(files).toEqual([
+      { path: 'login.ts', status: 'A', kind: 'file', untracked: false, staged: 'all', conflicted: false },
+      { path: 'session.ts', status: 'M', kind: 'file', untracked: false, staged: 'none', conflicted: true },
+    ])
+    const diff = await source.getWorkingTreeDiff('merging', 'session.ts')
+    expect(diff.kind === 'hunks' && diff.hunks.flatMap((hunk) => hunk.lines)).toContain('+<<<<<<< HEAD')
+  })
+
+  it('diffs against nothing before the first commit', async () => {
+    const fresh = await createUncommittedRepository(fixtures, 'no-commits-yet')
+    const source = sourceFor({ id: 'fresh', path: fresh })
+    expect((await source.getWorkingTreeFiles('fresh')).map(({ path, status, staged, untracked }) => [path, status, staged, untracked])).toEqual([
+      ['staged.txt', 'A', 'all', false],
+      ['loose.txt', 'A', 'none', true],
+    ])
+    expect(await source.getWorkingTreeDiff('fresh', 'staged.txt')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+staged'] }] })
+    expect(await source.getWorkingTreeDiff('fresh', 'loose.txt')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+loose'] }] })
+  })
+
+  it('lists nothing for a clean working tree', async () => {
+    const clean = await createScratchRepository(fixtures, 'clean-tree')
+    expect(await sourceFor({ id: 'clean', path: clean }).getWorkingTreeFiles('clean')).toEqual([])
   })
 })

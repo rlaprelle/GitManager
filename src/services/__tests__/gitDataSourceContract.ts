@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { invertHunks } from '@/lib/diff'
+import { noUncommittedChanges } from '@/lib/workingTree'
 import type { CloneProgress, Commit, CompareSide, Hunk, Repository } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 
@@ -651,6 +652,48 @@ export function describeGitDataSourceContract(
           expectDiffMatchesStatus(hunks, file.status, `${commit.hash} ${file.path}`)
         }
       })
+    })
+
+    it('lists as many uncommitted changes as the repository’s count says, each path once', async () => {
+      let changed = 0
+      await eachRepository(async (source, repo) => {
+        const paths = (await source.getWorkingTreeFiles(repo.id)).map((change) => change.path)
+        expect(paths, repo.name).toHaveLength(repo.changedFileCount)
+        expect(new Set(paths).size, repo.name).toBe(paths.length)
+        changed += paths.length
+      })
+      expect(changed, 'no subject repository has uncommitted changes').toBeGreaterThan(0)
+    })
+
+    it('marks each uncommitted change consistently: a folder or a file git doesn’t know is untracked and added', async () => {
+      await eachRepository(async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          const label = `${repo.name} ${change.path}`
+          expect(['A', 'M', 'D', 'R'], label).toContain(change.status)
+          if (change.status === 'R') expect(change.oldPath, label).toBeTruthy()
+          else expect(change.oldPath, label).toBeUndefined()
+          expect(change.kind === 'folder', label).toBe(change.path.endsWith('/'))
+          if (change.kind === 'folder') expect(change.untracked, label).toBe(true)
+          if (change.untracked) expect(change, label).toMatchObject({ status: 'A', staged: 'none', conflicted: false })
+        }
+      })
+    })
+
+    it('gives every uncommitted change a diff of its kind, and rejects a path that has none', async () => {
+      await eachRepository(async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          const diff = await source.getWorkingTreeDiff(repo.id, change.path)
+          const label = `${repo.name} ${change.path}`
+          expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
+          if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, change.status, label)
+          if (diff.kind === 'folder') expect(diff.files.every((file) => file.startsWith(change.path)), label).toBe(true)
+        }
+        await expect(source.getWorkingTreeDiff(repo.id, 'no/such/file.txt'), repo.name).rejects.toThrow(
+          noUncommittedChanges('no/such/file.txt'),
+        )
+      })
+      const { source } = await createSubject()
+      await expect(source.getWorkingTreeFiles('no-such-repo')).rejects.toThrow('Unknown repository')
     })
 
     it('gives each commit’s details, agreeing with its row in the history', async () => {

@@ -56,6 +56,8 @@ describe('registerIpcHandlers', () => {
     expect(await invoke(IpcChannel.GetHistory, 'inventory', 'all')).toEqual({ ok: false, message: 'Expected a count from 1 to 1000000' })
     expect(await invoke(IpcChannel.GetHistory, 'inventory', 1e9)).toEqual({ ok: false, message: 'Expected a count from 1 to 1000000' })
     expect(await invoke(IpcChannel.GetFileDiff, 'inventory', '9f3a1c2')).toEqual({ ok: false, message: 'Expected text, got undefined' })
+    expect(await invoke(IpcChannel.GetWorkingTreeFiles, ['inventory'])).toEqual({ ok: false, message: 'Expected text, got object' })
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'inventory', 7)).toEqual({ ok: false, message: 'Expected text, got number' })
     expect(await invoke(IpcChannel.RemoveRepository, 7)).toEqual({ ok: false, message: 'Expected text, got number' })
   })
 
@@ -181,7 +183,7 @@ describe('registerIpcHandlers', () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.Checkout, 'inventory', { local: 'main' })).toEqual({
       ok: true,
-      value: { kind: 'switched', branch: 'main', message: 'Switched to main; 3 uncommitted changes came along' },
+      value: { kind: 'switched', branch: 'main', message: 'Switched to main; 6 uncommitted changes came along' },
     })
     expect(await invoke(IpcChannel.Checkout, 'inventory', { remote: 'origin/release/2.4' })).toMatchObject({
       ok: true,

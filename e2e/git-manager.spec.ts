@@ -53,7 +53,7 @@ test('selecting a branch jumps to its tip, and Checkout moves HEAD', async ({ pa
 
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(header(page).getByTestId('header-branch')).toHaveText('main')
-  await expect(status(page)).toHaveText('Switched to main; 3 uncommitted changes came along')
+  await expect(status(page)).toHaveText('Switched to main; 6 uncommitted changes came along')
   await expect(page.getByRole('option', { name: /HEAD → main/ })).toBeVisible()
 })
 
@@ -65,7 +65,7 @@ test('Checkout on a remote branch creates its local branch and switches to it', 
   await sidebar(page).getByRole('button', { name: 'origin/release/2.4', exact: true }).click()
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(status(page)).toHaveText(
-    'Switched to a new branch release/2.4, tracking origin/release/2.4; 3 uncommitted changes came along',
+    'Switched to a new branch release/2.4, tracking origin/release/2.4; 6 uncommitted changes came along',
   )
   await expect(header(page).getByTestId('header-branch')).toHaveText('release/2.4')
   await expect(sidebar(page).getByRole('button', { name: /^release\/2\.4\s*HEAD/ })).toBeVisible()
@@ -260,7 +260,7 @@ test.describe('creating a branch', () => {
     await expect(dialog).toBeHidden()
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
     await expect(status(page)).toHaveText(
-      'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
+      'Switched to a new branch feature/new-search, from feature/stock-reservations; 6 uncommitted changes came along',
     )
     await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('option', { name: /HEAD → feature\/new-search/ })).toBeVisible()
@@ -380,7 +380,7 @@ test.describe('creating a branch', () => {
     await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
     await dialog.getByLabel('Branch name').fill('hotfix/2.4.1')
     await dialog.getByRole('button', { name: 'Create branch' }).click()
-    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4; 3 uncommitted changes came along')
+    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4; 6 uncommitted changes came along')
     await expectCommit(page, 'e5d9a72')
   })
 
