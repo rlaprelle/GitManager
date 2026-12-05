@@ -778,6 +778,8 @@ test('shows a renamed and edited file as one rename, diffed against its old self
 })
 
 test('summarises a large diff, says when one is too large for git’s output, and lists thousands of files', async () => {
+  // Writing 3,000 files and a 64 MB one, then committing them, takes most of the usual 30 s on GitHub's runners.
+  test.setTimeout(120_000)
   const repo = await createScratchRepository(fixtures, 'large-diffs')
   // In git's order: big.txt, then 3,000 files under gen/, then huge.txt, which is last.
   await writeFile(join(repo, 'big.txt'), Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n') + '\n')

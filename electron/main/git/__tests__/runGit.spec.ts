@@ -27,7 +27,7 @@ describe('runGit stopping a command', () => {
     const heard: string[] = []
     await expect(runGit(tmpdir(), ['no-such-command'], { onStderr: (chunk) => heard.push(chunk) })).rejects.toThrow()
     expect(heard.join('')).toContain('no-such-command')
-  })
+  }, 20_000)
 })
 
 describe('runGit when git can’t start', () => {
@@ -65,7 +65,8 @@ describe('runGit when git says more than it may', () => {
   })
 
   afterAll(async () => {
-    await rm(folder, { recursive: true, force: true })
+    // A virus scanner may still be reading the large file it has just seen written (GitHub's Windows runners).
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   })
 
   const LARGE_DIFF = ['diff', '--no-index', '--', 'empty.txt', 'large.txt']
