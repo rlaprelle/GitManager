@@ -1,6 +1,6 @@
 import type { ConflictFile, TrackedBranch } from '@/types/git'
 import type { SampleCommit, SampleFileChange, SampleRepository } from './sampleTypes'
-import { inventoryWorkingTree, storefrontWorkingTree } from './sampleWorkingTree'
+import { storefrontWorkingTree } from './sampleWorkingTree'
 import {
   checkoutServiceDiff,
   ciCacheDiff,
@@ -106,7 +106,7 @@ const inventoryService: SampleRepository = {
   name: 'inventory-service',
   path: 'C:\\dev\\inventory-service',
   currentBranch: 'feature/stock-reservations',
-  workingTree: inventoryWorkingTree,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   mergeConflicts: { main: MAIN_INTO_RESERVATIONS },
   localBranches: [

@@ -10,6 +10,7 @@ import type {
   CompareSide,
   CreateBranchRequest,
   FileChange,
+  FileDiff,
   HistoryPage,
   Hunk,
   OperationResult,
@@ -98,6 +99,7 @@ interface CheckoutRequest {
 
 const NO_BRANCHES: Branches = { local: [], remote: [], remotes: [] }
 const NO_HISTORY: HistoryPage = { commits: [], hasMore: false }
+const NO_DIFF: FileDiff = { kind: 'hunks', hunks: [] }
 
 export function useGitManager(source: GitDataSource, options: GitManagerOptions) {
   const repositories = ref<Repository[]>([])
@@ -111,15 +113,18 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const selectedRepoId = ref<string | null>(null)
   const selectedBranch = ref<string | null>(null)
   const selectedCommitIndex = ref(0)
+  /** The history's Uncommitted changes row is selected, rather than the commit at `selectedCommitIndex`. */
+  const uncommittedSelected = ref(false)
   const selectedFileIndex = ref(0)
   const chosenDiffMode = ref<DiffMode>('git')
 
   // Each area loads separately when its selection changes; see latestLoad.
   const branchesLoad = latestLoad<Branches>(NO_BRANCHES)
   const historyLoad = latestLoad<HistoryPage>(NO_HISTORY)
+  /** The selected commit's files, or the uncommitted changes (`WorkingTreeChange`s) while their row is selected. */
   const filesLoad = latestLoad<FileChange[]>([])
   const detailsLoad = latestLoad<CommitDetails | null>(null)
-  const diffLoad = latestLoad<Hunk[]>([])
+  const diffLoad = latestLoad<FileDiff>(NO_DIFF)
   const compareLoad = latestLoad<Hunk[]>([])
   /** Whether the latest failure of each diff area was DIFF_TOO_LARGE; read only while that area has `failed`. */
   const diffTooLarge = ref(false)
@@ -175,10 +180,18 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const commits = computed<Commit[]>(() => historyLoad.value.value.commits)
   const historyHasMore = computed(() => historyLoad.value.value.hasMore)
 
+  /** The selected commit; undefined while the Uncommitted changes row is selected, or there are no commits. */
   const commit = computed<Commit | undefined>(() => {
+    if (uncommittedSelected.value) return undefined
     const list = commits.value
     return list[Math.min(selectedCommitIndex.value, list.length - 1)]
   })
+
+  /**
+   * The open repository has uncommitted changes, so the history shows their row. Its count is the repository
+   * list's, which the row's own reading of them updates (`agreeOnCount`): the two never disagree.
+   */
+  const hasUncommitted = computed(() => (repository.value?.changedFileCount ?? 0) > 0)
 
   const files = computed(() => filesLoad.value.value)
 
@@ -223,7 +236,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** Two arbitrary files have no shared history, so only the simple diff applies. */
   const diffMode = computed<DiffMode>(() => (compareOpen.value ? 'simple' : chosenDiffMode.value))
 
-  const activeHunks = computed<Hunk[]>(() => (compareOpen.value ? compareLoad.value.value : diffLoad.value.value))
+  /** What the diff area shows for the selected file: its hunks, an untracked folder's files, or a submodule's commits. */
+  const fileDiff = computed<FileDiff>(() => diffLoad.value.value)
+  const fileHunks = computed<Hunk[]>(() => (fileDiff.value.kind === 'hunks' ? fileDiff.value.hunks : []))
+
+  const activeHunks = computed<Hunk[]>(() => (compareOpen.value ? compareLoad.value.value : fileHunks.value))
 
   /**
    * What the diff area says instead of lines; null when it has lines, or while they load. Empty
@@ -234,7 +251,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   function commitDiffMessage(): string | null {
     if (filesLoad.loading.value || diffLoad.loading.value || !file.value) return null
     if (diffLoad.failed.value) return diffTooLarge.value ? DIFF_TOO_LARGE : 'Couldn’t load this diff'
-    return diffLoad.value.value.length === 0 ? NO_TEXT_CHANGES : null
+    return fileDiff.value.kind === 'hunks' && fileHunks.value.length === 0 ? NO_TEXT_CHANGES : null
   }
 
   function compareMessage(): string | null {
@@ -301,7 +318,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
     parents.resetParentSearch()
-    resetCommitView()
+    // A repository with uncommitted changes opens on them.
+    resetCommitView(0, repo.changedFileCount > 0)
     filesLoad.clear()
     detailsLoad.clear()
     diffLoad.clear()
@@ -312,8 +330,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     ])
     if (!historyLoaded) return
     // A branch picked while the history was loading had no commits to jump to yet: jump now.
-    if (selectedBranch.value !== repo.currentBranch) selectedCommitIndex.value = tipIndexOf(selectedBranch.value)
-    await Promise.all([openCommit(), merging.resumeSavedMerge(repo)])
+    if (selectedBranch.value !== repo.currentBranch) resetCommitView(tipIndexOf(selectedBranch.value))
+    await Promise.all([openSelection(), merging.resumeSavedMerge(repo)])
   }
 
   function tipHashOf(name: string | null): string | undefined {
@@ -327,6 +345,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       commits.value.findIndex((c) => c.hash === tipHash),
       0,
     )
+  }
+
+  /** Opens what the history has selected: the Uncommitted changes row, or a commit. */
+  async function openSelection(restMs = AT_ONCE): Promise<void> {
+    await (uncommittedSelected.value ? openUncommitted(restMs) : openCommit(restMs))
+  }
+
+  /** The uncommitted changes have no details of their own: only their files, and then the selected file's diff. */
+  async function openUncommitted(restMs = AT_ONCE): Promise<void> {
+    detailsLoad.clear()
+    await openFiles(restMs)
   }
 
   /**
@@ -347,25 +376,58 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   async function openFiles(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
-    const target = commit.value
-    if (!repo || !target) return
+    const read = repo && filesReader(repo)
     diffLoad.clear()
-    const filesLoaded = await start(
-      filesLoad,
-      restMs,
-      () => source.getCommitFiles(repo.id, target.hash),
-      reportFailure('changed files'),
+    if (!read) return filesLoad.clear()
+    const filesLoaded = await start(filesLoad, restMs, read, reportFailure(filesArea()))
+    if (!filesLoaded) return
+    if (uncommittedSelected.value) await showReadWorkingTree(repo)
+    else await openFile()
+  }
+
+  /** Reads the files of what is selected: the uncommitted changes, or the commit's; null when there is neither. */
+  function filesReader(repo: Repository): (() => Promise<FileChange[]>) | null {
+    if (uncommittedSelected.value) return () => source.getWorkingTreeFiles(repo.id)
+    const target = commit.value
+    return target ? () => source.getCommitFiles(repo.id, target.hash) : null
+  }
+
+  function filesArea(): string {
+    return uncommittedSelected.value ? 'uncommitted changes' : 'changed files'
+  }
+
+  /**
+   * The uncommitted changes as just read: their count becomes the repository's, and the selected file's diff is
+   * read. With none left (they were committed or discarded since the count), the newest commit is shown instead.
+   */
+  async function showReadWorkingTree(repo: Repository): Promise<void> {
+    agreeOnCount(repo.id, files.value.length)
+    if (files.value.length === 0) return showNewestCommit()
+    await openFile()
+  }
+
+  /** The repository list says as many changes as the row lists, whichever was read last. */
+  function agreeOnCount(repoId: string, count: number): void {
+    repositories.value = repositories.value.map((listed) =>
+      listed.id === repoId && listed.changedFileCount !== count ? { ...listed, changedFileCount: count } : listed,
     )
-    if (filesLoaded) await openFile()
   }
 
   async function openFile(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
-    const target = commit.value
     const changed = file.value
-    if (!repo || !target || !changed) return
+    const read = repo && changed && diffReader(repo, changed)
+    if (!read) return
     diffShownWhole.value = false
-    await start(diffLoad, restMs, () => source.getFileDiff(repo.id, target.hash, changed.path), reportDiffFailure)
+    await start(diffLoad, restMs, read, reportDiffFailure)
+  }
+
+  /** Reads one file's diff: an uncommitted change's against the last commit, or a commit's file's against its parent. */
+  function diffReader(repo: Repository, changed: FileChange): (() => Promise<FileDiff>) | null {
+    if (uncommittedSelected.value) return () => source.getWorkingTreeDiff(repo.id, changed.path)
+    const target = commit.value
+    if (!target) return null
+    return async () => ({ kind: 'hunks', hunks: await source.getFileDiff(repo.id, target.hash, changed.path) })
   }
 
   /** A diff too large for git to answer is said in the diff area, as the reason; any other failure is reported as a failed load. */
@@ -385,7 +447,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   // ---- selection ----
 
-  function resetCommitView(commitIndex = 0): void {
+  /** Selects a commit by its index, or the Uncommitted changes row (`uncommitted`), at its first file. */
+  function resetCommitView(commitIndex = 0, uncommitted = false): void {
+    uncommittedSelected.value = uncommitted
     selectedCommitIndex.value = commitIndex
     selectedFileIndex.value = 0
     compareOpen.value = false
@@ -448,6 +512,23 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     resetCommitView(index)
     report.info(`Viewing commit ${shortHash(target.hash)}`)
     await openCommit(restMs)
+  }
+
+  /** The Uncommitted changes row was clicked: it is selected, and its files read at once. */
+  async function selectUncommitted(): Promise<void> {
+    await showUncommitted(AT_ONCE)
+  }
+
+  /** The arrow keys moved to the Uncommitted changes row: selected at once, its files read when the keys stop. */
+  async function moveToUncommitted(): Promise<void> {
+    await showUncommitted(KEYS_REST_MS)
+  }
+
+  async function showUncommitted(restMs: number): Promise<void> {
+    if (!hasUncommitted.value) return
+    resetCommitView(0, true)
+    report.info('Viewing uncommitted changes')
+    await openUncommitted(restMs)
   }
 
   /** A changed file was clicked: it is selected and its diff read at once. */
@@ -1030,6 +1111,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (!loaded) return false
     // Read only now: the user may have picked another commit or branch in the list on screen
     // while git was reading, and that choice is the one to keep.
+    if (uncommittedSelected.value) {
+      await rereadUncommitted(repoId)
+      return true
+    }
     const selectedHash = shown[selectedCommitIndex.value]?.hash
     const stillThere = commits.value.findIndex((candidate) => candidate.hash === selectedHash)
     if (stillThere < 0) await showNewestCommit()
@@ -1041,10 +1126,30 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   /**
+   * Unlike a commit, the uncommitted changes change outside the app: their files and the file on screen are
+   * read again, kept on screen meanwhile, and the file stays selected while it is still changed.
+   */
+  async function rereadUncommitted(repoId: string): Promise<void> {
+    if (!hasUncommitted.value) return showNewestCommit()
+    const keepPath = file.value?.path
+    const loaded = await filesLoad.refresh(() => source.getWorkingTreeFiles(repoId), reportFailure('uncommitted changes'))
+    const repo = repository.value
+    if (!loaded || !uncommittedSelected.value || repo?.id !== repoId) return
+    agreeOnCount(repoId, files.value.length)
+    if (files.value.length === 0) return showNewestCommit()
+    const kept = files.value.findIndex((candidate) => candidate.path === keepPath)
+    selectedFileIndex.value = Math.max(kept, 0)
+    const changed = file.value!
+    const read = () => source.getWorkingTreeDiff(repoId, changed.path)
+    await (kept < 0 ? diffLoad.run(read, reportDiffFailure) : diffLoad.refresh(read, reportDiffFailure))
+  }
+
+  /**
    * The selected commit has gone (amended or rebased away). Unlike picking a commit, this leaves
    * compare open: a refresh happens just by coming back to the window, and mustn't close what the user is looking at.
    */
   async function showNewestCommit(): Promise<void> {
+    uncommittedSelected.value = false
     selectedCommitIndex.value = 0
     selectedFileIndex.value = 0
     await openCommit()
@@ -1165,6 +1270,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     status,
     selectedBranch,
     selectedCommitIndex,
+    uncommittedSelected,
     selectedFileIndex,
     compareOpen,
     leftPath,
@@ -1199,8 +1305,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     commits,
     historyHasMore,
     commit,
+    hasUncommitted,
     files,
     file,
+    fileDiff,
     currentBranch,
     headLabel,
     headerSync,
@@ -1218,6 +1326,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     moveToBranch,
     selectCommit,
     moveToCommit,
+    selectUncommitted,
+    moveToUncommitted,
     selectFile,
     moveToFile,
     setDiffMode,

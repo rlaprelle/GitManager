@@ -183,7 +183,7 @@ describe('registerIpcHandlers', () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.Checkout, 'inventory', { local: 'main' })).toEqual({
       ok: true,
-      value: { kind: 'switched', branch: 'main', message: 'Switched to main; 6 uncommitted changes came along' },
+      value: { kind: 'switched', branch: 'main', message: 'Switched to main' },
     })
     expect(await invoke(IpcChannel.Checkout, 'inventory', { remote: 'origin/release/2.4' })).toMatchObject({
       ok: true,

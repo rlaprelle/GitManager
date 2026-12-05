@@ -43,7 +43,8 @@ describe('RepositoryList', () => {
 
   it('shows a changed-files badge only for repositories with local changes', () => {
     const texts = rows(mountList()).map((r) => r.text())
-    expect(texts[0]).toContain('6 changed')
+    expect(texts[2]).toContain('7 changed')
+    expect(texts[0]).not.toContain('changed')
     expect(texts[1]).not.toContain('changed')
   })
 

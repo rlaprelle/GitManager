@@ -117,7 +117,7 @@ describe('IpcGitDataSource', () => {
     await source.getCommitFiles('inventory', '9f3a1c2')
     await source.getFileDiff('inventory', '9f3a1c2', 'src/main/resources/application.yml')
     await source.getWorkingTreeFiles('inventory')
-    await source.getWorkingTreeDiff('inventory', 'requests.http')
+    await source.getWorkingTreeDiff('storefront', '.env.example')
     await source.compareFiles(
       reactive({ kind: 'repository' as const, repoId: 'inventory', branch: null, path: 'a.yml' }),
       { kind: 'repository', repoId: 'inventory', branch: 'main', path: 'pom.xml' },
@@ -141,7 +141,7 @@ describe('IpcGitDataSource', () => {
       ['getCommitFiles', 'inventory', '9f3a1c2'],
       ['getFileDiff', 'inventory', '9f3a1c2', 'src/main/resources/application.yml'],
       ['getWorkingTreeFiles', 'inventory'],
-      ['getWorkingTreeDiff', 'inventory', 'requests.http'],
+      ['getWorkingTreeDiff', 'storefront', '.env.example'],
       [
         'compareFiles',
         { kind: 'repository', repoId: 'inventory', branch: null, path: 'a.yml' },

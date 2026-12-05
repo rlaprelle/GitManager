@@ -209,7 +209,7 @@ describe('App', () => {
     await buttonByText(wrapper, 'Checkout').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('bugfix/sku-null-check')
-    expect(statusText(wrapper)).toBe('Switched to bugfix/sku-null-check; 6 uncommitted changes came along')
+    expect(statusText(wrapper)).toBe('Switched to bugfix/sku-null-check')
   })
 
   it('shows a checkout running: Checkout says Switching… and the header buttons wait', async () => {
@@ -737,7 +737,7 @@ describe('App', () => {
       expect(dialog.attributes('open')).toBeUndefined()
       expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('topic')
       expect(statusText(wrapper)).toBe(
-        'Switched to a new branch topic, from feature/stock-reservations; 6 uncommitted changes came along',
+        'Switched to a new branch topic, from feature/stock-reservations',
       )
       expect(branchRow(wrapper, 'topic').attributes('aria-pressed')).toBe('true')
     })
