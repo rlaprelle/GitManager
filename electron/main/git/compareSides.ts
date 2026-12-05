@@ -3,7 +3,7 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { CompareSide, PickedFile } from '../../../src/types/git'
-import { GitError, runGit, runGitBytes } from './runGit'
+import { GitError, GitOutputTooLarge, runGit, runGitBytes } from './runGit'
 
 /** What compareSides needs from the data source: where a repository is, which branches it has, and picked files. */
 export interface CompareLookup {
@@ -70,8 +70,9 @@ async function materialize(lookup: CompareLookup, side: CompareSide): Promise<Ma
   const folder = await lookup.folderOf(side.repoId)
   if (side.branch === null) return existingFile(lookup.insideFolder(folder, side.path))
   await requireBranch(lookup, folder, side.branch)
-  const bytes = await runGitBytes(folder, ['cat-file', 'blob', `${side.branch}:${treePath(side.path)}`]).catch(() => {
-    throw new GitError(`${side.path} isn’t on ${side.branch}`)
+  // A file too large to read is on the branch: only that failure says something else.
+  const bytes = await runGitBytes(folder, ['cat-file', 'blob', `${side.branch}:${treePath(side.path)}`]).catch((error: unknown) => {
+    throw error instanceof GitOutputTooLarge ? error : new GitError(`${side.path} isn’t on ${side.branch}`)
   })
   const temporary = await mkdtemp(join(tmpdir(), 'git-manager-compare-'))
   const path = join(temporary, basename(treePath(side.path)))

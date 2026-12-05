@@ -1,8 +1,10 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GitError, runGit, runGitBytes } from '../runGit'
+import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
+import { GitError, GitOutputTooLarge, runGit, runGitBytes } from '../runGit'
 
 // `git hash-object --stdin` waits for its input to end, which never comes: a command that runs until stopped.
 const WAITS_FOREVER = ['hash-object', '--stdin']
@@ -49,4 +51,32 @@ describe('runGit when git can’t start', () => {
     expect((failure as GitError).message).toMatch(/ENOENT/)
     expect((failure as GitError).stderr).toBe('')
   })
+})
+
+describe('runGit when git says more than it may', () => {
+  let folder = ''
+
+  beforeAll(async () => {
+    // An empty file and one just over the limit: `diff --no-index` prints the whole of the larger one.
+    folder = await mkdtemp(join(tmpdir(), 'git-manager-large-output-'))
+    await writeFile(join(folder, 'empty.txt'), '')
+    const line = `${'x'.repeat(99)}\n`
+    await writeFile(join(folder, 'large.txt'), line.repeat(Math.ceil(MAX_GIT_OUTPUT_BYTES / line.length) + 1))
+  })
+
+  afterAll(async () => {
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  const LARGE_DIFF = ['diff', '--no-index', '--', 'empty.txt', 'large.txt']
+
+  it('stops git and says its output was too large', async () => {
+    const failure = await runGit(folder, LARGE_DIFF, { okExitCodes: [1] }).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(GitOutputTooLarge)
+  }, 60_000)
+
+  it('says the same for a command that reads bytes', async () => {
+    const failure = await runGitBytes(folder, LARGE_DIFF).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(GitOutputTooLarge)
+  }, 60_000)
 })

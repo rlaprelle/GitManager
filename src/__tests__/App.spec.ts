@@ -7,6 +7,7 @@ import { heldSource } from '@/composables/__tests__/heldSource'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
+import { LARGE_DIFF_LINES } from '@/lib/largeDiff'
 import App from '../App.vue'
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
@@ -102,6 +103,19 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('src/main/resources/application.yml')
     expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+  })
+
+  it('summarises a large diff, and draws it when asked', async () => {
+    const source = new MockGitDataSource()
+    const lines = Array.from({ length: LARGE_DIFF_LINES + 1 }, (_, i) => `+line ${i}`)
+    source.getFileDiff = async () => [{ oldStart: 0, newStart: 1, context: '', lines }]
+    const wrapper = await mountApp(source)
+    expect(wrapper.get('[data-testid="large-diff"]').text()).toContain('2,001 lines added and 0 removed')
+    expect(wrapper.find('[data-testid="unified-diff"]').exists()).toBe(false)
+
+    await buttonByText(wrapper, 'Show the diff anyway').trigger('click')
+    expect(wrapper.find('[data-testid="large-diff"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="unified-diff"] [data-kind="add"]')).toHaveLength(LARGE_DIFF_LINES + 1)
   })
 
   describe('following the arrow keys', () => {

@@ -5,8 +5,11 @@ import {
   ciCacheDiff,
   distrolessDiff,
   expiryJobDiff,
+  generatedModelDiff,
   gitignoreIdeDiff,
   healthEndpointsDiff,
+  lockfileUpgradeDiff,
+  minifiedBundleDiff,
   paginateItemsDiff,
   pomBumpDiff,
   pricingClientDiff,
@@ -346,6 +349,29 @@ const storefrontWeb: SampleRepository = {
   ]),
 }
 
+const API_DOMAINS = [
+  'billing', 'catalog', 'checkout', 'customers', 'delivery', 'discounts', 'events', 'fulfilment', 'identity',
+  'inventory', 'invoices', 'ledger', 'loyalty', 'media', 'messaging', 'orders', 'payments', 'pricing', 'refunds',
+  'reports', 'reviews', 'search', 'shipping', 'suppliers', 'warehouses',
+]
+const API_NOUNS = ['Order', 'Invoice', 'Customer', 'Shipment', 'Product', 'Payment', 'Refund', 'Coupon', 'Address', 'Supplier']
+const API_SUFFIXES = ['', 'Request', 'Response', 'Summary', 'Page', 'Filter', 'Status', 'Event', 'Link', 'Error']
+
+/** A commit with thousands of files: the API client as generated, 25 × 10 × 10 classes, and its bundle and lockfile. */
+const GENERATED_CLIENT_FILES: SampleFileChange[] = [
+  { path: 'dist/client.min.js', status: 'A', hunks: minifiedBundleDiff },
+  { path: 'package-lock.json', status: 'M', hunks: lockfileUpgradeDiff },
+  ...API_DOMAINS.flatMap((domain) =>
+    API_NOUNS.flatMap((noun) =>
+      API_SUFFIXES.map((suffix): SampleFileChange => ({
+        path: `src/generated/api/${domain}/${noun}${suffix}.java`,
+        status: 'A',
+        hunks: generatedModelDiff(domain, `${noun}${suffix}`),
+      })),
+    ),
+  ),
+]
+
 const buildTools: SampleRepository = {
   id: 'buildtools',
   name: 'build-tools',
@@ -363,6 +389,14 @@ const buildTools: SampleRepository = {
       date: daysAgo(6, '11:02'),
       refs: ['main', 'origin/main'],
       files: [{ path: '.github/workflows/build.yml', status: 'M', hunks: ciCacheDiff }],
+    },
+    {
+      hash: '5e8b1f4',
+      message: 'Generate the API client from openapi.yaml',
+      author: 'R. Castellanos',
+      date: daysAgo(6, '08:30'),
+      refs: [],
+      files: GENERATED_CLIENT_FILES,
     },
     {
       hash: 'a8f13d7',

@@ -4,6 +4,7 @@ import { describeGitDataSourceContract } from '../../../../src/services/__tests_
 import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 import {
@@ -504,6 +505,22 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     expect(commits[0]!.refs).toEqual(['main'])
     const hunks = await source.getFileDiff('configured', commits[0]!.hash, 'text.txt')
     expect(hunks[0]!.lines).toEqual([' first', ' ', '-middle', '+changed', ' ', ' last'])
+  })
+
+  it('says a diff is too large to show when git’s output for it is over the limit', async () => {
+    const folder = await createScratchRepository(fixtures, 'huge')
+    const line = `${'x'.repeat(99)}\n`
+    await commitInFixture(fixtures, folder, 'huge.txt', line.repeat(Math.ceil(MAX_GIT_OUTPUT_BYTES / line.length) + 1), 'Add a huge file')
+    await writeFile(join(folder, 'small.txt'), 'small\n')
+    const source = sourceFor({ id: 'huge', path: folder })
+    const { commits } = await source.getHistory('huge', 10)
+
+    await expect(source.getFileDiff('huge', commits[0]!.hash, 'huge.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+    // Two files on disk, diffed by git...
+    await expect(source.compareFiles(working('huge', 'small.txt'), working('huge', 'huge.txt'))).rejects.toThrow(DIFF_TOO_LARGE)
+    // ...and a branch's version, which is read out of git before it is diffed.
+    const onMain = { kind: 'repository' as const, repoId: 'huge', branch: 'main', path: 'huge.txt' }
+    await expect(source.compareFiles(working('huge', 'small.txt'), onMain)).rejects.toThrow(DIFF_TOO_LARGE)
   })
 
   /** The labels on main's tip, in a fresh repository with origin, after `configure` has run in it. */

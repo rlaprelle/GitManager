@@ -30,6 +30,7 @@ import {
   primaryFontsLoaded,
 } from '../e2e/support/pageChecks'
 import { IpcChannel } from '../electron/shared/channels'
+import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../src/lib/largeDiff'
 import type { GitManagerBridge, IpcResult } from '../src/types/bridge'
 import { createFailureEvidence } from './support/failureEvidence'
 
@@ -774,6 +775,37 @@ test('shows a renamed and edited file as one rename, diffed against its old self
   const diff = window.getByTestId('unified-diff')
   await expect(diff.locator('[data-kind="del"]')).toHaveText([/note 3/])
   await expect(diff.locator('[data-kind="add"]')).toHaveText([/note three, edited/])
+})
+
+test('summarises a large diff, says when one is too large for git’s output, and lists thousands of files', async () => {
+  const repo = await createScratchRepository(fixtures, 'large-diffs')
+  // In git's order: big.txt, then 3,000 files under gen/, then huge.txt, which is last.
+  await writeFile(join(repo, 'big.txt'), Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n') + '\n')
+  await mkdir(join(repo, 'gen'))
+  for (let i = 0; i < 3000; i++) await writeFile(join(repo, 'gen', `file${String(i).padStart(4, '0')}.txt`), `generated ${i}\n`)
+  const line = `${'x'.repeat(99)}\n`
+  await writeFile(join(repo, 'huge.txt'), line.repeat(Math.ceil(MAX_GIT_OUTPUT_BYTES / line.length) + 1))
+  await gitInFixture(fixtures, repo, 'add', '--all')
+  await gitInFixture(fixtures, repo, 'commit', '--quiet', '-m', 'Add generated and huge files')
+  await launch([{ id: 'large-diffs', path: repo }])
+
+  await expect(diffViewer()).toContainText('3,002 files changed')
+  const summary = window.getByTestId('large-diff')
+  await expect(summary).toContainText('2,500 lines added and 0 removed')
+  await summary.getByRole('button', { name: 'Show the diff anyway' }).click()
+  await expect(window.getByTestId('unified-diff').locator('[data-kind="add"]')).toHaveCount(2500)
+
+  const files = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option')
+  expect(await files.count(), 'rows in the page').toBeLessThan(60)
+  await files.first().focus()
+  await window.keyboard.press('End')
+  const huge = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option', { name: /huge\.txt/ })
+  await expect(huge).toBeFocused()
+  await expect(huge).toHaveAttribute('aria-posinset', '3002')
+  await expect(diffViewer()).toContainText(DIFF_TOO_LARGE)
+  await expect(status()).toHaveText(DIFF_TOO_LARGE)
+  // The diff area says it: there is no toast to dismiss as well.
+  await expect(window.getByTestId('toasts').locator('[data-kind]')).toHaveCount(0)
 })
 
 test.describe('checking out branches', () => {

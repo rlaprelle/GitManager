@@ -435,3 +435,100 @@ describe('useListKeys in a list whose rows have buttons of their own', () => {
     expect(tabStops()).toEqual(['Row 2', 'Remove 2'])
   })
 })
+
+/**
+ * A list of `count` rows of which only `first` up to `end`, and the selected row, are in the page, the way
+ * a list that draws only the rows in sight is: each row carries its index as the value of LIST_ROW.
+ */
+function mountWindowed(count: number, drawn: { first: number; end: number }, selectedAtFirst = 0, selects = true) {
+  const selected = ref(selectedAtFirst)
+  const moved: number[] = []
+  const pressed: number[] = []
+  const List = defineComponent({
+    setup() {
+      const keys = useListKeys({
+        count: () => count,
+        selected: () => selected.value,
+        move: (index) => {
+          moved.push(index)
+          if (selects) selected.value = index
+        },
+        press: (index) => pressed.push(index),
+      })
+      return () => {
+        const indexes = Array.from({ length: drawn.end - drawn.first }, (_, i) => drawn.first + i)
+        if (!indexes.includes(selected.value)) indexes.push(selected.value)
+        return h(
+          'div',
+          { 'data-testid': 'list', onKeydown: keys.onKeydown, onFocusin: keys.onFocusin, onFocusout: keys.onFocusout },
+          indexes.map((index) =>
+            h('div', { [LIST_ROW]: String(index), tabindex: keys.tabindexOf(index), 'data-testid': `row-${index}` }, `Row ${index}`),
+          ),
+        )
+      }
+    },
+  })
+  const wrapper = mount(List, { attachTo: document.body })
+  const row = (index: number) => wrapper.get<HTMLElement>(`[data-testid="row-${index}"]`)
+  return { wrapper, selected, moved, pressed, row }
+}
+
+describe('useListKeys in a list that draws only some of its rows', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('takes each row’s index from the row, not from its place in the page', async () => {
+    const { moved, pressed, row } = mountWindowed(1000, { first: 40, end: 50 }, 45)
+    row(45).element.focus()
+    await row(45).trigger('keydown', { key: 'ArrowUp' })
+    expect(moved).toEqual([44])
+    expect(document.activeElement).toBe(row(44).element)
+    await row(44).trigger('keydown', { key: 'Enter' })
+    expect(pressed).toEqual([44])
+  })
+
+  it('moves to a row that isn’t drawn: selects it, and focuses it once it is', async () => {
+    const { moved, row, wrapper } = mountWindowed(1000, { first: 0, end: 10 })
+    row(9).element.focus()
+    await row(9).trigger('keydown', { key: 'ArrowDown' })
+    expect(moved).toEqual([10])
+    await wrapper.vm.$nextTick()
+    expect(document.activeElement).toBe(row(10).element)
+  })
+
+  it('leaves the focus where it is when the row is still not drawn once the list has drawn again', async () => {
+    // The selection didn't follow the key (the list's rows were replaced meanwhile, say): there is no row to go to.
+    const { moved, row, wrapper } = mountWindowed(1000, { first: 0, end: 10 }, 0, false)
+    row(9).element.focus()
+    await row(9).trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.vm.$nextTick()
+    expect(moved).toEqual([10])
+    expect(document.activeElement).toBe(row(9).element)
+  })
+
+  it('goes to the end of the whole list, not of the rows drawn', async () => {
+    const { moved, row, wrapper } = mountWindowed(1000, { first: 0, end: 10 })
+    row(0).element.focus()
+    await row(0).trigger('keydown', { key: 'End' })
+    expect(moved).toEqual([999])
+    await wrapper.vm.$nextTick()
+    expect(document.activeElement).toBe(row(999).element)
+  })
+
+  it('moves on from the selected row, drawn far from the rest, after the list was scrolled away from it', async () => {
+    const { moved, row } = mountWindowed(1000, { first: 0, end: 10 }, 500)
+    row(500).element.focus()
+    await row(500).trigger('keydown', { key: 'ArrowUp' })
+    expect(moved).toEqual([499])
+  })
+
+  it('makes the selected row the Tab stop, and follows the focus by index', async () => {
+    const { row, wrapper } = mountWindowed(1000, { first: 40, end: 50 }, 500)
+    expect(row(500).attributes('tabindex')).toBe('0')
+    expect(row(40).attributes('tabindex')).toBe('-1')
+    row(43).element.focus()
+    await wrapper.vm.$nextTick()
+    expect(row(43).attributes('tabindex')).toBe('0')
+  })
+})

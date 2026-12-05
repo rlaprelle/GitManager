@@ -3,6 +3,8 @@ import { mount } from '@vue/test-utils'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { DiffMode } from '@/composables/useGitManager'
+import { DIFF_TOO_LARGE, type DiffSize, LONG_LINE_CHARS } from '@/lib/largeDiff'
+import type { Hunk } from '@/types/git'
 import { sampleHistoryPage } from '@/services/MockGitDataSource'
 import PaneDivider from '../../PaneDivider.vue'
 import DiffPanel from '../DiffPanel.vue'
@@ -21,6 +23,8 @@ type PanelOverrides = Partial<{
   diffLoading: boolean
   diffMessage: string | null
   compareView: CompareView
+  hunks: Hunk[]
+  largeDiff: DiffSize | null
 }>
 
 function mountPanel(overrides: PanelOverrides = {}) {
@@ -38,10 +42,11 @@ function mountPanel(overrides: PanelOverrides = {}) {
       selectedFileIndex: 0,
       compareOpen,
       diffMode: overrides.diffMode ?? (compareOpen ? 'simple' : 'git'),
-      hunks: compareOpen ? sampleCompareDiff : diffLoading || filesLoading ? [] : commit.files[0]!.hunks,
+      hunks: overrides.hunks ?? (compareOpen ? sampleCompareDiff : diffLoading || filesLoading ? [] : commit.files[0]!.hunks),
       compareView: overrides.compareView ?? compareView(),
       compareLabels: { left: 'application.yml', right: 'application-prod.yml' },
       diffMessage: overrides.diffMessage ?? null,
+      largeDiff: overrides.largeDiff ?? null,
     },
   })
 }
@@ -310,5 +315,55 @@ describe('DiffPanel file list divider', () => {
 
   it('isn’t there while comparing, which has no file list', () => {
     expect(mountPanel({ compareOpen: true }).findComponent(PaneDivider).exists()).toBe(false)
+  })
+})
+
+describe('DiffPanel with a diff too large to draw at once', () => {
+  const size: DiffSize = { added: 3412, removed: 1208, bytes: 4.2 * 1024 * 1024 }
+
+  it('summarises it instead of drawing it, and offers to show it anyway', () => {
+    const wrapper = mountPanel({ largeDiff: size })
+    const summary = wrapper.get('[data-testid="large-diff"]')
+    expect(summary.text()).toContain('3,412 lines added and 1,208 removed (4.2 MB)')
+    expect(wrapper.find('[data-testid="unified-diff"]').exists()).toBe(false)
+    expect(buttonByText(wrapper, 'Show the diff anyway').exists()).toBe(true)
+  })
+
+  it('asks for the diff when Show the diff anyway is pressed', async () => {
+    const wrapper = mountPanel({ largeDiff: size })
+    await buttonByText(wrapper, 'Show the diff anyway').trigger('click')
+    expect(wrapper.emitted('showLargeDiff')).toEqual([[]])
+  })
+
+  it('summarises a comparison too', () => {
+    const wrapper = mountPanel({ compareOpen: true, largeDiff: size })
+    expect(wrapper.find('[data-testid="large-diff"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="side-by-side-diff"]').exists()).toBe(false)
+  })
+
+  it('says a diff is too large to show at all in place of the summary', () => {
+    const wrapper = mountPanel({ diffMessage: DIFF_TOO_LARGE, hunks: [] })
+    expect(wrapper.text()).toContain(DIFF_TOO_LARGE)
+    expect(wrapper.find('[data-testid="large-diff"]').exists()).toBe(false)
+  })
+})
+
+describe('DiffPanel with a very long line', () => {
+  const longLine = 'x'.repeat(LONG_LINE_CHARS + 10)
+  const hunks: Hunk[] = [{ oldStart: 1, newStart: 1, context: '', lines: ['-short', `+${longLine}`] }]
+
+  it('cuts it short in the git diff, with a button to show all of it', () => {
+    const wrapper = mountPanel({ hunks })
+    expect(wrapper.get('[data-testid="unified-diff"]').text()).not.toContain(longLine)
+    expect(buttonByText(wrapper, 'Show all 2,010 characters').exists()).toBe(true)
+  })
+
+  it('cuts it short in the simple diff, on its own side', async () => {
+    const wrapper = mountPanel({ hunks, diffMode: 'simple' })
+    const right = wrapper.get('[data-side="right"][data-cell="add"]')
+    expect(right.find('button').text()).toBe('Show all 2,010 characters')
+    await right.get('button').trigger('click')
+    expect(right.text()).toBe(longLine)
+    expect(wrapper.get('[data-side="left"][data-cell="del"]').text()).toBe('short')
   })
 })
