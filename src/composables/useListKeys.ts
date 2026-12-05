@@ -125,16 +125,17 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
 
   function onFocusin(event: FocusEvent): void {
     followed = event.currentTarget as HTMLElement
-    focusedRow.value = rowsOf(followed).findIndex((row) => row.contains(event.target as Node))
+    focusedRow.value = rowHolding(event.target as Node, followed)
   }
 
+  // Whenever the number of rows changes, the focus is looked for again among the rows as they are now.
   // A row removed with the focus on it takes the focus with it, and not every browser says so with a
-  // focusout: without one, the row that moved into its place would be taken for the focused one. So
-  // whenever the number of rows changes, the focus is looked for again.
+  // focusout: without one, the row that moved into its place would be taken for the focused one. And a
+  // row added or removed above the focused one moves it to another place in the list.
   watch(
     options.count,
     () => {
-      if (!followed?.contains(document.activeElement)) focusedRow.value = null
+      focusedRow.value = followed ? rowHolding(document.activeElement, followed) : null
     },
     { flush: 'post' },
   )
@@ -154,6 +155,12 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
   }
 
   return { onKeydown, scroller, tabindexOf, onFocusin, onFocusout }
+}
+
+/** The place among a list's rows of the one that holds `element`, or null when none does. */
+function rowHolding(element: Node | null, list: HTMLElement): number | null {
+  const index = rowsOf(list).findIndex((row) => row.contains(element))
+  return index >= 0 ? index : null
 }
 
 function rowsOf(list: HTMLElement): HTMLElement[] {
