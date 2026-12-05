@@ -203,6 +203,32 @@ describe('App', () => {
     })
   })
 
+  it('opens a repository with uncommitted changes on them, and goes between them and its commits', async () => {
+    const wrapper = await mountApp()
+    await buttonByText(wrapper, 'storefront-web').trigger('click')
+    await flushPromises()
+    const row = wrapper.get('[data-testid="uncommitted-row"]')
+    expect(row.attributes('aria-selected')).toBe('true')
+    expect(row.text()).toContain('7 files')
+    expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toContain('7 files changed on develop')
+    expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
+    expect(wrapper.findAll('[aria-label="Changed files"] [role="option"]')).toHaveLength(7)
+
+    await rowByText(wrapper, 'checkout/').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="untracked-folder"]').text()).toContain('docs/checkout/flow.md')
+
+    await rowByText(wrapper, 'Ignore IDE files').trigger('click')
+    await flushPromises()
+    expect(row.attributes('aria-selected')).toBe('false')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Ignore IDE files')
+
+    await row.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe('Viewing uncommitted changes')
+    expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('EmptyCart')
+  })
+
   it('checks out a branch and moves HEAD to it', async () => {
     const wrapper = await mountApp()
     await branchRow(wrapper, 'bugfix/sku-null-check').trigger('click')

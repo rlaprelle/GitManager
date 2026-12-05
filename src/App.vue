@@ -10,6 +10,7 @@ import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
+import { uncommittedLane } from '@/lib/workingTree'
 import AppHeader from '@/components/AppHeader.vue'
 import BranchList from '@/components/BranchList.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
@@ -49,6 +50,11 @@ const {
   status,
   selectedBranch,
   selectedCommitIndex,
+  uncommittedSelected,
+  hasUncommitted,
+  fileDiff,
+  selectUncommitted,
+  moveToUncommitted,
   selectedFileIndex,
   compareOpen,
   leftSide,
@@ -178,6 +184,16 @@ const updateNotice = useUpdateNotice(props.updates)
 const now = useNow()
 
 /** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
+/** The history's Uncommitted changes row, while the open repository has any. */
+const uncommittedRow = computed(() =>
+  hasUncommitted.value ? { count: repository.value!.changedFileCount, lane: uncommittedLane(commits.value, currentBranch.value) } : null,
+)
+
+/** What the diff area heads the uncommitted changes with, while their row is selected. */
+const uncommittedHeader = computed(() =>
+  uncommittedSelected.value ? { count: repository.value?.changedFileCount ?? 0, head: headLabel.value } : null,
+)
+
 const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMessage.value ?? '')))
 
 const canCheckout = computed(() => props.operations.includes('checkout'))
@@ -363,11 +379,15 @@ onUnmounted(() => {
             :loading-more="loadingMoreHistory"
             :message="historyMessage"
             :selected-index="selectedCommitIndex"
+            :uncommitted="uncommittedRow"
+            :uncommitted-selected="uncommittedSelected"
             :current-branch="currentBranch"
             :remote-branch-names="remoteBranchNames"
             :now="now"
             @select="selectCommit"
             @move="moveToCommit"
+            @select-uncommitted="selectUncommitted"
+            @move-to-uncommitted="moveToUncommitted"
             @show-more="showMoreHistory"
           />
           <PaneDivider
@@ -383,6 +403,8 @@ onUnmounted(() => {
             :class="paneSizes.diff !== null && sizedDiff"
             :file-list-sized="paneSizes.fileList !== null"
             :commit="commit"
+            :uncommitted="uncommittedHeader"
+            :file-diff="fileDiff"
             :details="commitDetails"
             :now="now"
             :empty-message="diffEmptyMessage"
