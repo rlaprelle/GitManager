@@ -186,6 +186,21 @@ jobs:
           # never an update, since installed apps look only at published releases.
           retention-days: 1
 
+      # As on a pull request (acceptance-tests.yml): without it, a test that failed only here would
+      # have to be run again to be seen. Last, and whenever the job didn't pass, so that a job stopped
+      # at its time limit keeps what it had too.
+      - name: Keep the report, traces and screenshots of a run that didn't pass
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: acceptance-tests-attempt-${{ github.run_attempt }}
+          path: |
+            playwright-report/
+            test-results/
+          # A run that stopped before any test started (npm ci, the type check) has nothing to keep.
+          if-no-files-found: ignore
+          retention-days: 14
+
   release:
     name: Make the draft release
     needs: [version, build]

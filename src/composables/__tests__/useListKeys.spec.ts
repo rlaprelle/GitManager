@@ -279,7 +279,12 @@ function mountGrid(options: { count?: number; selectedAtFirst?: number; withThre
     numbers.value = numbers.value.filter((candidate) => candidate !== number)
     await wrapper.vm.$nextTick()
   }
-  return { wrapper, selected, moved, button, focused, tabStops, press, remove }
+  /** Puts a new row at the top of the list, above every other. */
+  const addFirst = async (number: number) => {
+    numbers.value = [number, ...numbers.value]
+    await wrapper.vm.$nextTick()
+  }
+  return { wrapper, selected, moved, button, focused, tabStops, press, remove, addFirst }
 }
 
 describe('useListKeys in a list whose rows have buttons of their own', () => {
@@ -412,5 +417,21 @@ describe('useListKeys in a list whose rows have buttons of their own', () => {
     await wrapper.vm.$nextTick()
     await remove(3)
     expect(tabStops()).toEqual(['Row 1', 'Remove 1'])
+  })
+
+  it('follows the focused row to its new place when a row above it is removed, or added', async () => {
+    const { tabStops, button, wrapper, remove, addFirst, selected } = mountGrid({ selectedAtFirst: 3, unselectable: 2 })
+    button('Row 2').element.focus()
+    await wrapper.vm.$nextTick()
+    expect(tabStops()).toEqual(['Row 2', 'Remove 2'])
+
+    // Row 2 is now second, where Row 1 was: the stop goes with the row, not with the place.
+    await remove(0)
+    selected.value = 2
+    await wrapper.vm.$nextTick()
+    expect(tabStops()).toEqual(['Row 2', 'Remove 2'])
+
+    await addFirst(9)
+    expect(tabStops()).toEqual(['Row 2', 'Remove 2'])
   })
 })
