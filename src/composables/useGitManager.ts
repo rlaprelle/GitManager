@@ -1127,14 +1127,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /**
    * Unlike a commit, the uncommitted changes change outside the app: their files and the file on screen are
-   * read again, kept on screen meanwhile, and the file stays selected while it is still changed.
+   * read again, kept on screen meanwhile, and the file stays selected while it is still changed. The file is
+   * the one selected when they arrive, in the list that stayed on screen, so a click made meanwhile is kept.
    */
   async function rereadUncommitted(repoId: string): Promise<void> {
     if (!hasUncommitted.value) return showNewestCommit()
-    const keepPath = file.value?.path
+    const shown = files.value
     const loaded = await filesLoad.refresh(() => source.getWorkingTreeFiles(repoId), reportFailure('uncommitted changes'))
     const repo = repository.value
     if (!loaded || !uncommittedSelected.value || repo?.id !== repoId) return
+    const keepPath = shown[selectedFileIndex.value]?.path
     agreeOnCount(repoId, files.value.length)
     if (files.value.length === 0) return showNewestCommit()
     const kept = files.value.findIndex((candidate) => candidate.path === keepPath)

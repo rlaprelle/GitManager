@@ -2426,6 +2426,20 @@ describe('useGitManager showing the uncommitted changes', () => {
       await refreshed
     })
 
+    it('keeps a file clicked while the files are read again', async () => {
+      const held = heldSource()
+      const gm = await openedOnStorefront(held.source)
+      held.hold('getWorkingTreeFiles')
+      const refreshed = gm.refresh()
+      await settle()
+      await gm.selectFile(3)
+      await held.callsTo('getWorkingTreeFiles')[0]!.release()
+      await refreshed
+
+      expect(gm.file.value?.path).toBe('src/legacy/analytics.js')
+      expect(gm.activeHunks.value).toEqual(storefrontWorkingTree[3]!.diff.kind === 'hunks' && storefrontWorkingTree[3]!.diff.hunks)
+    })
+
     it('selects the first file when the selected one has no changes any more', async () => {
       const { source, storefront } = changeableSource()
       const gm = await openedOnStorefront(source)
