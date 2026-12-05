@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Commit, FileChange, Hunk } from '@/types/git'
+import type { Commit, CommitDetails, FileChange, Hunk } from '@/types/git'
 import type { DiffMode } from '@/composables/useGitManager'
 import { countLabel, shortHash, splitPath } from '@/lib/format'
 import { type DiffSize, largeDiffSummary, sizeLabel } from '@/lib/largeDiff'
@@ -8,14 +8,19 @@ import { PANE_LIMITS } from '@/lib/paneLayout'
 import GmIcon from '../GmIcon.vue'
 import PaneDivider from '../PaneDivider.vue'
 import ChangedFileList from './ChangedFileList.vue'
+import CommitDetailsHeader from './CommitDetailsHeader.vue'
 import ComparePathInputs, { type CompareView } from './ComparePathInputs.vue'
 import DiffModeToggle from './DiffModeToggle.vue'
 import SideBySideDiff from './SideBySideDiff.vue'
 import UnifiedDiff from './UnifiedDiff.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** Undefined while the history loads, or when there is none; the panel keeps its place. */
   commit: Commit | undefined
+  /** The commit's whole message, author, committer and parents; null while they load. */
+  details?: CommitDetails | null
+  /** What the commit's dates are told against ('Today 11:42'). */
+  now?: Date
   /** Shown instead of files and diff when there's no commit ('No commits yet'). */
   emptyMessage?: string
   files: FileChange[]
@@ -35,9 +40,11 @@ const props = defineProps<{
   largeDiff?: DiffSize | null
   /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
-}>()
+}>(), { details: null, now: () => new Date() })
 
 const emit = defineEmits<{
+  selectParent: [hash: string]
+  copyHash: [hash: string]
   selectFile: [index: number]
   /** The arrow keys moved to a file in the list: its diff can wait until they stop. */
   moveToFile: [index: number]
@@ -88,14 +95,26 @@ const toolbarButton =
     aria-label="Diff viewer"
     class="flex min-h-[240px] flex-[0_1_400px] flex-col border-t border-gm-line-strong bg-gm-sidebar max-[860px]:flex-none"
   >
-    <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-gm-line px-4 py-2">
+    <!--
+      On a desktop-sized window the header may give up height, and a commit's open message is what gives it up
+      (CommitDetailsHeader), so that the files and the diff below always keep some. On a narrow one the page
+      scrolls instead.
+    -->
+    <div
+      class="flex flex-none flex-wrap gap-x-3 gap-y-2 border-b border-gm-line px-4 py-2 min-[860px]:min-h-0 min-[860px]:flex-[0_1_auto] min-[860px]:flex-nowrap min-[860px]:overflow-hidden"
+      :class="compareOpen ? 'items-center' : 'items-start'"
+    >
       <template v-if="!compareOpen">
-        <h2 v-if="commit" class="m-0 min-w-0 truncate text-[13px] font-semibold">
-          Changes in
-          <span class="font-mono font-medium text-gm-ref-local-text">{{ shortHash(commit.hash) }}</span>
-          · {{ commit.message }}
-        </h2>
-        <button type="button" :class="toolbarButton" class="ml-auto" @click="emit('openCompare')">
+        <CommitDetailsHeader
+          v-if="commit"
+          :key="commit.hash"
+          :commit="commit"
+          :details="details"
+          :now="now"
+          @select-parent="emit('selectParent', $event)"
+          @copy-hash="emit('copyHash', $event)"
+        />
+        <button type="button" :class="toolbarButton" class="ml-auto flex-none" @click="emit('openCompare')">
           <GmIcon name="compare" :size="15" />
           Compare two files…
         </button>
@@ -112,7 +131,7 @@ const toolbarButton =
     <p v-if="!commit && !compareOpen" class="m-0 flex flex-auto items-center justify-center text-gm-muted">
       {{ emptyMessage }}
     </p>
-    <div v-else class="flex min-h-0 flex-auto flex-wrap">
+    <div v-else class="flex min-h-0 flex-auto flex-wrap min-[860px]:min-h-[120px] min-[860px]:flex-[1_1_0]">
       <ChangedFileList
         v-if="!compareOpen"
         :files="files"

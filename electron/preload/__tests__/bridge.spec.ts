@@ -24,6 +24,8 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCl
   listRepositories: [],
   getBranches: ['repo'],
   getHistory: ['repo', 50],
+  locateCommit: ['repo', HASH, 5000],
+  getCommitDetails: ['repo', HASH],
   getCommitFiles: ['repo', HASH],
   getFileDiff: ['repo', HASH, 'src/app.ts'],
   compareFiles: [WORKING_FILE, PICKED_FILE],
@@ -117,7 +119,7 @@ describe('the bridge, joined to the main process’s handlers', () => {
   it('rejects a call whose arguments main refuses, and the data source never hears of it', async () => {
     const { calls, source } = recordingSource()
     const { bridge } = connectedBridge(source)
-    await expect(bridge.git.getHistory('repo', 0)).rejects.toThrow('Expected a count from 1 to 10000')
+    await expect(bridge.git.getHistory('repo', 0)).rejects.toThrow('Expected a count from 1 to 1000000')
     expect(calls.getHistory).not.toHaveBeenCalled()
   })
 })

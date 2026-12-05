@@ -6,6 +6,8 @@ export const IpcChannel = {
   ListRepositories: 'git:list-repositories',
   GetBranches: 'git:get-branches',
   GetHistory: 'git:get-history',
+  LocateCommit: 'git:locate-commit',
+  GetCommitDetails: 'git:get-commit-details',
   GetCommitFiles: 'git:get-commit-files',
   GetFileDiff: 'git:get-file-diff',
   CompareFiles: 'git:compare-files',

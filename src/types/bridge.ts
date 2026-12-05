@@ -17,6 +17,8 @@ export type GitBridge = Pick<
   | 'listRepositories'
   | 'getBranches'
   | 'getHistory'
+  | 'locateCommit'
+  | 'getCommitDetails'
   | 'getCommitFiles'
   | 'getFileDiff'
   | 'compareFiles'

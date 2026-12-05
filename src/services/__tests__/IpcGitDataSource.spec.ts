@@ -14,6 +14,8 @@ function recordingBridge() {
     listRepositories: (...args) => (calls.push(['listRepositories', ...args]), mock.listRepositories()),
     getBranches: (...args) => (calls.push(['getBranches', ...args]), mock.getBranches(...args)),
     getHistory: (...args) => (calls.push(['getHistory', ...args]), mock.getHistory(...args)),
+    locateCommit: (...args) => (calls.push(['locateCommit', ...args]), mock.locateCommit(...args)),
+    getCommitDetails: (...args) => (calls.push(['getCommitDetails', ...args]), mock.getCommitDetails(...args)),
     getCommitFiles: (...args) => (calls.push(['getCommitFiles', ...args]), mock.getCommitFiles(...args)),
     getFileDiff: (...args) => (calls.push(['getFileDiff', ...args]), mock.getFileDiff(...args)),
     compareFiles: (...args) => (calls.push(['compareFiles', ...args]), mock.compareFiles(...args)),

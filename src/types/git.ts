@@ -49,6 +49,35 @@ export interface Commit {
   graph: GraphRow
 }
 
+/** Who wrote or committed a commit, and when. */
+export interface Signature {
+  name: string
+  email: string
+  /** ISO 8601. */
+  date: string
+}
+
+/** Everything about one commit that its row in the history leaves out. */
+export interface CommitDetails {
+  /** The full hash. */
+  hash: string
+  /** The message's first paragraph, on one line (git's %s). */
+  subject: string
+  /** The rest of the message after the subject's paragraph, or '' when there is none. */
+  body: string
+  author: Signature
+  /** Who made the commit as it is now: someone else, or later, after a rebase, cherry-pick or amend. */
+  committer: Signature
+  /** Full hashes, the first parent first; none for a root commit. */
+  parents: string[]
+}
+
+/**
+ * Where a commit is in the history `getHistory` reads: at `index`, beyond the commits looked through
+ * (`further`: the history goes on, and it may be there), or nowhere in it (`absent`).
+ */
+export type CommitLocation = { kind: 'found'; index: number } | { kind: 'further' } | { kind: 'absent' }
+
 /** The branch a local branch tracks: where Pull brings commits from, and what its counts are measured against. */
 export interface TrackedBranch {
   /** The tracked branch, as the branch list names it ('origin/main'), whether or not it still exists. */

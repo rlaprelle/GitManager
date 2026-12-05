@@ -7,6 +7,7 @@ import {
   deletedTipIn,
   mergeOverwriteRefusal,
   parseBranches,
+  parseCommitDetails,
   parseCommitLog,
   parseNameStatus,
   parsePushPorcelain,
@@ -127,6 +128,31 @@ describe('parseCommitLog', () => {
   it('keeps a subject that contains commas and arrows untouched', () => {
     const output = record('h'.repeat(40), '', 'A', '2026-11-10T11:42:00Z', 'Fix a, b -> c', '')
     expect(parseCommitLog(output)[0]!.message).toBe('Fix a, b -> c')
+  })
+})
+
+describe('parseCommitDetails', () => {
+  // Format: %H %P %an %ae %aI %cn %ce %cI %s %b separated by 0x1f; git ends the output with a newline.
+  const output = (body: string, parents = 'p'.repeat(40)) =>
+    ['h'.repeat(40), parents, 'Ada', 'ada@example.com', '2026-01-02T03:04:05Z', 'Linus', 'linus@example.com', '2026-01-03T00:00:00Z', 'Subject', body].join(UNIT) + '\n'
+
+  it('reads every field, the body without the newlines git puts around it', () => {
+    expect(parseCommitDetails(output('  indented\n\nlast\n\n'))).toEqual({
+      hash: 'h'.repeat(40),
+      subject: 'Subject',
+      body: '  indented\n\nlast',
+      author: { name: 'Ada', email: 'ada@example.com', date: '2026-01-02T03:04:05Z' },
+      committer: { name: 'Linus', email: 'linus@example.com', date: '2026-01-03T00:00:00Z' },
+      parents: ['p'.repeat(40)],
+    })
+  })
+
+  it('gives an empty body for a one-line message, and no parents for a root commit', () => {
+    expect(parseCommitDetails(output('', ''))).toMatchObject({ body: '', parents: [] })
+  })
+
+  it('keeps a body that holds the separator itself', () => {
+    expect(parseCommitDetails(output(`a${UNIT}b\n`)).body).toBe(`a${UNIT}b`)
   })
 })
 

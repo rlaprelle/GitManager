@@ -79,7 +79,8 @@ function fileRow(wrapper: ReturnType<typeof mountPanel>, text: string) {
 describe('DiffPanel in commit mode', () => {
   it('titles the panel with the commit and lists its files', () => {
     const wrapper = mountPanel()
-    expect(wrapper.text()).toContain('Changes in 9f3a1c2 · Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.text()).toContain('2 files changed')
     expect(wrapper.text()).toContain('ReservationExpiryJob.java')
   })
@@ -99,7 +100,8 @@ describe('DiffPanel in commit mode', () => {
 
   it('shows loading messages while the commit’s files load', () => {
     const wrapper = mountPanel({ filesLoading: true })
-    expect(wrapper.text()).toContain('Changes in 9f3a1c2 · Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.text()).toContain('Loading files…')
     expect(wrapper.text()).toContain('Loading diff…')
   })
@@ -211,7 +213,7 @@ describe('DiffPanel without a commit', () => {
   it('keeps its place and shows why there is no diff, still offering compare', () => {
     const wrapper = mountEmpty('No commits yet')
     expect(wrapper.get('section[aria-label="Diff viewer"]').text()).toContain('No commits yet')
-    expect(wrapper.text()).not.toContain('Changes in')
+    expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('files changed')
     expect(buttonByText(wrapper, 'Compare two files')).toBeTruthy()
   })
@@ -315,6 +317,38 @@ describe('DiffPanel file list divider', () => {
 
   it('isn’t there while comparing, which has no file list', () => {
     expect(mountPanel({ compareOpen: true }).findComponent(PaneDivider).exists()).toBe(false)
+  })
+})
+
+describe('DiffPanel heading a commit with its details', () => {
+  const details = {
+    hash: expiryCommit.hash,
+    subject: expiryCommit.message,
+    body: 'Releases stale reservations.',
+    author: { name: 'You', email: 'you@example.com', date: expiryCommit.date },
+    committer: { name: 'You', email: 'you@example.com', date: expiryCommit.date },
+    parents: ['4e7b0d9'],
+  }
+
+  function mountWithDetails() {
+    const panel = mountPanel()
+    return panel.setProps({ details, now: new Date(expiryCommit.date) }).then(() => panel)
+  }
+
+  it('shows the commit’s details in its header, and passes on going to a parent and copying the hash', async () => {
+    const panel = await mountWithDetails()
+    expect(panel.get('[data-testid="commit-details"]').text()).toContain('You <you@example.com> · Today')
+    expect(panel.text()).toContain('Releases stale reservations.')
+    await panel.get('button[aria-label="Go to parent 4e7b0d9"]').trigger('click')
+    await panel.get('button[aria-label="Copy the full hash"]').trigger('click')
+    expect(panel.emitted('selectParent')).toEqual([['4e7b0d9']])
+    expect(panel.emitted('copyHash')).toEqual([[expiryCommit.hash]])
+  })
+
+  it('keeps Compare two files… beside the details', async () => {
+    const panel = await mountWithDetails()
+    const header = panel.get('[data-testid="commit-details"]').element.parentElement!
+    expect([...header.children].map((child) => child.textContent?.trim()).at(-1)).toBe('Compare two files…')
   })
 })
 

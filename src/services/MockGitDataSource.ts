@@ -34,6 +34,8 @@ import type {
   CloneProgress,
   BranchStart,
   CloneRequest,
+  CommitDetails,
+  CommitLocation,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -53,6 +55,7 @@ import type {
   PickedFile,
   RemoteBranch,
   Repository,
+  Signature,
   TrackedBranch,
   UnfinishedOperation,
 } from '@/types/git'
@@ -180,6 +183,21 @@ export class MockGitDataSource implements GitDataSource {
 
   async getHistory(repoId: string, limit: number): Promise<HistoryPage> {
     return sampleHistoryPage(this.repository(repoId), limit)
+  }
+
+  /** The samples' history is their `commits`, newest first: the order getHistory serves. */
+  async locateCommit(repoId: string, hash: string, within: number | null): Promise<CommitLocation> {
+    const commits = this.repository(repoId).commits
+    const lookedThrough = within === null ? commits : commits.slice(0, within)
+    const index = lookedThrough.findIndex((commit) => commit.hash === hash)
+    if (index >= 0) return { kind: 'found', index }
+    return lookedThrough.length < commits.length ? { kind: 'further' } : { kind: 'absent' }
+  }
+
+  async getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
+    const { message, author, date, email, body, committer, parents } = this.commit(repoId, hash)
+    const written: Signature = { name: author, email: email ?? sampleEmail(author), date }
+    return structuredClone({ hash, subject: message, body: body ?? '', author: written, committer: committer ?? written, parents })
   }
 
   async getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {
@@ -428,6 +446,11 @@ export class MockGitDataSource implements GitDataSource {
     if (!commit) throw new Error(`Unknown commit: ${hash}`)
     return commit
   }
+}
+
+/** The samples' made-up address for a name: 'M. Okafor' → 'm.okafor@example.com'. */
+function sampleEmail(name: string): string {
+  return `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@example.com`
 }
 
 function summaryOf({ id, name, path, currentBranch, changedFileCount, lastFetch }: SampleRepository): Repository {

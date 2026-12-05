@@ -37,6 +37,8 @@ import type {
   CheckoutTarget,
   CloneProgress,
   CloneRequest,
+  CommitDetails,
+  CommitLocation,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -63,6 +65,7 @@ import { networkAccessFor } from './network'
 import {
   BRANCH_FORMAT,
   BRANCH_REFS,
+  DETAILS_FORMAT,
   LOG_FORMAT,
   PUSH_FLAG,
   type PushedOnto,
@@ -75,6 +78,7 @@ import {
   countStatusEntries,
   localBranchRef,
   parseBranches,
+  parseCommitDetails,
   parseCommitLog,
   parseNameStatus,
   parsePushPorcelain,
@@ -122,6 +126,12 @@ const THIS_REPOSITORY = '.'
  * --clear-decorations: it needs 2.39, and the app supports older git.
  */
 const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix}`)
+
+/**
+ * The commits the history shows, in its order: HEAD as well as every branch, so a detached HEAD's commits
+ * show too. getHistory and locateCommit share it, so a commit's place is the same in both.
+ */
+const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
 
 /** Uncommitted changes, one NUL-terminated entry per path (untracked files included). */
 const STATUS = ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=normal']
@@ -231,14 +241,10 @@ export class GitCliDataSource implements GitDataSource {
 
     const count = Math.max(1, Math.floor(limit))
     const [log, branches] = await Promise.all([
-      // HEAD as well as every branch, so a detached HEAD's commits show too.
       git(folder, [
         'log',
-        'HEAD',
-        '--branches',
-        '--remotes',
+        ...HISTORY_REVISIONS,
         ...BRANCH_LABELS_ONLY,
-        '--date-order',
         '-z',
         `--format=${LOG_FORMAT}`,
         `--max-count=${count + 1}`,
@@ -260,6 +266,32 @@ export class GitCliDataSource implements GitDataSource {
       })),
       hasMore: logged.length > count,
     }
+  }
+
+  /** Lists hashes only (rev-list), which is cheap even for thousands of commits. */
+  async locateCommit(repoId: string, hash: string, within: number | null): Promise<CommitLocation> {
+    const folder = await this.folderOf(repoId)
+    const wanted = checkedHash(hash).toLowerCase()
+    if (!(await hasCommits(folder))) return { kind: 'absent' }
+    const count = within === null ? Infinity : Math.max(1, Math.floor(within))
+    // One more than it looks through, which says whether the history goes on beyond them.
+    const limit = within === null ? [] : [`--max-count=${count + 1}`]
+    const listed = (await git(folder, ['rev-list', ...HISTORY_REVISIONS, ...limit])).split('\n').filter(Boolean)
+    const index = listed.slice(0, count).indexOf(wanted)
+    if (index >= 0) return { kind: 'found', index }
+    return listed.length > count ? { kind: 'further' } : { kind: 'absent' }
+  }
+
+  async getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
+    const folder = await this.folderOf(repoId)
+    const revision = `${checkedHash(hash)}^{commit}`
+    // In UTF-8 whatever i18n.logOutputEncoding says, since that is how runGit reads git's output.
+    const output = await git(folder, ['log', '-1', '--no-walk', '--encoding=UTF-8', `--format=${DETAILS_FORMAT}`, revision, '--']).catch(
+      () => {
+        throw new GitError(`Unknown commit: ${hash}`)
+      },
+    )
+    return parseCommitDetails(output)
   }
 
   async getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {
@@ -553,8 +585,7 @@ async function hasCommits(folder: string): Promise<boolean> {
  * (`--root`) for a root commit. A merge therefore shows what it brought into its first parent.
  */
 async function comparedRange(folder: string, hash: string): Promise<string[]> {
-  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
-  const line = await git(folder, ['rev-list', '--parents', '--max-count=1', `${hash}^{commit}`]).catch(() => {
+  const line = await git(folder, ['rev-list', '--parents', '--max-count=1', `${checkedHash(hash)}^{commit}`]).catch(() => {
     throw new GitError(`Unknown commit: ${hash}`)
   })
   const [commit = '', firstParent] = line.trim().split(' ')
@@ -621,10 +652,15 @@ async function startRefOf(folder: string, branches: BranchLists, start: BranchSt
 
 /** The full hash of a commit the repository has; anything else is refused before git could read it as an option. */
 async function commitNamed(folder: string, hash: string): Promise<string> {
-  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
-  const found = await git(folder, ['rev-parse', '--quiet', '--verify', `${hash}^{commit}`], [1])
+  const found = await git(folder, ['rev-parse', '--quiet', '--verify', `${checkedHash(hash)}^{commit}`], [1])
   if (found.trim() === '') throw new GitError(`Unknown commit: ${hash}`)
   return found.trim()
+}
+
+/** A hash as the renderer sent it, once it can't be read as anything but a hash (an option, a range, a ref). */
+function checkedHash(hash: string): string {
+  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
+  return hash
 }
 
 function checkedPath(path: string): string {
