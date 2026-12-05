@@ -37,7 +37,14 @@ export function headLabel(branch: string | null): string {
 
 /** '1 commit', '3 commits', '0 commits'. */
 export function pluralize(count: number, singular: string, plural: string): string {
-  return `${count} ${pluralWord(count, singular, plural)}`
+  return `${countLabel(count)} ${pluralWord(count, singular, plural)}`
+}
+
+const GROUPED = new Intl.NumberFormat('en-US')
+
+/** A count with its thousands grouped: '3,412'. */
+export function countLabel(count: number): string {
+  return GROUPED.format(count)
 }
 
 /** The word alone ('file' / 'files'), for sentences that give the count elsewhere or not at all. */

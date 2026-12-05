@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { Hunk } from '@/types/git'
 import { type UnifiedLine, toUnifiedLines } from '@/lib/diff'
+import DiffLineText from './DiffLineText.vue'
 
 const props = defineProps<{ hunks: Hunk[] }>()
 
@@ -29,7 +30,9 @@ const STYLE: Record<UnifiedLine['kind'], { row: string; sign: string; text: stri
       <span class="pr-2 text-right text-gm-faint select-none">{{ line.oldNo ?? '' }}</span>
       <span class="pr-2 text-right text-gm-faint select-none">{{ line.newNo ?? '' }}</span>
       <span class="text-center select-none" :class="STYLE[line.kind].sign">{{ STYLE[line.kind].marker }}</span>
-      <span class="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]" :class="STYLE[line.kind].text">{{ line.text }}</span>
+      <span class="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]" :class="STYLE[line.kind].text"
+        ><DiffLineText :text="line.text"
+      /></span>
     </div>
   </div>
 </template>

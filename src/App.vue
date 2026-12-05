@@ -87,6 +87,7 @@ const {
   diffMode,
   activeHunks,
   diffMessage,
+  largeDiff,
   load,
   selectRepository,
   moveToRepository,
@@ -97,6 +98,7 @@ const {
   selectFile,
   moveToFile,
   setDiffMode,
+  showLargeDiff,
   openCompare,
   closeCompare,
   swapComparePaths,
@@ -392,6 +394,7 @@ onUnmounted(() => {
             :diff-mode="diffMode"
             :hunks="activeHunks"
             :diff-message="diffMessage"
+            :large-diff="largeDiff"
             :compare-view="compareView"
             :compare-labels="compareLabels"
             @select-parent="selectParent"
@@ -399,6 +402,7 @@ onUnmounted(() => {
             @select-file="selectFile"
             @move-to-file="moveToFile"
             @set-diff-mode="setDiffMode"
+            @show-large-diff="showLargeDiff"
             @open-compare="openCompare"
             @close-compare="closeCompare"
             @compare-path="setComparePath"

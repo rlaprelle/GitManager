@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 import { localNameOf, switchedMessage, withHookFailure } from '../../../src/lib/checkout'
 import { pluralize } from '../../../src/lib/format'
+import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
 import { branchNameProblem, createdBranchMessage } from '../../../src/lib/newBranch'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { layoutLanes, primaryBranchTip } from '../../../src/lib/laneLayout'
@@ -85,7 +86,7 @@ import {
   pullRefusal,
   pushRefusal,
 } from './parse'
-import { GitError, gitMessage, runGit } from './runGit'
+import { GitError, GitOutputTooLarge, gitMessage, runGit } from './runGit'
 
 /** A repository the user added: where it is, and the id the UI knows it by. */
 export interface StoredRepository {
@@ -151,20 +152,26 @@ export class GitCliDataSource implements GitDataSource {
     private readonly repositories: RepositoryCatalog,
     private readonly chooseFolder: ChooseFolder,
     private readonly chooseFile: ChooseFile = async () => null,
-  ) {}
+    /** The most a diff may be before it is too large to show; tests give a small one rather than make git write 64 MB. */
+    private readonly maxDiffBytes: number = MAX_GIT_OUTPUT_BYTES,
+  ) {
+    // Built here, not as a field: fields are set before the constructor's parameters (maxDiffBytes) are.
+    this.compareLookup = {
+      folderOf: (repoId) => this.folderOf(repoId),
+      branchNamesOf: async (folder) => {
+        const { local, remote } = await this.branchesAt(folder)
+        return [...local, ...remote].map((branch) => branch.name)
+      },
+      insideFolder: (folder, path) => insideFolder(folder, path),
+      pickedFiles: this.pickedFiles,
+      maxOutputBytes: this.maxDiffBytes,
+    }
+  }
 
   /** Files picked for comparing, by the ids the renderer was given. */
   private readonly pickedFiles = new PickedFiles()
 
-  private readonly compareLookup: CompareLookup = {
-    folderOf: (repoId) => this.folderOf(repoId),
-    branchNamesOf: async (folder) => {
-      const { local, remote } = await this.branchesAt(folder)
-      return [...local, ...remote].map((branch) => branch.name)
-    },
-    insideFolder: (folder, path) => insideFolder(folder, path),
-    pickedFiles: this.pickedFiles,
-  }
+  private readonly compareLookup: CompareLookup
 
   /** The folder the user last picked to clone into. Main-process state: the renderer never names a folder. */
   private cloneFolder: string | null = null
@@ -310,13 +317,14 @@ export class GitCliDataSource implements GitDataSource {
     // A renamed file needs both paths in the pathspec, or git sees a deletion and an addition.
     const paths = changed.oldPath ? [changed.oldPath, changed.path] : [changed.path]
     // Literal, so a name like '[id].txt' or ':!a.txt' is a file name, not a wildcard or pathspec magic.
-    const diff = await git(folder, ['--literal-pathspecs', 'diff-tree', '-p', '--no-ext-diff', '-M', ...range, '--', ...paths])
+    const diffArgs = ['--literal-pathspecs', 'diff-tree', '-p', '--no-ext-diff', '-M', ...range, '--', ...paths]
+    const diff = await runGit(folder, diffArgs, { maxOutputBytes: this.maxDiffBytes }).catch(sayingDiffTooLarge)
     return parseUnifiedDiff(diff)
   }
 
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */
   async compareFiles(left: CompareSide, right: CompareSide): Promise<Hunk[]> {
-    return parseUnifiedDiff(await compareSides(this.compareLookup, left, right))
+    return parseUnifiedDiff(await compareSides(this.compareLookup, left, right).catch(sayingDiffTooLarge))
   }
 
   async chooseCompareFile(): Promise<PickedFile | null> {
@@ -802,4 +810,9 @@ async function switchTo(folder: string, args: string[], branch: string): Promise
       return gitMessage(error.stderr)
     }),
   )
+}
+
+/** A diff, or a file read to be diffed, too large for git's output to be read: said as a diff too large to show. */
+function sayingDiffTooLarge(error: unknown): never {
+  throw error instanceof GitOutputTooLarge ? new GitError(DIFF_TOO_LARGE) : error
 }

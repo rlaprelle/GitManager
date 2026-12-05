@@ -19,6 +19,7 @@ import type {
 import { destinationOf, remotesToCheckOut } from '@/lib/checkout'
 import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
+import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
@@ -120,6 +121,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const detailsLoad = latestLoad<CommitDetails | null>(null)
   const diffLoad = latestLoad<Hunk[]>([])
   const compareLoad = latestLoad<Hunk[]>([])
+  /** Whether the latest failure of each diff area was DIFF_TOO_LARGE; read only while that area has `failed`. */
+  const diffTooLarge = ref(false)
+  const compareTooLarge = ref(false)
+  /** The user asked to see the large diff each area shows; a new file, commit or pair of files asks again. */
+  const diffShownWhole = ref(false)
+  const compareShownWhole = ref(false)
   const unfinishedLoad = latestLoad<UnfinishedOperation | null>(null)
 
   /** How many commits the open repository's history asks for; grows with showMoreHistory. */
@@ -226,14 +233,31 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   function commitDiffMessage(): string | null {
     if (filesLoad.loading.value || diffLoad.loading.value || !file.value) return null
-    if (diffLoad.failed.value) return 'Couldn’t load this diff'
+    if (diffLoad.failed.value) return diffTooLarge.value ? DIFF_TOO_LARGE : 'Couldn’t load this diff'
     return diffLoad.value.value.length === 0 ? NO_TEXT_CHANGES : null
   }
 
   function compareMessage(): string | null {
     if (compareLoad.loading.value || !bothSidesChosen()) return null
-    if (compareLoad.failed.value) return 'Couldn’t compare these files'
+    if (compareLoad.failed.value) return compareTooLarge.value ? DIFF_TOO_LARGE : 'Couldn’t compare these files'
     return compareLoad.value.value.length === 0 ? 'The two files are the same' : null
+  }
+
+  /**
+   * The size of the diff on screen when it is too large to draw at once (`isLargeDiff`), so the diff area
+   * summarises it instead; null when it is drawn, and once the user has asked to see it anyway.
+   */
+  const largeDiff = computed<DiffSize | null>(() => {
+    const shownWhole = compareOpen.value ? compareShownWhole.value : diffShownWhole.value
+    if (shownWhole) return null
+    const size = diffSize(activeHunks.value)
+    return isLargeDiff(size) ? size : null
+  })
+
+  /** Draws the large diff on screen whole, until another file, commit or pair of files is shown. */
+  function showLargeDiff(): void {
+    if (compareOpen.value) compareShownWhole.value = true
+    else diffShownWhole.value = true
   }
 
   // ---- loading ----
@@ -340,7 +364,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     const target = commit.value
     const changed = file.value
     if (!repo || !target || !changed) return
-    await start(diffLoad, restMs, () => source.getFileDiff(repo.id, target.hash, changed.path), reportFailure('diff'))
+    diffShownWhole.value = false
+    await start(diffLoad, restMs, () => source.getFileDiff(repo.id, target.hash, changed.path), reportDiffFailure)
+  }
+
+  /** A diff too large for git to answer is said in the diff area, as the reason; any other failure is reported as a failed load. */
+  function reportDiffFailure(error: unknown): void {
+    diffTooLarge.value = isDiffTooLarge(error)
+    if (diffTooLarge.value) report.warn(DIFF_TOO_LARGE, { ...about(repository.value), alreadyShown: true })
+    else reportFailure('diff')(error)
   }
 
   /**
@@ -444,6 +476,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       compareLoad.clear()
       return
     }
+    compareShownWhole.value = false
     const compared = await compareLoad.run(() => source.compareFiles(...sides), reportCompareFailure)
     // A side changed mid-way (a branch picked before its file) may have failed; once it works, say so.
     if (compared && compareFailureReported) reportComparing()
@@ -570,6 +603,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    */
   function reportCompareFailure(error: unknown): void {
     compareFailureReported = true
+    compareTooLarge.value = isDiffTooLarge(error)
+    if (compareTooLarge.value) return report.warn(DIFF_TOO_LARGE, { alreadyShown: true })
     report.failure(`${COMPARE_FAILED}: ${errorMessage(error)}`, { alreadyShown: true })
   }
 
@@ -1174,6 +1209,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     diffMode,
     activeHunks,
     diffMessage,
+    largeDiff,
     // actions
     load,
     selectRepository,
@@ -1185,6 +1221,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     selectFile,
     moveToFile,
     setDiffMode,
+    showLargeDiff,
     openCompare,
     closeCompare,
     setLeftPath,

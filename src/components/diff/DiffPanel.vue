@@ -2,7 +2,8 @@
 import { computed } from 'vue'
 import type { Commit, CommitDetails, FileChange, Hunk } from '@/types/git'
 import type { DiffMode } from '@/composables/useGitManager'
-import { shortHash, splitPath } from '@/lib/format'
+import { countLabel, shortHash, splitPath } from '@/lib/format'
+import { type DiffSize, largeDiffSummary, sizeLabel } from '@/lib/largeDiff'
 import { PANE_LIMITS } from '@/lib/paneLayout'
 import GmIcon from '../GmIcon.vue'
 import PaneDivider from '../PaneDivider.vue'
@@ -35,6 +36,8 @@ const props = withDefaults(defineProps<{
   compareLabels: { left: string; right: string }
   /** Shown instead of the diff: no text changes, files that are the same, or a failed load. */
   diffMessage?: string | null
+  /** The diff's size when it is too large to draw at once: the area summarises it instead. */
+  largeDiff?: DiffSize | null
   /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
 }>(), { details: null, now: () => new Date() })
@@ -56,6 +59,8 @@ const emit = defineEmits<{
   swap: []
   resizeFileList: [width: number]
   resetFileList: []
+  /** Draw the large diff anyway. */
+  showLargeDiff: []
 }>()
 
 const file = computed<FileChange | undefined>(
@@ -173,6 +178,17 @@ const toolbarButton =
         >
           <p v-if="(filesLoading || diffLoading) && !compareOpen" class="m-0 px-4 py-3 font-sans text-gm-muted">Loading diff…</p>
           <p v-else-if="diffMessage" class="m-0 px-4 py-3 font-sans text-gm-muted">{{ diffMessage }}</p>
+          <div v-else-if="largeDiff" data-testid="large-diff" class="flex flex-col items-start gap-2.5 px-4 py-4 font-sans">
+            <p class="m-0 text-[13px] font-semibold text-gm-text">This diff is large, so it isn’t drawn yet</p>
+            <p class="m-0 flex flex-wrap items-baseline gap-x-3 font-mono text-[12px]">
+              <span class="sr-only">{{ largeDiffSummary(largeDiff) }}</span>
+              <span aria-hidden="true" class="text-gm-add-sign">+{{ countLabel(largeDiff.added) }}</span>
+              <span aria-hidden="true" class="text-gm-del-sign">−{{ countLabel(largeDiff.removed) }}</span>
+              <span aria-hidden="true" class="text-gm-faint">{{ sizeLabel(largeDiff.bytes) }}</span>
+            </p>
+            <p class="m-0 max-w-[460px] text-[12px] text-gm-muted">Drawing all of it may hold the window up for a few seconds.</p>
+            <button type="button" :class="toolbarButton" class="mt-1" @click="emit('showLargeDiff')">Show the diff anyway</button>
+          </div>
           <UnifiedDiff v-else-if="diffMode === 'git'" :hunks="hunks" />
           <SideBySideDiff v-else :hunks="hunks" :left-label="leftLabel" :right-label="rightLabel" />
         </div>

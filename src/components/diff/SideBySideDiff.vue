@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { Hunk } from '@/types/git'
 import { type CellKind, toSideBySideRows } from '@/lib/diff'
+import DiffLineText from './DiffLineText.vue'
 
 const props = defineProps<{ hunks: Hunk[]; leftLabel: string; rightLabel: string }>()
 
@@ -35,7 +36,7 @@ const CELL_BG: Record<CellKind, string> = {
           :class="CELL_BG[row.left.kind]"
           data-side="left"
           :data-cell="row.left.kind"
-          >{{ row.left.text }}</span
+          ><DiffLineText :text="row.left.text" /></span
         >
         <span class="pr-2 text-right text-gm-faint select-none" :class="CELL_BG[row.right.kind]">{{ row.right.no ?? '' }}</span>
         <span
@@ -43,7 +44,7 @@ const CELL_BG: Record<CellKind, string> = {
           :class="CELL_BG[row.right.kind]"
           data-side="right"
           :data-cell="row.right.kind"
-          >{{ row.right.text }}</span
+          ><DiffLineText :text="row.right.text" /></span
         >
       </div>
     </template>
