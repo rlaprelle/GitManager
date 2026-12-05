@@ -349,6 +349,9 @@ describe('DiffPanel heading a commit with its details', () => {
     const panel = await mountWithDetails()
     const header = panel.get('[data-testid="commit-details"]').element.parentElement!
     expect([...header.children].map((child) => child.textContent?.trim()).at(-1)).toBe('Compare two files…')
+  })
+})
+
 describe('DiffPanel with a diff too large to draw at once', () => {
   const size: DiffSize = { added: 3412, removed: 1208, bytes: 4.2 * 1024 * 1024 }
 
