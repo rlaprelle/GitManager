@@ -36,6 +36,8 @@ export function createBridge(ipc: IpcRendererLike): GitManagerBridge {
       listRepositories: () => call(IpcChannel.ListRepositories),
       getBranches: (repoId) => call(IpcChannel.GetBranches, repoId),
       getHistory: (repoId, limit) => call(IpcChannel.GetHistory, repoId, limit),
+      locateCommit: (repoId, hash, within) => call(IpcChannel.LocateCommit, repoId, hash, within),
+      getCommitDetails: (repoId, hash) => call(IpcChannel.GetCommitDetails, repoId, hash),
       getCommitFiles: (repoId, hash) => call(IpcChannel.GetCommitFiles, repoId, hash),
       getFileDiff: (repoId, hash, path) => call(IpcChannel.GetFileDiff, repoId, hash, path),
       compareFiles: (left, right) => call(IpcChannel.CompareFiles, left, right),

@@ -1,5 +1,5 @@
 import { pluralWord } from '../../../src/lib/format'
-import type { BranchLists, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
+import type { BranchLists, CommitDetails, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
 // Parsers for the machine-readable git output GitCliDataSource asks for. Each documents the
 // exact format string it expects; the commands that produce it live in GitCliDataSource.
@@ -122,6 +122,26 @@ export function parseCommitLog(output: string): LoggedCommit[] {
         .split(UNIT)
       return { hash, parents: parents ? parents.split(' ') : [], author, date, message, refs: branchLabels(decoration) }
     })
+}
+
+/**
+ * `log -1 --format=…` for one commit's details: hash, parents, author's name, address and date, the
+ * committer's, the subject, and last the body, which is the only field that may hold a newline.
+ */
+export const DETAILS_FORMAT = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b'
+
+export function parseCommitDetails(output: string): CommitDetails {
+  const [hash = '', parents = '', ...rest] = output.split(UNIT)
+  const [authorName = '', authorEmail = '', authorDate = '', committerName = '', committerEmail = '', committerDate = '', subject = ''] = rest
+  return {
+    hash,
+    subject,
+    // Git ends the body with a newline (and a one-line message's empty body with one too); a body's own indentation stays.
+    body: rest.slice(7).join(UNIT).replace(/^\n+/, '').trimEnd(),
+    author: { name: authorName, email: authorEmail, date: authorDate },
+    committer: { name: committerName, email: committerEmail, date: committerDate },
+    parents: parents ? parents.split(' ') : [],
+  }
 }
 
 /**

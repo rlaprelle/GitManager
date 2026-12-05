@@ -29,7 +29,11 @@ export interface IpcServices {
   updates?: UpdateChecks | null
 }
 
-const MAX_COUNT = 10_000
+/**
+ * The most commits a history page or a search for a commit may cover: far more than the history list can
+ * usefully show, which is the user's choice once they have said to look past PARENT_SEARCH_LIMIT.
+ */
+const MAX_COUNT = 1_000_000
 
 /**
  * Registers a handler per channel. Arguments come from the renderer, so each is checked for
@@ -45,6 +49,10 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.ListRepositories, () => source.listRepositories())
   handle(IpcChannel.GetBranches, (repoId) => source.getBranches(text(repoId)))
   handle(IpcChannel.GetHistory, (repoId, limit) => source.getHistory(text(repoId), count(limit)))
+  handle(IpcChannel.LocateCommit, (repoId, hash, within) =>
+    source.locateCommit(text(repoId), text(hash), within === null ? null : count(within)),
+  )
+  handle(IpcChannel.GetCommitDetails, (repoId, hash) => source.getCommitDetails(text(repoId), text(hash)))
   handle(IpcChannel.GetCommitFiles, (repoId, hash) => source.getCommitFiles(text(repoId), text(hash)))
   handle(IpcChannel.GetFileDiff, (repoId, hash, path) => source.getFileDiff(text(repoId), text(hash), text(path)))
   handle(IpcChannel.CompareFiles, (left, right) => source.compareFiles(compareSide(left), compareSide(right)))

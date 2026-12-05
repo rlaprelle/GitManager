@@ -6,6 +6,7 @@ import type {
   CheckoutTarget,
   CloneRequest,
   Commit,
+  CommitDetails,
   CompareSide,
   CreateBranchRequest,
   FileChange,
@@ -26,6 +27,7 @@ import { useDeleteFlow } from './deleteFlow'
 import { type LatestLoad, latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useMergeFlow } from './mergeFlow'
+import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
 
 export type DiffMode = 'git' | 'simple'
@@ -60,6 +62,13 @@ export interface GitManagerOptions {
   mergeDrafts?: MergeDrafts
   /** False when the host doesn't offer merging (`merge` isn't among its operations): a diverged Pull then offers nothing. */
   canMerge?: boolean
+  /** Where Copy puts a hash; the browser's clipboard unless a test says otherwise. */
+  clipboard?: ClipboardLike
+}
+
+/** The part of the browser's clipboard the app uses. */
+export interface ClipboardLike {
+  writeText(text: string): Promise<void>
 }
 
 /** A Pull that couldn't fast-forward: where it ran, the upstream that could be merged, and what the source said. */
@@ -108,6 +117,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const branchesLoad = latestLoad<Branches>(NO_BRANCHES)
   const historyLoad = latestLoad<HistoryPage>(NO_HISTORY)
   const filesLoad = latestLoad<FileChange[]>([])
+  const detailsLoad = latestLoad<CommitDetails | null>(null)
   const diffLoad = latestLoad<Hunk[]>([])
   const compareLoad = latestLoad<Hunk[]>([])
   const unfinishedLoad = latestLoad<UnfinishedOperation | null>(null)
@@ -266,8 +276,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     resetNewBranchDialog()
     merging.resetMerge()
     historyLimit.value = HISTORY_LIMIT
+    parents.resetParentSearch()
     resetCommitView()
     filesLoad.clear()
+    detailsLoad.clear()
     diffLoad.clear()
     const [, historyLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
@@ -294,11 +306,22 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   /**
-   * Loads the selected commit's files, then the selected file's diff. The files pane says it is loading
-   * at once; with a rest, the commit is read only if it is still the selected one once the arrow keys
-   * have rested that long, so a key held down through fifty commits doesn't read the ones it passes.
+   * Loads the selected commit's details, and its files and then the selected file's diff. The panes say
+   * they are loading at once; with a rest, the commit is read only if it is still the selected one once the
+   * arrow keys have rested that long, so a key held down through fifty commits doesn't read the ones it passes.
    */
   async function openCommit(restMs = AT_ONCE): Promise<void> {
+    await Promise.all([openDetails(restMs), openFiles(restMs)])
+  }
+
+  async function openDetails(restMs = AT_ONCE): Promise<void> {
+    const repo = repository.value
+    const target = commit.value
+    if (!repo || !target) return
+    await start(detailsLoad, restMs, () => source.getCommitDetails(repo.id, target.hash), reportFailure('commit details'))
+  }
+
+  async function openFiles(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
     const target = commit.value
     if (!repo || !target) return
@@ -963,20 +986,23 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * Reloads the history (as many commits as `historyLimit` says) while the current one stays
    * on screen, then reselects the selected commit by hash; if it's gone, opens the newest.
    */
-  async function reloadHistoryKeepingSelection(repoId: string): Promise<void> {
+  async function reloadHistoryKeepingSelection(repoId: string): Promise<boolean> {
     const shown = commits.value
     const loaded = await historyLoad.refresh(
       () => source.getHistory(repoId, historyLimit.value),
       reportFailure('history'),
     )
-    if (!loaded) return
+    if (!loaded) return false
     // Read only now: the user may have picked another commit or branch in the list on screen
     // while git was reading, and that choice is the one to keep.
     const selectedHash = shown[selectedCommitIndex.value]?.hash
     const stillThere = commits.value.findIndex((candidate) => candidate.hash === selectedHash)
-    if (stillThere < 0) return showNewestCommit()
-    selectedCommitIndex.value = stillThere
-    await retryFailedCommitLoads()
+    if (stillThere < 0) await showNewestCommit()
+    else {
+      selectedCommitIndex.value = stillThere
+      await retryFailedCommitLoads()
+    }
+    return true
   }
 
   /**
@@ -989,9 +1015,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     await openCommit()
   }
 
-  /** A commit never changes, so its files and diff on screen are still right; only a failed load needs reading again. */
+  /** A commit never changes, so its details, files and diff on screen are still right; only a failed load needs reading again. */
   async function retryFailedCommitLoads(): Promise<void> {
-    if (filesLoad.failed.value) return openCommit()
+    await Promise.all([detailsLoad.failed.value && openDetails(), retryFailedFileLoads()])
+  }
+
+  async function retryFailedFileLoads(): Promise<void> {
+    if (filesLoad.failed.value) return openFiles()
     if (diffLoad.failed.value) return openFile()
   }
 
@@ -1010,11 +1040,35 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     }
   }
 
+  /**
+   * Grows the history to the first whole number of HISTORY_LIMIT pages that holds `count` commits, in one
+   * read, keeping the selection. Resolves whether the history loaded.
+   */
+  async function showHistoryUpTo(count: number): Promise<boolean> {
+    const repo = repository.value
+    if (!repo) return false
+    historyLimit.value = Math.max(historyLimit.value, Math.ceil(count / HISTORY_LIMIT) * HISTORY_LIMIT)
+    return reloadHistoryKeepingSelection(repo.id)
+  }
+
+  // ---- the selected commit's details ----
+
+  /** Puts a commit's full hash on the clipboard. */
+  async function copyHash(hash: string): Promise<void> {
+    try {
+      await (options.clipboard ?? navigator.clipboard).writeText(hash)
+      report.info(`Copied the full hash of ${shortHash(hash)}`)
+    } catch (error) {
+      report.failure(`Couldn’t copy the hash: ${errorMessage(error)}`)
+    }
+  }
+
   function closeRepository(): void {
     selectedRepoId.value = null
     selectedBranch.value = null
     resetCommitView()
-    for (const area of [branchesLoad, historyLoad, filesLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
+    parents.resetParentSearch()
+    for (const area of [branchesLoad, historyLoad, filesLoad, detailsLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
     deleting.resetDelete()
     resetNewBranchDialog()
     merging.resetMerge()
@@ -1035,6 +1089,19 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     drafts: options.mergeDrafts ?? mergeDrafts(),
   })
 
+  // ---- going to a commit's parent (see parentFlow.ts) ----
+
+  const parents = useParentFlow({
+    source,
+    report,
+    repository,
+    commits,
+    commit,
+    loadingMoreHistory,
+    selectCommit,
+    showHistoryUpTo,
+  })
+
   // ---- deleting branches (see deleteFlow.ts) ----
 
   const deleting = useDeleteFlow({
@@ -1053,6 +1120,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   return {
     ...merging,
     ...deleting,
+    ...parents,
     toasts,
     dismissToast,
     unfinishedOperation: unfinishedLoad.value,
@@ -1085,6 +1153,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     operationRunning,
     pendingCheckout,
     filesLoading: filesLoad.loading,
+    commitDetails: detailsLoad.value,
+    detailsLoading: detailsLoad.loading,
     diffLoading: diffLoad.loading,
     // derived
     repository,
@@ -1145,6 +1215,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     cancelClone,
     refresh,
     showMoreHistory,
+    copyHash,
   }
 }
 

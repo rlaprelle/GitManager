@@ -153,6 +153,10 @@ const sidebar = () => window.getByRole('navigation', { name: 'Repositories and b
  */
 const branchRow = (branch: string) => sidebar().getByRole('button', { name: new RegExp(`^${branch}(\\s|$)`) })
 const diffViewer = () => window.getByRole('region', { name: 'Diff viewer' })
+/** The selected commit's subject, heading the diff area. */
+const commitHeading = () => diffViewer().getByTestId('commit-details').getByRole('heading', { level: 2 })
+/** The selected commit's hash in the diff area's header: short while its details load, then full. */
+const commitHash = () => diffViewer().getByTestId('commit-hash')
 
 test.describe('merging a real repository', () => {
   let repo: string
@@ -640,7 +644,7 @@ test('the arrow keys pass over a repository whose folder is gone without opening
   const repository = (name: string) => repositories.getByRole('button', { name: new RegExp(`^${name}`) })
   const remove = repositories.getByRole('button', { name: 'Remove moved-away from the list' })
   const openRepository = window.getByTestId('header-repo')
-  await expect(diffViewer()).toContainText('Changes in')
+  await expect(commitHeading()).toBeVisible()
 
   await repository('sample').focus()
   await window.keyboard.press('ArrowDown')
@@ -711,6 +715,58 @@ test('shows the newest 200 commits of a long history, and the rest on request', 
   await expect(diffViewer()).toContainText('Commit 230')
 })
 
+test('heads the diff with a real commit’s details, and copies its full hash to the clipboard', async () => {
+  await launch()
+  const [hash, name, email, subject] = (await fixtureGit(fixtures.sample, 'log', '-1', '--format=%H%x00%an%x00%ae%x00%s', 'HEAD'))
+    .trim()
+    .split('\0')
+  await expect(commitHeading()).toHaveText(subject!)
+  await expect(commitHash()).toHaveText(hash!)
+  const details = diffViewer().getByTestId('commit-details')
+  await expect(details).toContainText(`${name} <${email}>`)
+
+  await app!.evaluate(({ clipboard }) => clipboard.clear())
+  await details.getByRole('button', { name: 'Copy the full hash' }).click()
+  await expect(status()).toHaveText(`Copied the full hash of ${hash!.slice(0, 7)}`)
+  expect(await app!.evaluate(({ clipboard }) => clipboard.readText())).toBe(hash)
+})
+
+test('goes to a parent beyond the history shown, loading only the next page', async () => {
+  const repo = await createLongRepository(fixtures, 'parent-next-page', 230)
+  await launch([{ id: 'long', path: repo }])
+  const rows = window.getByRole('region', { name: 'Commit graph' }).getByRole('option')
+  await expect(rows).toHaveCount(200)
+  await rows.nth(199).click()
+  await expect(commitHeading()).toHaveText('Commit 31')
+  const parent = (await fixtureGit(repo, 'rev-parse', '--short=7', 'HEAD~200')).trim()
+
+  await diffViewer().getByRole('button', { name: `Go to parent ${parent}` }).click()
+  await expect(commitHeading()).toHaveText('Commit 30')
+  await expect(rows).toHaveCount(230)
+  await expect(rows.nth(200)).toHaveAttribute('aria-selected', 'true')
+  await expect(rows.nth(200)).toBeInViewport()
+})
+
+test('asks before going to a parent more than 5,000 commits back, then loads that far and selects it', async () => {
+  test.setTimeout(120_000)
+  const repo = await createLongRepository(fixtures, 'parent-far-back', 5010, { mergingTheFirst: true })
+  await launch([{ id: 'far', path: repo }])
+  await expect(commitHeading()).toHaveText('Merge the first commit')
+  const first = (await fixtureGit(repo, 'rev-list', '--max-parents=0', '--abbrev-commit', '--abbrev=7', 'HEAD')).trim()
+  const question = window.getByRole('dialog', { name: 'Load more than 5,000 commits?' })
+
+  await diffViewer().getByRole('button', { name: `Go to parent ${first}` }).click()
+  await expect(question).toBeVisible()
+  await expect(question).toContainText(`${first} is more than 5,000 commits back`)
+  await question.getByRole('button', { name: 'Load them' }).click()
+
+  await expect(question).toBeHidden()
+  await expect(commitHeading()).toHaveText('Commit 1', { timeout: 60_000 })
+  const rows = window.getByRole('region', { name: 'Commit graph' }).getByRole('option')
+  await expect(rows).toHaveCount(5011)
+  await expect(rows.last()).toHaveAttribute('aria-selected', 'true')
+})
+
 test('the keyboard moves through a long history a row or a screenful at a time, and Show more commits comes after it', async () => {
   const repo = await createLongRepository(fixtures, 'long-keys', 230)
   await launch([{ id: 'long-keys', path: repo }])
@@ -718,12 +774,12 @@ test('the keyboard moves through a long history a row or a screenful at a time, 
   const rows = history.getByRole('option')
   const selectedRow = () => rows.evaluateAll((all) => all.findIndex((row) => row.getAttribute('aria-selected') === 'true'))
   await expect(rows).toHaveCount(200)
-  await expect(diffViewer()).toContainText('· Commit 230')
+  await expect(commitHeading()).toHaveText('Commit 230')
 
   await rows.first().focus()
   await window.keyboard.press('ArrowDown')
   await expect(rows.nth(1)).toBeFocused()
-  await expect(diffViewer()).toContainText('· Commit 229')
+  await expect(commitHeading()).toHaveText('Commit 229')
   await expect(window.getByTestId('unified-diff').locator('[data-kind="add"]')).toContainText('229')
 
   // A screenful: further than a row, no further than the rows the pane shows, and onto a row left in view.
@@ -735,14 +791,14 @@ test('the keyboard moves through a long history a row or a screenful at a time, 
   expect(landedOn - 1).toBeLessThanOrEqual(visibleRows)
   await expect(rows.nth(landedOn)).toBeFocused()
   expect(await historyRowClearance(rows.nth(landedOn)), 'the row a page ends on is in sight').toBeGreaterThanOrEqual(-1)
-  await expect(diffViewer()).toContainText(`· Commit ${230 - landedOn}`)
+  await expect(commitHeading()).toHaveText(`Commit ${230 - landedOn}`)
   await window.keyboard.press('PageUp')
   await expect(rows.nth(1)).toBeFocused()
 
   await window.keyboard.press('End')
   await expect(rows.nth(199)).toBeFocused()
   expect(await historyRowClearance(rows.nth(199)), 'the last row is in sight').toBeGreaterThanOrEqual(-1)
-  await expect(diffViewer()).toContainText('· Commit 31')
+  await expect(commitHeading()).toHaveText('Commit 31')
 
   // The button is not a row: the arrow keys stop at the last commit, and Tab goes on to it.
   await window.keyboard.press('ArrowDown')
@@ -757,7 +813,7 @@ test('the keyboard moves through a long history a row or a screenful at a time, 
   await expect(rows.nth(199)).toBeFocused()
   await window.keyboard.press('ArrowDown')
   await expect(rows.nth(200)).toBeFocused()
-  await expect(diffViewer()).toContainText('· Commit 30')
+  await expect(commitHeading()).toHaveText('Commit 30')
 })
 
 test('shows a renamed and edited file as one rename, diffed against its old self', async () => {
@@ -798,7 +854,7 @@ test.describe('checking out branches', () => {
 
   test('the arrow keys select a real repository’s branches, local then remote, and Checkout is a key away', async () => {
     await launch([{ id: 'repo', path: repo }])
-    await expect(diffViewer()).toContainText('Changes in')
+    await expect(commitHeading()).toBeVisible()
     await sidebar().getByRole('button', { name: /^main\s*HEAD/ }).focus()
 
     await window.keyboard.press('Home')
@@ -806,7 +862,7 @@ test.describe('checking out branches', () => {
     await expect(branchRow('feature/local')).toHaveAttribute('aria-pressed', 'true')
     const tip = (await fixtureGit(repo, 'rev-parse', '--short=7', 'feature/local')).trim()
     await expect(status()).toHaveText(`Selected feature/local (tip ${tip})`)
-    await expect(diffViewer()).toContainText(`Changes in ${tip}`)
+    await expect(commitHash()).toHaveText(new RegExp(`^${tip}`))
 
     // The end of the list is a remote branch: the keys run from Local into Remote.
     await window.keyboard.press('End')
@@ -870,7 +926,7 @@ test.describe('creating branches', () => {
   })
 
   async function openDialog(): Promise<void> {
-    await expect(diffViewer()).toContainText('Changes in')
+    await expect(commitHeading()).toBeVisible()
     await sidebar().getByRole('button', { name: 'New branch…' }).click()
     await expect(dialog()).toBeVisible()
   }
@@ -903,7 +959,7 @@ test.describe('creating branches', () => {
 
     await expect(status()).toHaveText(`Created from-the-start from ${first.slice(0, 7)}`)
     await expect(window.getByTestId('header-branch')).toHaveText('main')
-    await expect(diffViewer()).toContainText(`Changes in ${first.slice(0, 7)}`)
+    await expect(commitHash()).toHaveText(new RegExp(`^${first.slice(0, 7)}`))
     expect(await tipInGit('refs/heads/from-the-start')).toBe(first)
     expect(await headInGit()).toBe('main')
   })
@@ -1069,7 +1125,7 @@ test.describe('deleting branches', () => {
 
   test('says “Deleting…” of the branch being deleted, not of another row selected meanwhile', async () => {
     await launch([{ id: 'repo', path: repo }])
-    await expect(diffViewer()).toContainText('Changes in')
+    await expect(commitHeading()).toBeVisible()
     await answerSlowly(IpcChannel.DeleteBranch, { ok: true, value: { message: 'Deleted feature/local (was 0000000)' } }, 2500)
     await pressDelete('feature/local')
     await expect(branch('Deleting feature/local…')).toBeDisabled()

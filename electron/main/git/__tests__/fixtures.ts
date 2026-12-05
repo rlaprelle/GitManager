@@ -158,8 +158,15 @@ export async function commitInFixture(fixtures: Fixtures, repo: string, path: st
 /**
  * A repository with `count` commits in a line on main ('Commit 1' … 'Commit <count>'), made in
  * one `git fast-import` run: a few hundred commits one by one would take a minute on Windows.
+ * `mergingTheFirst` adds a last commit, 'Merge the first commit', whose second parent is Commit 1: a
+ * parent as far back as the history goes.
  */
-export async function createLongRepository(fixtures: Fixtures, name: string, count: number): Promise<string> {
+export async function createLongRepository(
+  fixtures: Fixtures,
+  name: string,
+  count: number,
+  { mergingTheFirst = false } = {},
+): Promise<string> {
   const repo = join(fixtures.root, name)
   await mkdir(repo)
   await userGit(fixtures, repo, 'init', '--quiet', '-b', 'main')
@@ -173,6 +180,10 @@ export async function createLongRepository(fixtures: Fixtures, name: string, cou
     stream += data(`Commit ${n}`)
     if (n > 1) stream += `from :${n - 1}\n`
     stream += `M 644 inline counter.txt\n${data(String(n))}\n`
+  }
+  if (mergingTheFirst) {
+    stream += `commit refs/heads/main\ncommitter Ada Lovelace <ada@example.com> ${start + (count + 1) * 60} +0000\n`
+    stream += `${data('Merge the first commit')}from :${count}\nmerge :1\n\n`
   }
   await new Promise<void>((resolve, reject) => {
     const child = spawn('git', ['fast-import', '--quiet'], { cwd: repo })

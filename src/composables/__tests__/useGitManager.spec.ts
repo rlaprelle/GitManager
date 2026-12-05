@@ -9,6 +9,7 @@ import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
+import { longRepository } from './longRepository'
 
 function manager(source: GitDataSource = new MockGitDataSource()) {
   return useGitManager(source, { comparePaths: { ...SAMPLE_COMPARE_PATHS } })
@@ -354,6 +355,8 @@ describe('useGitManager', () => {
       return { ...page, commits: page.commits.map((commit) => ({ ...commit, hash: commit.hash.padEnd(40, '0') })) }
     }
     source.getCommitFiles = async () => []
+    const getCommitDetails = source.getCommitDetails.bind(source)
+    source.getCommitDetails = async (repoId, hash) => getCommitDetails(repoId, hash.slice(0, 7))
     const full = await loadedManager(source)
     await full.selectCommit(1)
     expect(full.status.value).toBe('Viewing commit 4e7b0d9')
@@ -442,31 +445,6 @@ describe('useGitManager', () => {
   })
 
   describe('showing more history', () => {
-    /** A repository with `count` commits in a line, newest first: c<count-1> … c0. */
-    function longRepository(id: string, count: number): SampleRepository {
-      const commits = Array.from({ length: count }, (_, i) => {
-        const n = count - 1 - i
-        return {
-          hash: `c${n}`,
-          parents: n > 0 ? [`c${n - 1}`] : [],
-          message: `Commit ${n}`,
-          author: 'You',
-          date: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString(),
-          refs: [],
-          files: [],
-        }
-      })
-      return {
-        ...structuredClone(sampleRepositories[0]!),
-        id,
-        name: id,
-        currentBranch: 'main',
-        localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: commits[0]!.hash, upstream: null }],
-        remoteBranches: [],
-        commits,
-      }
-    }
-
     it('shows the next page on request, keeping the selected commit', async () => {
       const gm = await loadedManager(new MockGitDataSource([longRepository('long', 450)]))
       expect(gm.commits.value).toHaveLength(HISTORY_LIMIT)
@@ -2065,5 +2043,121 @@ describe('useGitManager telling the user things', () => {
     source.compareFiles = compareFiles
     await gm.swapComparePaths()
     expect(gm.status.value).toBe('Comparing two files')
+  })
+})
+
+describe('useGitManager showing a commit’s details', () => {
+  it('loads the selected commit’s details with its files, and the next commit’s when another is picked', async () => {
+    const gm = await loadedManager()
+    expect(gm.commitDetails.value).toMatchObject({ hash: '9f3a1c2', subject: 'Add reservation expiry job', parents: ['4e7b0d9'] })
+    expect(gm.commitDetails.value?.body).toContain('Refs: INV-212')
+    expect(gm.detailsLoading.value).toBe(false)
+    await gm.selectCommit(2)
+    expect(gm.commitDetails.value).toMatchObject({ hash: 'c81f5a3', parents: ['6b2f0e1', '2d6e914'] })
+  })
+
+  it('drops details that arrive after another commit was picked', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    held.hold('getCommitDetails')
+    const first = gm.selectCommit(1)
+    const second = gm.selectCommit(2)
+    await settle()
+    expect(gm.detailsLoading.value).toBe(true)
+    expect(gm.commitDetails.value).toBeNull()
+    await held.callsTo('getCommitDetails')[1]!.release()
+    await held.callsTo('getCommitDetails')[0]!.release()
+    await Promise.all([first, second])
+    expect(gm.commitDetails.value?.hash).toBe('c81f5a3')
+  })
+
+  it('reports details that couldn’t load, empties only them, and reads them again on the next refresh', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    held.hold('getCommitDetails')
+    const selecting = gm.selectCommit(1)
+    await settle()
+    await held.callsTo('getCommitDetails')[0]!.fail(new Error('git crashed'))
+    await selecting
+    expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message: 'Couldn’t load commit details: git crashed', context: 'inventory-service' }])
+    expect(gm.commitDetails.value).toBeNull()
+    expect(gm.files.value.length).toBeGreaterThan(0)
+
+    held.letThrough('getCommitDetails')
+    await gm.refresh()
+    expect(gm.commitDetails.value?.hash).toBe('4e7b0d9')
+  })
+
+  it('doesn’t read details again on a refresh when they loaded: a commit never changes', async () => {
+    const source = new MockGitDataSource()
+    const gm = await loadedManager(source)
+    const details = vi.spyOn(source, 'getCommitDetails')
+    await gm.refresh()
+    expect(details).not.toHaveBeenCalled()
+    expect(gm.commitDetails.value?.hash).toBe('9f3a1c2')
+  })
+
+  it('has no details once the last repository is taken off the list', async () => {
+    const gm = await loadedManager()
+    for (const repo of [...gm.repositories.value]) await gm.removeRepository(repo.id)
+    expect(gm.commitDetails.value).toBeNull()
+  })
+
+  describe('following the arrow keys', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('reads only the details of the commit the keys stop on', async () => {
+      const source = new MockGitDataSource()
+      const gm = await loadedManager(source)
+      const details = vi.spyOn(source, 'getCommitDetails')
+      for (const index of [1, 2, 3]) {
+        void gm.moveToCommit(index)
+        expect(gm.commitDetails.value).toBeNull()
+        await vi.advanceTimersByTimeAsync(KEYS_REST_MS / 3)
+      }
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      expect(details.mock.calls.map(([, hash]) => hash)).toEqual(['2d6e914'])
+      expect(gm.commitDetails.value?.hash).toBe('2d6e914')
+    })
+  })
+
+  describe('copying the hash', () => {
+    it('puts the full hash on the clipboard and says so', async () => {
+      const copied: string[] = []
+      const gm = useGitManager(new MockGitDataSource(), {
+        comparePaths: { ...SAMPLE_COMPARE_PATHS },
+        clipboard: { writeText: async (text) => void copied.push(text) },
+      })
+      const full = '9f3a1c2d4e5f60718293a4b5c6d7e8f901234567'
+      await gm.copyHash(full)
+      expect(copied).toEqual([full])
+      expect(gm.status.value).toBe('Copied the full hash of 9f3a1c2')
+    })
+
+    it('uses the browser’s clipboard unless told otherwise', async () => {
+      const writeText = vi.fn(async () => {})
+      vi.stubGlobal('navigator', { clipboard: { writeText } })
+      try {
+        await manager().copyHash('9f3a1c2')
+        expect(writeText).toHaveBeenCalledWith('9f3a1c2')
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('reports a clipboard that refused', async () => {
+      const gm = useGitManager(new MockGitDataSource(), {
+        comparePaths: { ...SAMPLE_COMPARE_PATHS },
+        clipboard: { writeText: async () => Promise.reject(new Error('Document is not focused')) },
+      })
+      await gm.copyHash('9f3a1c2')
+      expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message: 'Couldn’t copy the hash: Document is not focused' }])
+    })
   })
 })

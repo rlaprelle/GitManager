@@ -8,6 +8,8 @@ import type {
   CheckoutTarget,
   CloneProgress,
   CloneRequest,
+  CommitDetails,
+  CommitLocation,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -44,6 +46,14 @@ export class IpcGitDataSource implements GitDataSource {
 
   getHistory(repoId: string, limit: number): Promise<HistoryPage> {
     return this.git.getHistory(repoId, limit)
+  }
+
+  locateCommit(repoId: string, hash: string, within: number | null): Promise<CommitLocation> {
+    return this.git.locateCommit(repoId, hash, within)
+  }
+
+  getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
+    return this.git.getCommitDetails(repoId, hash)
   }
 
   getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {

@@ -2,12 +2,13 @@
 import { computed, onMounted, onUnmounted, toRaw } from 'vue'
 import { ALL_OPERATIONS, type GitDataSource, type RepositoryOperation } from '@/services/GitDataSource'
 import { useGitManager } from '@/composables/useGitManager'
+import { PARENT_SEARCH_LIMIT } from '@/composables/parentFlow'
 import { useNow } from '@/composables/useNow'
 import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
-import { pluralize } from '@/lib/format'
+import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
 import AppHeader from '@/components/AppHeader.vue'
 import BranchList from '@/components/BranchList.vue'
@@ -130,6 +131,12 @@ const {
   cancelClone,
   refresh,
   showMoreHistory,
+  commitDetails,
+  copyHash,
+  pendingParent,
+  selectParent,
+  confirmParentSearch,
+  cancelParentSearch,
   unfinishedOperation,
   mergeDialog,
   mergeableBranches,
@@ -194,6 +201,7 @@ const compareView = computed(() => ({
   canChooseFiles: props.canChooseFiles,
 }))
 
+const searchLimit = PARENT_SEARCH_LIMIT.toLocaleString('en-US')
 const pendingCommits = computed(() => pluralize(pendingCheckout.value?.commitsLeft ?? 0, 'commit', 'commits'))
 
 const accentStyle = computed(() => (props.accent ? { '--color-gm-accent': props.accent } : {}))
@@ -373,6 +381,8 @@ onUnmounted(() => {
             :class="paneSizes.diff !== null && sizedDiff"
             :file-list-sized="paneSizes.fileList !== null"
             :commit="commit"
+            :details="commitDetails"
+            :now="now"
             :empty-message="diffEmptyMessage"
             :files="files"
             :files-loading="filesLoading"
@@ -384,6 +394,8 @@ onUnmounted(() => {
             :diff-message="diffMessage"
             :compare-view="compareView"
             :compare-labels="compareLabels"
+            @select-parent="selectParent"
+            @copy-hash="copyHash"
             @select-file="selectFile"
             @move-to-file="moveToFile"
             @set-diff-mode="setDiffMode"
@@ -412,6 +424,18 @@ onUnmounted(() => {
         on any branch. After switching to <span class="font-mono text-gm-text">{{ pendingCheckout?.destination }}</span>, only
         git’s reflog will still have {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, and only for a while.
         To keep {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, create a branch first.
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        :open="pendingParent !== null"
+        :title="`Load more than ${searchLimit} commits?`"
+        confirm-label="Load them"
+        @confirm="confirmParentSearch"
+        @cancel="cancelParentSearch"
+      >
+        <span class="font-mono text-gm-text">{{ shortHash(pendingParent?.hash ?? '') }}</span> is more than {{ searchLimit }}
+        commits back. Every commit up to it will be in the history, which may take a while to load and make the list slow to
+        scroll.
       </ConfirmDialog>
 
       <DeleteBranchDialog :pending="pendingDelete" @confirm="confirmDelete" @cancel="cancelDelete" />

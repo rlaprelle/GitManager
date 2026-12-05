@@ -653,6 +653,55 @@ export function describeGitDataSourceContract(
       })
     })
 
+    it('gives each commit’s details, agreeing with its row in the history', async () => {
+      await eachCheckedCommit(async (source, repo, commit) => {
+        const details = await source.getCommitDetails(repo.id, commit.hash)
+        const label = `${repo.name} ${commit.hash}`
+        expect(details, label).toMatchObject({ hash: commit.hash, subject: commit.message, author: { name: commit.author } })
+        expect(Date.parse(details.author.date), label).toBe(Date.parse(commit.date))
+        for (const { name, email, date } of [details.author, details.committer]) {
+          expect(name, label).not.toBe('')
+          expect(email, label).toContain('@')
+          expect(isIsoTimestamp(date), label).toBe(true)
+        }
+        // The body is the message after the subject: nothing of git's own around it.
+        expect(details.body, label).toBe(details.body.trimEnd())
+        expect(details.body.startsWith('\n'), label).toBe(false)
+        expect(new Set(details.parents).size, label).toBe(details.parents.length)
+      })
+    })
+
+    it('finds a commit’s parents further down the history than the commit', async () => {
+      await eachRepository(async (source, repo) => {
+        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
+        for (const [index, commit] of commits.entries()) {
+          for (const parent of (await source.getCommitDetails(repo.id, commit.hash)).parents) {
+            const location = await source.locateCommit(repo.id, parent, null)
+            // A sample may stop short of its oldest commit's parent, as a shallow clone would.
+            if (location.kind === 'absent') continue
+            expect(location, `${repo.name} ${commit.hash} → ${parent}`).toMatchObject({ kind: 'found' })
+            expect((location as { index: number }).index, `${repo.name} ${commit.hash}`).toBeGreaterThan(index)
+          }
+        }
+      })
+    })
+
+    it('locates a commit where the history has it, and says when it didn’t look far enough', async () => {
+      await eachRepository(async (source, repo) => {
+        const { commits } = await source.getHistory(repo.id, WHOLE_HISTORY)
+        for (const [index, commit] of commits.slice(0, COMMITS_CHECKED_PER_REPOSITORY).entries()) {
+          const label = `${repo.name} ${commit.hash}`
+          expect(await source.locateCommit(repo.id, commit.hash, null), label).toEqual({ kind: 'found', index })
+          expect(await source.locateCommit(repo.id, commit.hash, index + 1), label).toEqual({ kind: 'found', index })
+          if (index > 0) expect(await source.locateCommit(repo.id, commit.hash, index), label).toEqual({ kind: 'further' })
+        }
+        // A commit it doesn't have: absent once the whole history was looked through, otherwise maybe further on.
+        expect(await source.locateCommit(repo.id, 'f00dfeed', null), repo.name).toEqual({ kind: 'absent' })
+        expect(await source.locateCommit(repo.id, 'f00dfeed', commits.length), repo.name).toEqual({ kind: 'absent' })
+        if (commits.length > 1) expect(await source.locateCommit(repo.id, 'f00dfeed', 1), repo.name).toEqual({ kind: 'further' })
+      })
+    })
+
     it('describes a problem only for a repository it can’t read', async () => {
       const { source } = await createSubject()
       for (const repo of await source.listRepositories()) {
@@ -681,6 +730,9 @@ export function describeGitDataSourceContract(
       await expect(source.getBranches('no-such-repository')).rejects.toThrow()
       await expect(source.getHistory('no-such-repository', 10)).rejects.toThrow()
       await expect(source.getCommitFiles(repo.id, 'f00dfeed')).rejects.toThrow()
+      await expect(source.getCommitDetails(repo.id, 'f00dfeed')).rejects.toThrow('Unknown commit')
+      await expect(source.getCommitDetails('no-such-repository', newest.hash)).rejects.toThrow()
+      await expect(source.locateCommit('no-such-repository', newest.hash, null)).rejects.toThrow()
       await expect(source.getFileDiff(repo.id, newest.hash, 'no/such/file.txt')).rejects.toThrow()
     })
 

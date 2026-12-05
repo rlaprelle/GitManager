@@ -13,6 +13,7 @@ import {
   cloneOriginInFixture,
   createMergeRepository,
   createRepositoryWithRemote,
+  createLongRepository,
   createScratchRepository,
   fixtureGit,
   gitInFixture,
@@ -1058,6 +1059,81 @@ describe('GitCliDataSource and renamed files', () => {
     expect(await source().getCommitFiles('renamed', edited)).toEqual([{ path: 'docs/notes.md', status: 'R', oldPath: 'notes.txt' }])
     const hunks = await source().getFileDiff('renamed', edited, 'docs/notes.md')
     expect(hunks.flatMap((hunk) => hunk.lines).filter((line) => line[0] !== ' ')).toEqual(['-note 5', '+note five, edited'])
+  })
+})
+
+describe('GitCliDataSource reading a commit’s details', () => {
+  const hashIn = async (repo: string, revision: string) => (await fixtureGit(repo, 'rev-parse', revision)).trim()
+  let folder: string
+  const source = () => sourceFor({ id: 'details', path: folder })
+  const hashOf = async (revision: string) => (await fixtureGit(folder, 'rev-parse', revision)).trim()
+
+  beforeAll(async () => {
+    folder = await createScratchRepository(fixtures, 'details')
+  })
+
+  it('gives the subject on one line and the body as written, indentation and blank lines kept', async () => {
+    // Git's own clean-up keeps one blank line of several, so the body has one.
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '--allow-empty', '-m', 'Explain the change\nin two lines', '-m', 'Why:\n  - it was slow\n\nRefs: 12')
+    const details = await source().getCommitDetails('details', await hashOf('HEAD'))
+    expect(details).toMatchObject({ subject: 'Explain the change in two lines', body: 'Why:\n  - it was slow\n\nRefs: 12' })
+    expect(details.hash).toBe(await hashOf('HEAD'))
+    expect(details.parents).toEqual([await hashOf('HEAD~1')])
+  })
+
+  it('gives an empty body for a one-line message, and no parents for the first commit', async () => {
+    const root = await hashOf('HEAD~1')
+    expect(await source().getCommitDetails('details', root)).toMatchObject({ subject: 'Start', body: '', parents: [] })
+  })
+
+  it('names the committer and the author apart, with their own addresses and times', async () => {
+    await fixtureGit(
+      folder,
+      ...['-c', 'user.name=Linus Committer', '-c', 'user.email=linus@example.com'],
+      ...['commit', '--quiet', '--allow-empty', '--author=Ada Lovelace <ada@example.com>', '--date=2026-01-02T03:04:05Z', '-m', 'Applied'],
+    )
+    const { author, committer } = await source().getCommitDetails('details', await hashOf('HEAD'))
+    expect(author).toEqual({ name: 'Ada Lovelace', email: 'ada@example.com', date: expect.stringMatching(/^2026-01-02T03:04:05/) })
+    expect(committer).toMatchObject({ name: 'Linus Committer', email: 'linus@example.com' })
+    expect(Date.parse(committer.date)).toBeGreaterThan(Date.parse(author.date))
+  })
+
+  it('gives a merge’s parents in order, the branch it was made on first', async () => {
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', 'side')
+    await commitInFixture(fixtures, folder, 'side.txt', 'side\n', 'On the side')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+    await commitInFixture(fixtures, folder, 'main.txt', 'main\n', 'On main')
+    const [onMain, onSide] = [await hashOf('main'), await hashOf('side')]
+    await gitInFixture(fixtures, folder, 'merge', '--quiet', '--no-ff', '-m', 'Merge side', 'side')
+    expect((await source().getCommitDetails('details', await hashOf('HEAD'))).parents).toEqual([onMain, onSide])
+  })
+
+  it('reads the message as UTF-8 whatever log output encoding the repository asks for', async () => {
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '--allow-empty', '-m', 'Café crème')
+    await gitInFixture(fixtures, folder, 'config', 'i18n.logOutputEncoding', 'ISO-8859-1')
+    try {
+      expect((await source().getCommitDetails('details', await hashOf('HEAD'))).subject).toBe('Café crème')
+    } finally {
+      await gitInFixture(fixtures, folder, 'config', '--unset', 'i18n.logOutputEncoding')
+    }
+  })
+
+  it('refuses, before git reads it, anything that isn’t a hash, and a hash it doesn’t have', async () => {
+    for (const hash of ['--all', 'HEAD', 'main~1', `${'a'.repeat(7)}..HEAD`]) {
+      await expect(source().getCommitDetails('details', hash)).rejects.toThrow(`Not a commit hash: ${hash}`)
+      await expect(source().locateCommit('details', hash, null)).rejects.toThrow(`Not a commit hash: ${hash}`)
+    }
+    await expect(source().getCommitDetails('details', 'f00dfeed')).rejects.toThrow('Unknown commit: f00dfeed')
+  })
+
+  it('locates a merge’s parent as far back as the history goes, looking through as many commits as it is told', async () => {
+    const long = await createLongRepository(fixtures, 'located', 30, { mergingTheFirst: true })
+    const located = sourceFor({ id: 'long', path: long })
+    const [, oldest] = (await located.getCommitDetails('long', await hashIn(long, 'HEAD'))).parents
+    expect(oldest).toBe(await hashIn(long, 'HEAD~30'))
+    expect(await located.locateCommit('long', oldest!, 30)).toEqual({ kind: 'further' })
+    expect(await located.locateCommit('long', oldest!, 31)).toEqual({ kind: 'found', index: 30 })
+    expect(await located.locateCommit('long', oldest!.toUpperCase(), null)).toEqual({ kind: 'found', index: 30 })
   })
 })
 
