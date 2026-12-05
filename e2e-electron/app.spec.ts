@@ -15,6 +15,7 @@ import {
   createRepositoryWithRemote,
   cloneOriginInFixture,
   createScratchRepository,
+  createWorkingTreeRepository,
   fixtureGit,
   gitInFixture,
   originOf,
@@ -157,6 +158,11 @@ const branchRow = (branch: string) => sidebar().getByRole('button', { name: new 
 const diffViewer = () => window.getByRole('region', { name: 'Diff viewer' })
 /** The selected commit's subject, heading the diff area. */
 const commitHeading = () => diffViewer().getByTestId('commit-details').getByRole('heading', { level: 2 })
+/**
+ * What heads the diff area once a repository has loaded: the selected commit's subject, or "Uncommitted changes"
+ * when it opened on them (a repository with changes does).
+ */
+const diffHeading = () => diffViewer().getByRole('heading', { level: 2 })
 /** The selected commit's hash in the diff area's header: short while its details load, then full. */
 const commitHash = () => diffViewer().getByTestId('commit-hash')
 
@@ -345,11 +351,14 @@ test.describe('with git installed', () => {
     await expect(status()).toHaveText('Ready')
   })
 
-  test('opens the window on the user’s repository and its newest commit', async () => {
+  test('opens the window on the user’s repository and its uncommitted changes, above the newest commit', async () => {
     await expect(window).toHaveTitle('Git Manager')
     await expect(sidebar().getByRole('button', { name: /^sample/ })).toBeVisible()
     await expect(window.getByTestId('header-branch')).toHaveText('main')
-    await expect(diffViewer()).toContainText('Describe the sample')
+    // The sample has README.md edited but not committed.
+    await expect(window.getByTestId('uncommitted-row')).toHaveAttribute('aria-selected', 'true')
+    await expect(diffViewer()).toContainText('+Uncommitted.')
+    await expect(window.getByRole('option', { name: /Describe the sample/ })).toBeVisible()
   })
 
   test('offers Checkout on another branch, and Fetch, Pull and Push', async () => {
@@ -646,7 +655,7 @@ test('the arrow keys pass over a repository whose folder is gone without opening
   const repository = (name: string) => repositories.getByRole('button', { name: new RegExp(`^${name}`) })
   const remove = repositories.getByRole('button', { name: 'Remove moved-away from the list' })
   const openRepository = window.getByTestId('header-repo')
-  await expect(commitHeading()).toBeVisible()
+  await expect(diffHeading()).toBeVisible()
 
   await repository('sample').focus()
   await window.keyboard.press('ArrowDown')
@@ -703,6 +712,93 @@ test('shows commits and branch switches made outside the app, on F5 and when the
   await expect(window.getByTestId('header-branch')).toHaveText('feature/elsewhere')
 })
 
+test.describe('uncommitted changes', () => {
+  const uncommittedRow = () => window.getByRole('listbox', { name: 'Commits' }).getByTestId('uncommitted-row')
+  const changedFiles = () => window.getByRole('listbox', { name: 'Changed files' })
+  /**
+   * A file's row, by its whole name ('moved.txt' isn't 'removed.txt'): the row's accessible name is its status
+   * letter, its name, then its folder and marks.
+   */
+  const fileRow = (name: string) => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return changedFiles().getByRole('option', { name: new RegExp(`^\\S ${escaped}(\\s|$)`) })
+  }
+  const marks = (name: string) => fileRow(name).getByTestId('change-mark')
+
+  test('opens a repository on its changes: each path once, marked, with a folder’s files and a submodule’s commits', async () => {
+    const repo = await createWorkingTreeRepository(fixtures, 'e2e-working-tree')
+    await launch([{ id: 'tree', path: repo }])
+    await expect(uncommittedRow()).toHaveAttribute('aria-selected', 'true')
+    await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 8 files, not committed yet')
+    await expect(sidebar().getByRole('button', { name: /^e2e-working-tree/ })).toContainText('8 changed')
+    await expect(diffViewer().getByTestId('uncommitted-details')).toContainText('8 files changed on main since its last commit')
+
+    await expect(changedFiles().getByRole('option')).toHaveCount(8)
+    await expect(marks('staged.txt')).toHaveText(['staged'])
+    await expect(marks('partly.txt')).toHaveText(['partly staged'])
+    await expect(fileRow('moved.txt')).toContainText('renamed from to-move.txt')
+    await expect(marks('changed.txt')).toHaveCount(0)
+    await expect(marks('new.txt')).toHaveText(['untracked'])
+    await expect(marks('core')).toHaveText(['submodule'])
+
+    await fileRow('partly.txt').click()
+    await expect(window.getByTestId('unified-diff')).toContainText('not staged')
+    await diffViewer().getByRole('button', { name: 'Simple diff' }).click()
+    await expect(window.getByTestId('right-label')).toHaveText('partly.txt (working tree)')
+
+    await fileRow('build/').click()
+    await expect(diffViewer().getByRole('list', { name: 'Files in the folder' }).getByRole('listitem')).toHaveText(['build/one.txt', 'build/two.txt'])
+
+    await fileRow('core').click()
+    // The last commit has the submodule at one commit; it is checked out at another.
+    const committed = (await fixtureGit(repo, 'rev-parse', 'HEAD:libs/core')).trim()
+    const checkedOut = (await fixtureGit(join(repo, 'libs', 'core'), 'rev-parse', 'HEAD')).trim()
+    await expect(diffViewer().getByTestId('submodule-from')).toHaveText(committed.slice(0, 7))
+    await expect(diffViewer().getByTestId('submodule-to')).toHaveText(checkedOut.slice(0, 7))
+    await expect(diffViewer().getByTestId('submodule-change')).toContainText('Have uncommitted changes')
+  })
+
+  test('keeps up with changes made outside the app while selected, on F5 and when the window regains focus', async () => {
+    const repo = await createScratchRepository(fixtures, 'e2e-outside-changes')
+    await writeFile(join(repo, 'README.md'), '# edited\n')
+    await launch([{ id: 'outside', path: repo }])
+    await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 1 file, not committed yet')
+    await expect(window.getByTestId('unified-diff')).toContainText('# edited')
+
+    await writeFile(join(repo, 'README.md'), '# edited again\n')
+    await writeFile(join(repo, 'notes.md'), 'notes\n')
+    await window.keyboard.press('F5')
+    await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 2 files, not committed yet')
+    await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).toContainText('2 changed')
+    await expect(changedFiles().getByRole('option')).toHaveCount(2)
+    // README.md stays selected, and its diff is read again.
+    await expect(fileRow('README.md')).toHaveAttribute('aria-selected', 'true')
+    await expect(window.getByTestId('unified-diff')).toContainText('# edited again')
+
+    // Everything committed in a terminal: the edits, and one more file.
+    await commitInFixture(fixtures, repo, 'more.md', 'more\n', 'Committed in a terminal')
+    await window.evaluate(() => globalThis.dispatchEvent(new Event('focus')))
+    await expect(uncommittedRow()).toHaveCount(0)
+    await expect(commitHeading()).toHaveText('Committed in a terminal')
+    await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).not.toContainText('changed')
+  })
+
+  test('marks the conflicted files of a merge left unfinished in a terminal', async () => {
+    const repo = await createMergeRepository(fixtures, 'e2e-unfinished-merge')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(window.getByRole('option', { name: /Sessions last 30 minutes/ })).toBeVisible()
+    await expect(uncommittedRow()).toHaveCount(0)
+
+    await gitInFixture(fixtures, repo, 'merge', '--quiet', 'feature/login').catch(() => {})
+    await window.keyboard.press('F5')
+    await uncommittedRow().click()
+    await expect(marks('session.ts')).toHaveText(['conflict'])
+    await expect(marks('login.ts')).toHaveText(['staged'])
+    await fileRow('session.ts').click()
+    await expect(window.getByTestId('unified-diff')).toContainText('<<<<<<<')
+  })
+})
+
 test('shows the newest 200 commits of a long history, and the rest on request', async () => {
   const repo = await createLongRepository(fixtures, 'long-history', 230)
   await launch([{ id: 'long', path: repo }])
@@ -722,6 +818,8 @@ test('heads the diff with a real commit’s details, and copies its full hash to
   const [hash, name, email, subject] = (await fixtureGit(fixtures.sample, 'log', '-1', '--format=%H%x00%an%x00%ae%x00%s', 'HEAD'))
     .trim()
     .split('\0')
+  // The sample opens on its uncommitted changes, above the commit.
+  await window.getByRole('option', { name: new RegExp(subject!) }).click()
   await expect(commitHeading()).toHaveText(subject!)
   await expect(commitHash()).toHaveText(hash!)
   const details = diffViewer().getByTestId('commit-details')
@@ -959,7 +1057,7 @@ test.describe('creating branches', () => {
   })
 
   async function openDialog(): Promise<void> {
-    await expect(commitHeading()).toBeVisible()
+    await expect(diffHeading()).toBeVisible()
     await sidebar().getByRole('button', { name: 'New branch…' }).click()
     await expect(dialog()).toBeVisible()
   }
