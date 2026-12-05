@@ -4,10 +4,13 @@ import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositor
 import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { DiffMode } from '@/composables/useGitManager'
 import { DIFF_TOO_LARGE, type DiffSize, LONG_LINE_CHARS } from '@/lib/largeDiff'
-import type { Hunk } from '@/types/git'
+import type { FileDiff, Hunk, WorkingTreeChange } from '@/types/git'
 import { sampleHistoryPage } from '@/services/MockGitDataSource'
 import PaneDivider from '../../PaneDivider.vue'
+import DiffModeToggle from '../DiffModeToggle.vue'
 import DiffPanel from '../DiffPanel.vue'
+import SideBySideDiff from '../SideBySideDiff.vue'
+import UnifiedDiff from '../UnifiedDiff.vue'
 import type { CompareView } from '../ComparePathInputs.vue'
 
 const inventory = sampleRepositories[0]!
@@ -399,5 +402,94 @@ describe('DiffPanel with a very long line', () => {
     await right.get('button').trigger('click')
     expect(right.text()).toBe(longLine)
     expect(wrapper.get('[data-side="left"][data-cell="del"]').text()).toBe('short')
+  })
+})
+
+describe('DiffPanel showing uncommitted changes', () => {
+  const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false } as const
+  const FILES: WorkingTreeChange[] = [
+    { ...plain, path: 'src/cart/CartDrawer.tsx', status: 'M', staged: 'part' },
+    { ...plain, path: 'docs/checkout/', status: 'A', kind: 'folder', untracked: true },
+    { ...plain, path: 'vendor/tokens', status: 'M', kind: 'submodule' },
+    { ...plain, path: '.env.example', status: 'A', untracked: true },
+  ]
+  const HUNKS: Hunk[] = [{ oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b'] }]
+
+  function mountUncommitted(selectedFileIndex: number, fileDiff: FileDiff, more: { diffMode?: DiffMode; compareOpen?: boolean } = {}) {
+    return mount(DiffPanel, {
+      props: {
+        commit: undefined,
+        uncommitted: { count: FILES.length, head: 'develop' },
+        fileDiff,
+        files: FILES,
+        filesLoading: false,
+        diffLoading: false,
+        selectedFileIndex,
+        compareOpen: more.compareOpen ?? false,
+        diffMode: more.diffMode ?? 'git',
+        hunks: fileDiff.kind === 'hunks' ? fileDiff.hunks : [],
+        compareView: compareView(),
+        compareLabels: { left: 'a.yml', right: 'b.yml' },
+        emptyMessage: 'No commits yet',
+      },
+    })
+  }
+
+  it('heads them as uncommitted changes on the checked-out branch, with no hash, author or parents', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS })
+    const header = wrapper.get('[data-testid="uncommitted-details"]')
+    expect(header.get('h2').text()).toBe('Uncommitted changes')
+    expect(header.text()).toContain('4 files changed on develop since its last commit')
+    expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="commit-hash"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('No commits yet')
+    expect(wrapper.findComponent(UnifiedDiff).props('hunks')).toEqual(HUNKS)
+  })
+
+  it('labels the simple diff’s columns as the last commit’s version and the working tree’s', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
+    expect(wrapper.findComponent(SideBySideDiff).props()).toMatchObject({ leftLabel: 'CartDrawer.tsx @ HEAD', rightLabel: 'CartDrawer.tsx (working tree)' })
+    const added = mountUncommitted(3, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
+    expect(added.findComponent(SideBySideDiff).props('leftLabel')).toBe('(new file)')
+  })
+
+  it('lists an untracked folder’s files, and counts the rest, in place of a diff', () => {
+    const wrapper = mountUncommitted(1, { kind: 'folder', files: ['docs/checkout/flow.md', 'docs/checkout/img/cart.png'], more: 1200 })
+    const folder = wrapper.get('[data-testid="untracked-folder"]')
+    expect(folder.findAll('li').map((item) => item.text())).toEqual(['docs/checkout/flow.md', 'docs/checkout/img/cart.png'])
+    expect(folder.text()).toContain('holding 1,202 files')
+    expect(folder.text()).toContain('and 1,200 more')
+    expect(wrapper.findComponent(UnifiedDiff).exists()).toBe(false)
+    expect(wrapper.findComponent(DiffModeToggle).exists()).toBe(false)
+  })
+
+  it('shows a submodule’s commit before and now, and whether its own files changed', () => {
+    const before = 'a'.repeat(40)
+    const now = 'b'.repeat(40)
+    const moved = mountUncommitted(2, { kind: 'submodule', from: before, to: now, changesInside: true })
+    expect(moved.get('[data-testid="submodule-from"]').text()).toBe('aaaaaaa')
+    expect(moved.get('[data-testid="submodule-from"]').attributes('title')).toBe(before)
+    expect(moved.get('[data-testid="submodule-to"]').text()).toBe('bbbbbbb')
+    expect(moved.text()).toContain('Have uncommitted changes')
+
+    const added = mountUncommitted(2, { kind: 'submodule', from: null, to: now, changesInside: false })
+    expect(added.get('[data-testid="submodule-from"]').text()).toBe('Not there: added since')
+    expect(added.get('[data-testid="submodule-from"]').attributes('title')).toBeUndefined()
+    expect(added.text()).toContain('No changes')
+    const removed = mountUncommitted(2, { kind: 'submodule', from: before, to: null, changesInside: false })
+    expect(removed.get('[data-testid="submodule-to"]').text()).toBe('Not there: removed since')
+  })
+
+  it('goes back to the uncommitted changes from comparing two files', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { compareOpen: true, diffMode: 'simple' })
+    expect(wrapper.text()).toContain('Back to uncommitted changes')
+    expect(wrapper.find('[data-testid="untracked-folder"]').exists()).toBe(false)
+  })
+
+  it('says just Back when neither a commit nor the changes are selected', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { compareOpen: true, diffMode: 'simple' })
+    return wrapper.setProps({ uncommitted: null }).then(() => {
+      expect(wrapper.findAll('button').some((button) => button.text() === 'Back')).toBe(true)
+    })
   })
 })

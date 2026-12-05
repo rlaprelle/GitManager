@@ -16,6 +16,7 @@ import type {
   DeleteBranchRequest,
   DeletePreview,
   FileChange,
+  FileDiff,
   HistoryPage,
   Hunk,
   ListedBranch,
@@ -26,6 +27,7 @@ import type {
   PickedFile,
   Repository,
   UnfinishedOperation,
+  WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
 
@@ -62,6 +64,14 @@ export class IpcGitDataSource implements GitDataSource {
 
   getFileDiff(repoId: string, hash: string, path: string): Promise<Hunk[]> {
     return this.git.getFileDiff(repoId, hash, path)
+  }
+
+  getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
+    return this.git.getWorkingTreeFiles(repoId)
+  }
+
+  getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
+    return this.git.getWorkingTreeDiff(repoId, path)
   }
 
   /** Plain copies: the composable keeps the sides in refs, whose proxies IPC can't clone. */
