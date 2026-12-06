@@ -6,6 +6,8 @@ export interface StoppableProcess {
   readonly pid?: number | undefined
   /** Null while the process is still running. */
   readonly exitCode: number | null
+  /** The signal that ended it; null while it runs, or when it exited by itself. */
+  readonly signalCode: NodeJS.Signals | null
   kill(): boolean
 }
 
@@ -29,7 +31,8 @@ export function stopProcessTree(
   platform: NodeJS.Platform = process.platform,
   start: StartProgram = startHidden,
 ): void {
-  if (child.pid === undefined || child.exitCode !== null) return
+  // An ended process's ID may already belong to another program.
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
   if (platform !== 'win32') {
     child.kill()
     return

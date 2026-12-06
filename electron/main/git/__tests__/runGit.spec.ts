@@ -64,6 +64,14 @@ describe('runGit stopping a command', () => {
     stray?.kill()
   }, 60_000)
 
+  it('lets go of its signal once git has finished: aborting it later stops nothing', async () => {
+    const stop = new AbortController()
+    const stopping: Stopping = { stop: vi.fn(), exitWaitMs: 5_000 }
+    await runGit(tmpdir(), ['--version'], { signal: stop.signal }, stopping)
+    stop.abort()
+    expect(stopping.stop).not.toHaveBeenCalled()
+  }, 20_000)
+
   it('passes stderr on as it arrives', async () => {
     const heard: string[] = []
     await expect(runGit(tmpdir(), ['no-such-command'], { onStderr: (chunk) => heard.push(chunk) })).rejects.toThrow()

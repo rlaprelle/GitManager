@@ -116,6 +116,8 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
         env: { ...environmentFor(options.network), ...options.env },
       },
       (error, stdout, stderr) => {
+        // Git has finished: a later abort has nothing to stop, and the signal may outlive this call.
+        options.signal?.removeEventListener('abort', stopAndSettle)
         if (!error) return resolve(stdout)
         if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())
         if (typeof error.code === 'number' && options.okExitCodes?.includes(error.code)) return resolve(stdout)

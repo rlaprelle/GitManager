@@ -3,8 +3,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { type StartProgram, stopProcessTree } from '../processTree'
 
 /** A process as stopProcessTree sees it; `kill` only records that it was asked. */
-function fakeProcess(state: { pid?: number; exitCode?: number | null } = {}) {
-  return { pid: 'pid' in state ? state.pid : 4242, exitCode: state.exitCode ?? null, kill: vi.fn(() => true) }
+function fakeProcess(state: { pid?: number; exitCode?: number | null; signalCode?: NodeJS.Signals | null } = {}) {
+  return {
+    pid: 'pid' in state ? state.pid : 4242,
+    exitCode: state.exitCode ?? null,
+    signalCode: state.signalCode ?? null,
+    kill: vi.fn(() => true),
+  }
 }
 
 const OTHER_PLATFORMS: NodeJS.Platform[] = ['linux', 'darwin']
@@ -27,12 +32,14 @@ describe('stopProcessTree', () => {
     expect(start).not.toHaveBeenCalled()
   })
 
+  // Once a process has ended, Windows may give its ID to another program, which taskkill would then end.
   it.each<NodeJS.Platform>(['win32', ...OTHER_PLATFORMS])('on %s leaves alone a process that never started, or has ended', (platform) => {
     const neverStarted = fakeProcess({ pid: undefined })
     const ended = fakeProcess({ exitCode: 0 })
     const failed = fakeProcess({ exitCode: 128 })
+    const killed = fakeProcess({ signalCode: 'SIGTERM' })
     const start = vi.fn<StartProgram>()
-    for (const child of [neverStarted, ended, failed]) {
+    for (const child of [neverStarted, ended, failed, killed]) {
       stopProcessTree(child, platform, start)
       expect(child.kill).not.toHaveBeenCalled()
     }
