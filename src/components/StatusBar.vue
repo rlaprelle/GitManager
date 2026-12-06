@@ -36,7 +36,7 @@ const repositoryLine = computed(
       never less than 40%. On narrow screens the two sides take a line each.
     -->
     <span role="status" :title="status" class="min-w-[40%] flex-[1_1_0] truncate text-gm-soft max-[860px]:basis-full">{{ status }}</span>
-    <span class="ml-auto flex min-w-0 items-center gap-x-4">
+    <span v-if="updateProblem || updateVersion || repoName" class="ml-auto flex min-w-0 items-center gap-x-4">
       <span v-if="updateProblem" :title="restartProblem" class="min-w-0 truncate text-gm-warn">{{ restartProblem }}</span>
       <button
         v-if="updateVersion"

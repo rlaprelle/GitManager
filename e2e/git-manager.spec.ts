@@ -904,8 +904,13 @@ test('at the smallest desktop size a long message keeps the status bar one line,
 
   expect((await footer.boundingBox())!.height).toBe(oneLine)
   await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
-  const overflow = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)
-  expect(overflow).toBe(0)
+  const overflow = await page.evaluate(() => ({
+    x: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    y: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }))
+  expect(overflow).toEqual({ x: 0, y: 0 })
+  // Cut short, not wrapped or spilled: the text is wider than the room it is shown in.
+  expect(await status(page).evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
   await expect(status(page)).toHaveAttribute('title', (await status(page).textContent())!)
 })
 

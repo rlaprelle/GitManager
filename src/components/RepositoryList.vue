@@ -42,7 +42,7 @@ const headerButton =
 <template>
   <section class="flex max-h-[46%] min-h-0 flex-[0_1_auto] flex-col pt-3">
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->
-    <div class="flex flex-none items-center justify-between px-4">
+    <div class="flex flex-none items-center justify-between px-4 pb-2">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
       <div class="flex items-center gap-0.5">
         <button
@@ -61,7 +61,7 @@ const headerButton =
       </div>
     </div>
 
-    <div ref="scroller" class="min-h-0 flex-auto overflow-auto px-2 pt-2 pb-2">
+    <div ref="scroller" class="min-h-0 flex-auto overflow-auto px-2 pb-2">
       <!--
         A grid, not a listbox: a row has a button of its own beside the one that selects it, and an option
         can't hold one. Each button is a cell. The arrow keys move between rows and along a row.

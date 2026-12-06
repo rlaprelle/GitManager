@@ -24,6 +24,11 @@ describe('StatusBar', () => {
     expect(wrapper.text()).toContain('tools · main · Last fetch: never')
   })
 
+  it('shows the status alone, with nothing beside it, when there is no repository or update to show', () => {
+    const footer = mount(StatusBar, { props: { status: 'Ready', now } }).get('footer')
+    expect(footer.findAll(':scope > *').map((child) => child.attributes('role'))).toEqual(['status'])
+  })
+
   it('offers no update until one is ready', () => {
     expect(mount(StatusBar, { props: { status: 'Ready', now } }).find('button').exists()).toBe(false)
   })
