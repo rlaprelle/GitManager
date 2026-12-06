@@ -1,0 +1,198 @@
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { expect, test } from '@playwright/test'
+import {
+  commitInFixture,
+  createRepositoryWithRemote,
+  createScratchRepository,
+  originOf,
+  switchToNewBranchInFixture,
+} from '../electron/main/git/__tests__/fixtures'
+import { IpcChannel } from '../electron/shared/channels'
+import { cloneCancelledLeavingFiles } from '../src/lib/clone'
+import {
+  answerSlowly,
+  closeApp,
+  diffHeading,
+  diffViewer,
+  fixtures,
+  folderPickerChooses,
+  launch,
+  pressEscapeRepeatedly,
+  savedRepositoryPaths,
+  sidebar,
+  status,
+  useDesktopApp,
+  window,
+} from './support/desktopApp'
+
+// Acceptance pass for the desktop app: the built app (out/) on real repositories, read with the installed git.
+// This file: the repository list: adding, cloning, a folder that has gone, and changes made outside the app. The
+// others, by area, are beside it; support/desktopApp.ts launches the app.
+
+useDesktopApp()
+
+test('on first run, invites the user to add a repository and opens the one they choose', async () => {
+  await launch([])
+  await expect(window.getByRole('heading', { name: 'Add a repository to get started' })).toBeVisible()
+  await folderPickerChooses(join(fixtures.sample, 'config'))
+  await window.getByRole('button', { name: 'Add repository…' }).click()
+  await expect(window.getByTestId('header-repo')).toHaveText('sample')
+  await expect(status()).toHaveText('Added sample')
+})
+
+test('on first run, clones a repository from its URL into the folder the user picks, and remembers it', async () => {
+  await createRepositoryWithRemote(fixtures, 'clone-e2e')
+  const url = pathToFileURL(originOf(fixtures, 'clone-e2e')).href
+  const parent = await mkdtemp(join(tmpdir(), 'git-manager-clone-'))
+  try {
+    await launch([])
+    await folderPickerChooses(parent)
+    await window.getByRole('button', { name: 'Clone repository…' }).click()
+    const dialog = window.getByRole('dialog', { name: 'Clone a repository' })
+    await dialog.getByRole('button', { name: 'Browse…' }).click()
+    await expect(dialog.getByTestId('clone-folder')).toHaveText(parent)
+    await dialog.getByLabel('Repository URL').fill(url)
+    await expect(dialog.getByLabel('Folder name')).toHaveValue('clone-e2e-origin')
+    await dialog.getByLabel('Folder name').fill('cloned')
+    await dialog.getByRole('button', { name: 'Clone', exact: true }).click()
+
+    await expect(status()).toHaveText('Cloned cloned')
+    await expect(window.getByTestId('header-repo')).toHaveText('cloned')
+    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    await expect(window.getByRole('option', { name: /Work locally/ })).toBeVisible()
+    expect(await savedRepositoryPaths()).toEqual([join(parent, 'cloned')])
+    expect(await readdir(join(parent, 'cloned'))).toContain('.git')
+  } finally {
+    await closeApp()
+    await rm(parent, { recursive: true, force: true })
+  }
+})
+
+test('Esc can’t push the Clone dialog aside while a clone runs, so a failure is still seen there', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'git-manager-clone-'))
+  try {
+    await launch([])
+    await answerSlowly(IpcChannel.CloneRepository, { ok: false, message: 'made to fail for the test' }, 2500)
+    await folderPickerChooses(parent)
+    await window.getByRole('button', { name: 'Clone repository…' }).click()
+    const dialog = window.getByRole('dialog', { name: 'Clone a repository' })
+    await dialog.getByRole('button', { name: 'Browse…' }).click()
+    await dialog.getByLabel('Repository URL').fill('https://example.com/tools.git')
+    await dialog.getByRole('button', { name: 'Clone', exact: true }).click()
+    await pressEscapeRepeatedly()
+
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('alert')).toHaveText('made to fail for the test', { timeout: 10_000 })
+    await expect(dialog.getByLabel('Repository URL')).toHaveValue('https://example.com/tools.git')
+  } finally {
+    await closeApp()
+    await rm(parent, { recursive: true, force: true })
+  }
+})
+
+test('a cancelled clone that couldn’t remove its files says where, as a warning that stays', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'git-manager-clone-'))
+  // What main answers when something the clone started still held a file after Cancel: no test machine
+  // can be relied on to hold one, so main's answer is swapped for it.
+  const leftovers = cloneCancelledLeavingFiles(join(parent, 'tools'))
+  try {
+    await launch([])
+    await answerSlowly(IpcChannel.CloneRepository, { ok: false, message: leftovers }, 500)
+    await folderPickerChooses(parent)
+    await window.getByRole('button', { name: 'Clone repository…' }).click()
+    const dialog = window.getByRole('dialog', { name: 'Clone a repository' })
+    await dialog.getByRole('button', { name: 'Browse…' }).click()
+    await dialog.getByLabel('Repository URL').fill('https://example.com/tools.git')
+    await dialog.getByRole('button', { name: 'Clone', exact: true }).click()
+
+    await expect(window.getByTestId('toasts').locator('[data-kind="warning"]')).toContainText(leftovers, { timeout: 10_000 })
+    await expect(status()).toHaveText(leftovers)
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+  } finally {
+    await closeApp()
+    await rm(parent, { recursive: true, force: true })
+  }
+})
+
+test('lists a repository whose folder is gone, says so, and lets the user remove it', async () => {
+  const gone = join(fixtures.root, 'moved-away')
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'gone', path: gone },
+  ])
+  await expect(status()).toHaveText('Ready')
+  await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toContainText('Folder not found')
+  await sidebar().getByRole('button', { name: 'Remove moved-away from the list' }).click()
+  await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toHaveCount(0)
+})
+
+test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {
+  const after = await createScratchRepository(fixtures, 'after-gone')
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'gone', path: join(fixtures.root, 'moved-away') },
+    { id: 'after', path: after },
+  ])
+  const repositories = sidebar().getByRole('grid', { name: 'Repositories' })
+  const repository = (name: string) => repositories.getByRole('button', { name: new RegExp(`^${name}`) })
+  const remove = repositories.getByRole('button', { name: 'Remove moved-away from the list' })
+  const openRepository = window.getByTestId('header-repo')
+  await expect(diffHeading()).toBeVisible()
+
+  await repository('sample').focus()
+  await window.keyboard.press('ArrowDown')
+  await expect(repository('moved-away')).toBeFocused()
+  // Well past the third of a second the keys rest before a repository is opened.
+  await window.waitForTimeout(800)
+  await expect(openRepository).toHaveText('sample')
+  await expect(repository('moved-away')).toHaveAttribute('aria-pressed', 'false')
+  await expect(status()).toHaveText('Ready')
+
+  // Removing it is the fix, so Tab goes to its Remove, though another repository is the open one.
+  await window.keyboard.press('Tab')
+  await expect(remove).toBeFocused()
+  await window.keyboard.press('ArrowLeft')
+  await expect(repository('moved-away')).toBeFocused()
+
+  // The keys go on past it, and the repository they stop on opens.
+  await window.keyboard.press('ArrowDown')
+  await expect(repository('after-gone')).toBeFocused()
+  await expect(openRepository).toHaveText('after-gone')
+  await expect(diffViewer()).toContainText('Start')
+
+  // Enter still tries to open it, as a click does.
+  await window.keyboard.press('ArrowUp')
+  await expect(openRepository).toHaveText('after-gone')
+  await window.keyboard.press('Enter')
+  await expect(openRepository).toHaveText('moved-away')
+
+  await window.keyboard.press('ArrowRight')
+  await expect(remove).toBeFocused()
+  await window.keyboard.press('Enter')
+  await expect(repositories.getByRole('row')).toHaveCount(2)
+  await expect(openRepository).toHaveText('sample')
+  // Tab comes back into the list at the open repository.
+  await expect(repositories.locator('button[aria-pressed][tabindex="0"]')).toHaveText(/^sample/)
+  await expect.poll(savedRepositoryPaths).toEqual([fixtures.sample, after])
+})
+
+test('shows commits and branch switches made outside the app, on F5 and when the window regains focus', async () => {
+  const repo = await createScratchRepository(fixtures, 'refreshed')
+  await launch([{ id: 'refreshed', path: repo }])
+  await expect(status()).toHaveText('Ready')
+  await window.getByRole('option', { name: /Start/ }).click()
+
+  await commitInFixture(fixtures, repo, 'notes.md', 'outside\n', 'Committed in a terminal')
+  await window.keyboard.press('F5')
+  await expect(status()).toHaveText('Refreshed refreshed')
+  await expect(window.getByRole('option', { name: /Committed in a terminal/ })).toBeVisible()
+  // The commit the user was looking at stays selected.
+  await expect(diffViewer()).toContainText('Start')
+
+  await switchToNewBranchInFixture(fixtures, repo, 'feature/elsewhere')
+  await window.evaluate(() => globalThis.dispatchEvent(new Event('focus')))
+  await expect(window.getByTestId('header-branch')).toHaveText('feature/elsewhere')
+})

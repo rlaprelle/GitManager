@@ -6,8 +6,10 @@ import { reporters } from './e2e/support/reporters'
 export default defineConfig({
   testDir: './e2e-electron',
   reporter: reporters,
-  // One Electron instance at a time keeps launches predictable on Windows.
-  workers: 1,
+  // The spec files (one per area) run side by side locally, each test's app with its window kept off screen.
+  // CI stays at one at a time until a branch run on two workers, repeated five times, has passed every time:
+  // a test that fails only when another app is running beside it would otherwise fail pull requests at random.
+  workers: process.env.CI ? 1 : 4,
   // No `trace` or `screenshot` setting: neither reaches an Electron app. The suite records its own
   // (e2e-electron/support/failureEvidence.ts), and a failed test keeps them.
 })

@@ -47,6 +47,8 @@ export interface MainWindowSettings extends MainWindowFiles {
   developerTools: boolean
   /** See RunMode.rendererUrl. */
   rendererUrl: string | null
+  /** See RunMode.windowShown. */
+  shown: boolean
 }
 
 /** How the app's one window is made. The security settings are the e2e suite's to check too: don't relax them. */
@@ -72,10 +74,10 @@ export function mainWindowOptions(settings: MainWindowSettings): BrowserWindowCo
   }
 }
 
-/** Opens the app's window: hidden until it can paint, showing only the app's own page. */
+/** Opens the app's window: hidden until it can paint (or for good, when it isn't to be shown), showing only the app's own page. */
 export function openMainWindow<Window extends WindowLike>(BrowserWindow: WindowClass<Window>, settings: MainWindowSettings): Window {
   const window = new BrowserWindow(mainWindowOptions(settings))
-  window.once('ready-to-show', () => window.show())
+  if (settings.shown) window.once('ready-to-show', () => window.show())
   keepNavigationInside(window)
   loadRenderer(window, settings)
   return window

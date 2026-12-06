@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:affected": "node scripts/affected-tests.ts",
     "test:e2e": "playwright test",
     "dev:app": "electron-vite dev",
     "build:app": "vue-tsc -b && electron-vite build",

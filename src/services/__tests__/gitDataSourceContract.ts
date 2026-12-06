@@ -60,13 +60,15 @@ export interface MergeSubject {
 const COMMITS_CHECKED_PER_REPOSITORY = 25
 const WHOLE_HISTORY = 10_000
 
-export function describeGitDataSourceContract(
-  name: string,
-  createSubject: () => Promise<ContractSubject>,
-  createCheckoutSubject: () => Promise<CheckoutSubject>,
-  createCloneSubject: () => Promise<CloneSubject>,
-  createMergeSubject: () => Promise<MergeSubject>,
-): void {
+/** The subjects every group of rules is run on, each made fresh per call. */
+export interface ContractSubjects {
+  repositories: () => Promise<ContractSubject>
+  checkout: () => Promise<CheckoutSubject>
+  clone: () => Promise<CloneSubject>
+  merge: () => Promise<MergeSubject>
+}
+
+function describeMergingRules(name: string, createMergeSubject: () => Promise<MergeSubject>): void {
   describe(`${name} follows the GitDataSource contract for merging`, () => {
     const checkedOut = async ({ source, repoId }: MergeSubject) =>
       (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch!
@@ -178,7 +180,9 @@ export function describeGitDataSourceContract(
       await expect(source.previewMerge('no-such-repo', 'main')).rejects.toThrow('Unknown repository')
     })
   })
+}
 
+function describeCloneRules(name: string, createCloneSubject: () => Promise<CloneSubject>): void {
   describe(`${name} follows the GitDataSource contract for clone`, () => {
     const listedNames = async (source: GitDataSource) => (await source.listRepositories()).map((repo) => repo.name)
 
@@ -222,7 +226,9 @@ export function describeGitDataSourceContract(
       await expect(source.cancelClone()).resolves.toBeUndefined()
     })
   })
+}
 
+function describeCheckoutRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for checkout`, () => {
     const currentBranchOf = async ({ source, repoId }: CheckoutSubject) =>
       (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch
@@ -273,7 +279,9 @@ export function describeGitDataSourceContract(
       expect(await currentBranchOf(subject)).toBe(subject.otherLocal)
     })
   })
+}
 
+function describeCreatingBranchRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for creating a branch`, () => {
     const currentBranchOf = async ({ source, repoId }: CheckoutSubject) =>
       (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch
@@ -347,7 +355,9 @@ export function describeGitDataSourceContract(
       expect(await branchesOf(subject)).toEqual(before)
     })
   })
+}
 
+function describeDeletingBranchRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for deleting a branch`, () => {
     const currentBranchOf = async ({ source, repoId }: CheckoutSubject) =>
       (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch!
@@ -459,7 +469,9 @@ export function describeGitDataSourceContract(
       expect(await branchesOf(subject)).toEqual(before)
     })
   })
+}
 
+function describeRemotesRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for fetch, pull and push`, () => {
     const repositoryOf = async ({ source, repoId }: CheckoutSubject) =>
       (await source.listRepositories()).find((repo) => repo.id === repoId)!
@@ -549,7 +561,9 @@ export function describeGitDataSourceContract(
       await expect(source.push('no-such-repository', 'main')).rejects.toThrow()
     })
   })
+}
 
+function describeReadingRules(name: string, createSubject: () => Promise<ContractSubject>): void {
   describe(`${name} follows the GitDataSource contract`, () => {
     async function eachRepository(check: (source: GitDataSource, repo: Repository) => Promise<void>) {
       const { source } = await createSubject()
@@ -825,6 +839,35 @@ export function describeGitDataSourceContract(
       await expect(source.compareFiles(inRepository('no-such-repository', null, 'a'), onBranch)).rejects.toThrow()
     })
   })
+}
+
+/**
+ * The groups of rules, by name. A data source runs every group: the mock in one file, real git spread over
+ * several (so that its slow groups run side by side), each file naming the groups it runs.
+ */
+export const CONTRACT_GROUPS = {
+  merging: (name: string, subjects: ContractSubjects) => describeMergingRules(name, subjects.merge),
+  clone: (name: string, subjects: ContractSubjects) => describeCloneRules(name, subjects.clone),
+  checkout: (name: string, subjects: ContractSubjects) => describeCheckoutRules(name, subjects.checkout),
+  creatingBranch: (name: string, subjects: ContractSubjects) => describeCreatingBranchRules(name, subjects.checkout),
+  deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
+  remotes: (name: string, subjects: ContractSubjects) => describeRemotesRules(name, subjects.checkout),
+  reading: (name: string, subjects: ContractSubjects) => describeReadingRules(name, subjects.repositories),
+} as const
+
+export type ContractGroup = keyof typeof CONTRACT_GROUPS
+
+/** Every group's name, in the order they run. */
+export const ALL_CONTRACT_GROUPS = Object.keys(CONTRACT_GROUPS) as ContractGroup[]
+
+/** Runs these groups of the contract on `name`. */
+export function describeContractGroups(name: string, subjects: ContractSubjects, groups: readonly ContractGroup[]): void {
+  for (const group of groups) CONTRACT_GROUPS[group](name, subjects)
+}
+
+/** Runs the whole contract on `name`. */
+export function describeGitDataSourceContract(name: string, subjects: ContractSubjects): void {
+  describeContractGroups(name, subjects, ALL_CONTRACT_GROUPS)
 }
 
 function isIsoTimestamp(value: string): boolean {

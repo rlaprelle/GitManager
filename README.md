@@ -79,6 +79,7 @@ npm run test:watch     # the same tests, run again as files change
 npm run test:coverage  # the same tests with coverage; fails below 99%, and writes a report to coverage/
 npm run test:e2e       # acceptance tests that drive the UI in a real browser (Playwright)
 npm run test:e2e:app   # builds the desktop app, then drives it with Playwright's Electron support
+npm run test:affected  # only the tests a change since origin/dev can affect, in all three suites (pass another base after --)
 npm run typecheck      # vue-tsc across app, Electron code, tests and config
 npm run build          # type-check, then a browser build into dist/
 npm run build:app      # type-check, then a desktop build into out/
@@ -88,9 +89,23 @@ npm run icon           # regenerate build/icon.ico after editing build/icon.svg 
 
 - **Before your first e2e run:** run `npx playwright install chromium` once to download the test browser.
 - **Test server port:** the e2e tests start their own server on port 4317, so they don't interfere with a dev server you already have running.
+- **While you work, run the affected tests.** `npm run test:affected` prints the files changed since your branch left `origin/dev`, why each counts, and what that leads to: the unit tests that import them (Vitest's `--changed`), and the acceptance spec files of the areas they belong to (a map in `scripts/affectedTests.ts`; each suite has a spec file per area, `e2e/<area>.spec.ts` and `e2e-electron/<area>.spec.ts`). A changed file the map has no area for, such as `App.vue`, the composable or the styles, runs the whole of each suite it could reach, and a config or `package.json` runs everything. It can't see effects outside the map, such as a style change that breaks a layout check filed under another area: that is what running all four checks before a pull request is for.
+- **The desktop tests keep off your screen.** Each test's app runs with its window never shown (`GIT_MANAGER_HIDDEN_WINDOW=1`, which only an unpackaged run obeys), so you can go on working while they run: nothing appears, takes the focus, or catches what you type. The spec files run on four workers locally and one at a time on CI. To watch a test, show its window and run it alone: `$env:GIT_MANAGER_HIDDEN_WINDOW='0'; npx playwright test -c playwright.electron.config.ts --workers 1 -g "<title>"`. The one thing a run still shares with you is the Windows clipboard, which one test writes and reads back.
 - **Works offline.** Fonts (Inter and JetBrains Mono) ship with the app, and a Content-Security-Policy lets the page load only its own files. The installer includes the fonts' licences in `resources\licenses`.
 - **The installer is unsigned.** Windows SmartScreen warns about a downloaded copy ("Windows protected your PC" → **More info** → **Run anyway**). It installs for the current user only and needs no admin rights.
 - **Updates itself.** The installed app checks this repository's [Releases](https://github.com/rlaprelle/GitManager/releases) when it starts and every 4 hours, downloads a newer version in the background, and offers **Restart now** in the status bar. An update you don't restart for installs when you quit. Development runs never check.
+
+### Checking that a change to the tests loses nothing
+
+When you move, split or speed up tests, compare a recording of the suites before and after the change. A test may move to another file under the same titles; a test that is gone, or a statement, branch or function that was covered and isn't any more, is a loss. They are compared one by one, not by percentage, so a loss in one file can't hide behind a gain in another. Record each run into a folder of its own:
+
+```powershell
+npx vitest run --coverage --coverage.reportsDirectory=<folder>/coverage --reporter=default --reporter=json --outputFile.json=<folder>/unit.json
+npx playwright test --list --reporter=json > <folder>/browser.json
+npx playwright test -c playwright.electron.config.ts --list --reporter=json > <folder>/desktop.json
+```
+
+Then `node scripts/compare-runs.ts <folder before> <folder after>` lists what was lost, and fails if anything was. It compares only the suites both folders recorded, and fails too when they recorded none in common (a misspelt folder reads as an empty run). Record both runs in the same checkout: files are matched by their path inside it. Statements are matched by where they are in the file, so a source file the change edits shows up as lost wherever its lines moved: check that one's own coverage in the run after instead.
 
 ### Cutting a release
 
