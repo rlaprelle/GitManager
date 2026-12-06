@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { StoppableProcess } from '../processTree'
-import { GitError, GitOutputTooLarge, type Stopping, runGit, runGitBytes } from '../runGit'
+import { GitDidntStop, GitError, GitOutputTooLarge, type Stopping, runGit, runGitBytes } from '../runGit'
 
 // `git hash-object --stdin` waits for its input to end, which never comes: a command that runs until stopped.
 const WAITS_FOREVER = ['hash-object', '--stdin']
@@ -27,9 +27,30 @@ describe('runGit stopping a command', () => {
     // A background sleep inherits git's output and outlives git: what a process that escaped
     // taskkill /T does. Killing git alone makes that happen on every platform.
     const STILL_RUNNING = ['-c', 'alias.hold=!(sleep 30 &); sleep 30', 'hold']
-    const ALREADY_EXITED = ['-c', 'alias.leave=!(sleep 30 &)', 'leave']
+    // Its last word, `finished`, says git is about to exit.
+    const FINISHES_LEAVING_OUTPUT_HELD = ['-c', 'alias.leave=!(sleep 30 &); echo finished >&2', 'leave']
+    const FAILS_LEAVING_OUTPUT_HELD = ['-c', 'alias.fail=!(sleep 30 &); echo "fatal: it went wrong" >&2; echo finished >&2; exit 3', 'fail']
     const stopGitOnly: Stopping = { stop: (child) => void child.kill(), exitWaitMs: 5_000 }
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    /**
+     * Starts git, and aborts once it has said `finished` and had time to exit (a fixed wait from the start
+     * would be too short on a busy machine). Says whether git had exited when the stop came, since the test
+     * means nothing if it hadn't.
+     */
+    async function abortOnceFinished(args: string[]): Promise<{ running: Promise<string>; hadExited: boolean; aborted: number }> {
+      const stop = new AbortController()
+      let hadExited = false
+      const stopping: Stopping = { stop: (child) => void (hadExited = child.exitCode !== null || child.signalCode !== null), exitWaitMs: 300 }
+      let heard = ''
+      const running = runGit(tmpdir(), args, { signal: stop.signal, onStderr: (chunk) => (heard += chunk) }, stopping)
+      running.catch(() => {})
+      await vi.waitFor(() => expect(heard).toContain('finished'), { timeout: 30_000, interval: 50 })
+      await wait(500)
+      const aborted = Date.now()
+      stop.abort()
+      return { running, hadExited, aborted }
+    }
 
     async function abortAfter(args: string[], waitMs: number, stopping: Stopping): Promise<number> {
       const stop = new AbortController()
@@ -46,8 +67,18 @@ describe('runGit stopping a command', () => {
       expect(await abortAfter(STILL_RUNNING, 500, stopGitOnly)).toBeLessThan(10_000)
     }, 60_000)
 
-    it('settles when aborted after git had already exited', async () => {
-      expect(await abortAfter(ALREADY_EXITED, 1_000, stopGitOnly)).toBeLessThan(10_000)
+    // Cancel pressed just as git finished: what git did stands (a clone that is whole isn't thrown away).
+    it('settles with git’s own result when aborted after git had finished, letting go of its output once the wait is over', async () => {
+      const { running, hadExited, aborted } = await abortOnceFinished(FINISHES_LEAVING_OUTPUT_HELD)
+      expect(hadExited, 'git had exited before the abort').toBe(true)
+      await expect(running).resolves.toBe('')
+      expect(Date.now() - aborted).toBeLessThan(5_000)
+    }, 60_000)
+
+    it('rejects with git’s own failure when aborted after git had failed by itself', async () => {
+      const { running, hadExited } = await abortOnceFinished(FAILS_LEAVING_OUTPUT_HELD)
+      expect(hadExited, 'git had exited before the abort').toBe(true)
+      await expect(running).rejects.toThrow('it went wrong')
     }, 60_000)
   })
 
@@ -56,12 +87,18 @@ describe('runGit stopping a command', () => {
     const stop = new AbortController()
     const running = runGit(tmpdir(), WAITS_FOREVER, { signal: stop.signal }, { stop: (child) => void (stray = child), exitWaitMs: 300 })
     running.catch(() => {})
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    const aborted = Date.now()
-    stop.abort()
-    await expect(running).rejects.toThrow('Git didn’t stop when asked')
-    expect(Date.now() - aborted).toBeLessThan(5_000)
-    stray?.kill()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      const aborted = Date.now()
+      stop.abort()
+      await expect(running).rejects.toThrow('Git didn’t stop when asked')
+      await expect(running).rejects.toBeInstanceOf(GitDidntStop)
+      expect(Date.now() - aborted).toBeLessThan(5_000)
+    } finally {
+      // Never left running, whatever failed above: aborting is what hands this test git.
+      if (!stop.signal.aborted) stop.abort()
+      stray?.kill()
+    }
   }, 60_000)
 
   it('lets go of its signal once git has finished: aborting it later stops nothing', async () => {

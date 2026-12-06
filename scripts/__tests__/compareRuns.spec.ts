@@ -42,9 +42,16 @@ describe('reading the test names', () => {
   it('names a unit test by its describe titles and its own, and says whether it passed', () => {
     const tests = vitestTests(vitest([['git', 'cloning'], 'clones'], [[], 'top level', 'failed']))
     expect([...tests]).toEqual([
-      ['git > cloning > clones', true],
-      ['top level', false],
+      ['git > cloning > clones', { runs: 1, passed: 1 }],
+      ['top level', { runs: 1, passed: 0 }],
     ])
+  })
+
+  it('counts the tests that share a name, and how many of them passed', () => {
+    const tests = vitestTests({
+      testResults: [vitest([['a'], 'x']).testResults[0]!, vitest([['a'], 'x', 'failed']).testResults[0]!],
+    })
+    expect(tests.get('a > x')).toEqual({ runs: 2, passed: 1 })
   })
 
   it('names a Playwright test by its describe titles, leaving out the file', () => {
@@ -57,7 +64,7 @@ describe('reading the test names', () => {
         },
       ],
     }
-    expect([...playwrightTests(report)]).toEqual(['at the top', 'merging > completes', 'empty > inner > deep'])
+    expect([...playwrightTests(report).keys()]).toEqual(['at the top', 'merging > completes', 'empty > inner > deep'])
   })
 
   it('reads a Playwright report with no suites as no tests', () => {
@@ -84,6 +91,27 @@ describe('finding lost tests', () => {
     const before: PlaywrightReport = { suites: [{ title: 'f', specs: [{ title: 'one' }, { title: 'two' }] }] }
     const after: PlaywrightReport = { suites: [{ title: 'g', specs: [{ title: 'two' }] }] }
     expect(lostPlaywrightTests(before, after)).toEqual(['one'])
+  })
+
+  // Splitting a spec into files is when two files are most likely to share a test's name.
+  describe('tests in different files that share a name', () => {
+    const twoFiles = (...files: string[][]): PlaywrightReport => ({
+      suites: files.map((titles, index) => ({ title: `f${index}.spec.ts`, specs: titles.map((title) => ({ title })) })),
+    })
+    const unitFiles = (...files: VitestReport[]): VitestReport => ({ testResults: files.flatMap((file) => file.testResults) })
+
+    it('names a Playwright test once for each of them that is gone', () => {
+      expect(lostPlaywrightTests(twoFiles(['opens'], ['opens']), twoFiles(['opens'], []))).toEqual(['opens'])
+      expect(lostPlaywrightTests(twoFiles(['opens'], ['opens']), twoFiles([], []))).toEqual(['opens', 'opens'])
+      expect(lostPlaywrightTests(twoFiles(['opens'], ['opens']), twoFiles(['opens', 'opens'], []))).toEqual([])
+    })
+
+    it('names a unit test that is gone, or that fails now, even when another of its name passes', () => {
+      const both = unitFiles(vitest([['a'], 'x']), vitest([['a'], 'x']))
+      expect(lostUnitTests(both, vitest([['a'], 'x']))).toEqual(['a > x'])
+      expect(lostUnitTests(both, unitFiles(vitest([['a'], 'x']), vitest([['a'], 'x', 'failed'])))).toEqual(['a > x'])
+      expect(lostUnitTests(both, unitFiles(vitest([['b'], 'moved']), vitest([['a'], 'x'], [['a'], 'x'])))).toEqual([])
+    })
   })
 })
 

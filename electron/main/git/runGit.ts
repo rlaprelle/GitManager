@@ -31,6 +31,18 @@ export class GitOutputTooLarge extends GitError {
   }
 }
 
+/**
+ * An aborted call's git was asked to stop and still hadn't exited `Stopping.exitWaitMs` later. It may still be
+ * running, and writing: a caller that would tidy up after it can't know it has finished.
+ */
+export class GitDidntStop extends GitError {
+  override name = 'GitDidntStop'
+
+  constructor() {
+    super('Git didn’t stop when asked')
+  }
+}
+
 /** Node's code for a child process that wrote more than `maxBuffer`, which it then stops. */
 const OUTPUT_TOO_LARGE = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
 
@@ -44,7 +56,9 @@ export interface RunGitOptions {
   /**
    * Aborting stops git and everything it started (a transfer's helpers, ssh). The call rejects once git
    * itself has exited, without waiting for what it started: on Windows a process can escape the stop
-   * and hold git's output open. If git hasn't exited `STOPPING.exitWaitMs` after the stop, it rejects anyway.
+   * and hold git's output open. If git hasn't exited `STOPPING.exitWaitMs` after the stop, it rejects
+   * with GitDidntStop. An abort that comes after git has finished by itself changes nothing: the call
+   * settles with git's own result.
    */
   signal?: AbortSignal
   /** Extra environment for this command only (a merge builds its tree in a private index: GIT_INDEX_FILE). */
@@ -95,9 +109,8 @@ export interface Stopping {
 
 export const STOPPING: Stopping = { stop: (child) => stopProcessTree(child), exitWaitMs: 5_000 }
 
-/** Why an aborted call rejects: git was stopped, or never stopped and was given up on. */
+/** Why an aborted call rejects once git has exited after the stop (GitDidntStop when it never does). */
 const STOPPED = 'Git was stopped'
-const DIDNT_STOP = 'Git didn’t stop when asked'
 
 /**
  * Runs the installed git with an argument list (no shell) in `cwd`, resolving with its stdout.
@@ -137,20 +150,34 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
 
 /**
  * Rejects an aborted call once git itself has exited, letting go of its pipes so that nothing it started
- * can hold the call open; or, if git hasn't exited after `exitWaitMs`, rejects anyway.
+ * can hold the call open; or, if git hasn't exited after `exitWaitMs`, rejects with GitDidntStop.
  */
 function settleWhenStopped(child: ChildProcess, exitWaitMs: number, reject: (reason: GitError) => void): void {
-  const settle = (message: string) => {
+  const letGoOfOutput = () => {
     for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.destroy()
-    reject(new GitError(message))
   }
-  if (child.exitCode !== null || child.signalCode !== null) return settle(STOPPED)
-  const giveUp = setTimeout(() => settle(DIDNT_STOP), exitWaitMs)
+  if (child.exitCode !== null || child.signalCode !== null) return letGitsOwnResultStand(child, exitWaitMs, letGoOfOutput)
+  const giveUp = setTimeout(() => {
+    letGoOfOutput()
+    reject(new GitDidntStop())
+  }, exitWaitMs)
   giveUp.unref()
   child.once('exit', () => {
     clearTimeout(giveUp)
-    settle(STOPPED)
+    letGoOfOutput()
+    reject(new GitError(STOPPED))
   })
+}
+
+/**
+ * Git had finished by itself before the stop: only its output was still to arrive. execFile's callback
+ * settles the call with git's own result once the output ends; if something git started still holds it
+ * after `exitWaitMs`, letting go of it ends it. By then git's own output has long been read.
+ */
+function letGitsOwnResultStand(child: ChildProcess, exitWaitMs: number, letGoOfOutput: () => void): void {
+  const giveUp = setTimeout(letGoOfOutput, exitWaitMs)
+  giveUp.unref()
+  child.once('close', () => clearTimeout(giveUp))
 }
 
 /** Runs git like runGit, resolving with stdout as bytes: file contents, which may be binary. */

@@ -96,6 +96,14 @@ export function cloneCancelledLeavingFiles(destination: string): string {
   return `${LEFT_FILES}some files it made in ${destination} couldn’t be removed; delete them yourself`
 }
 
+/**
+ * What a cancelled clone rejects with when git didn't stop in time: nothing was removed, since git may still
+ * be writing (and on Windows holds what it writes), so the user waits for it before deleting. Still a cancel.
+ */
+export function cloneCancelledGitStillRunning(destination: string): string {
+  return `${LEFT_FILES}git didn’t stop in time; once it has finished, delete what it made in ${destination}`
+}
+
 /** Whether a clone's rejection means it was cancelled, whether or not it left files behind. */
 export function isCloneCancelled(reason: string): boolean {
   return reason === CLONE_CANCELLED || reason.startsWith(LEFT_FILES)

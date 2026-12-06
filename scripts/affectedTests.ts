@@ -34,7 +34,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/BranchList.vue': ['branches', 'remote'],
   'src/components/NewBranchDialog.vue': ['branches'],
   'src/components/DeleteBranchDialog.vue': ['branches'],
-  'src/components/ConfirmDialog.vue': ['branches'],
+  'src/components/ConfirmDialog.vue': ['branches', 'merge', 'history'],
   'src/components/RefBadge.vue': ['branches', 'history'],
   'src/composables/deleteFlow.ts': ['branches'],
   'src/lib/checkout.ts': ['branches'],
@@ -84,7 +84,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/PaneDivider.vue': ['layout'],
   'src/composables/usePaneSizes.ts': ['layout'],
   'src/lib/paneLayout.ts': ['layout'],
-  'src/components/AppHeader.vue': ['layout', 'remote', 'merge', 'branches'],
+  'src/components/AppHeader.vue': ['layout', 'remote', 'merge', 'branches', 'repositories', 'app'],
 
   'src/components/MergeDialog.vue': ['merge'],
   'src/components/merge/': ['merge'],
@@ -122,11 +122,20 @@ const NO_ACCEPTANCE_TESTS = ['docs/', '.github/', 'scripts/', '.claude/', '.giti
 
 export type SuiteChoice = { kind: 'none' } | { kind: 'all' } | { kind: 'files'; files: string[] }
 
+/**
+ * The unit test that checks the map against the repository: every path it names is there, every spec file has
+ * an area. It reads the folders rather than importing them, so `vitest --changed` can't find it for the
+ * changes that can break it.
+ */
+export const MAP_TEST = 'scripts/__tests__/affectedTests.spec.ts'
+
 export interface AffectedTests {
   /** 'files' is never used here: Vitest chooses from the import graph. */
   unit: { kind: 'none' } | { kind: 'all' } | { kind: 'changed' }
   browser: SuiteChoice
   desktop: SuiteChoice
+  /** Whether to run MAP_TEST as well: a spec file changed, or a file the map names was deleted (or renamed). */
+  mapTest: boolean
   /** Why, a line for each changed file. */
   reasons: string[]
 }
@@ -145,6 +154,7 @@ export function areaOfSpec(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1).split('.')[0]!
 }
 
+const isAcceptanceSpec = (path: string) => /^(e2e|e2e-electron)\/[^/]+\.spec\.ts$/.test(path)
 const isUnitTest = (path: string) => /\/__tests__\//.test(path)
 const isTestedCode = (path: string) => /^(src|electron|scripts|config)\//.test(path)
 
@@ -160,8 +170,9 @@ interface Reach {
 
 function reachOf(path: string): Reach {
   if (startsWithAny(path, EVERYTHING)) return { everything: true, why: 'a config or the packages: every test' }
-  if (path.startsWith('e2e/') && path.endsWith('.spec.ts')) return { browser: path, why: 'a browser spec: that file' }
-  if (path.startsWith('e2e-electron/') && path.endsWith('.spec.ts')) return { desktop: path, why: 'a desktop spec: that file' }
+  if (isAcceptanceSpec(path)) {
+    return path.startsWith('e2e/') ? { browser: path, why: 'a browser spec: that file' } : { desktop: path, why: 'a desktop spec: that file' }
+  }
   const wholeBrowser = startsWithAny(path, WHOLE_BROWSER_SUITE)
   const wholeDesktop = startsWithAny(path, WHOLE_DESKTOP_SUITE)
   if (wholeBrowser || wholeDesktop) {
@@ -212,16 +223,26 @@ function suiteChoice(asks: ('all' | readonly Area[] | string)[], specs: readonly
 
 /**
  * The tests these changed files can affect. `browserSpecs` and `desktopSpecs` are the spec files there are
- * now (paths from the repository's root, with '/'), so a deleted spec is never asked for.
+ * now (paths from the repository's root, with '/'), so a deleted spec is never asked for. `deleted` are the
+ * changed files that are gone (a renamed file's old name among them).
  */
-export function affectedTests(changed: readonly string[], browserSpecs: readonly string[], desktopSpecs: readonly string[]): AffectedTests {
+export function affectedTests(
+  changed: readonly string[],
+  browserSpecs: readonly string[],
+  desktopSpecs: readonly string[],
+  deleted: readonly string[] = [],
+): AffectedTests {
   const reaches = changed.map((path) => ({ path, reach: reachOf(path) }))
   const asks = (suite: 'browser' | 'desktop') =>
     reaches.flatMap(({ reach }) => (reach.everything ? ['all' as const] : reach[suite] === undefined ? [] : [reach[suite]!]))
+  const unit = unitChoice(reaches.map(({ reach }) => (reach.everything ? 'all' : reach.unit)))
+  const canBreakTheMap = changed.some(isAcceptanceSpec) || deleted.some((path) => areasOf(path) !== null)
   return {
-    unit: unitChoice(reaches.map(({ reach }) => (reach.everything ? 'all' : reach.unit))),
+    unit,
     browser: suiteChoice(asks('browser'), browserSpecs),
     desktop: suiteChoice(asks('desktop'), desktopSpecs),
+    // Every unit test already includes it.
+    mapTest: canBreakTheMap && unit.kind !== 'all',
     reasons: reaches.map(({ path, reach }) => `${path}: ${reach.why}`),
   }
 }
@@ -231,6 +252,7 @@ export function commandsFor(tests: AffectedTests, base: string): string[] {
   const commands: string[] = []
   if (tests.unit.kind === 'all') commands.push('npx vitest run')
   if (tests.unit.kind === 'changed') commands.push(`npx vitest run --changed ${base} --passWithNoTests`)
+  if (tests.mapTest) commands.push(`npx vitest run ${MAP_TEST}`)
   const files = (choice: SuiteChoice) => (choice.kind === 'files' ? ` ${choice.files.join(' ')}` : '')
   if (tests.browser.kind !== 'none') commands.push(`npx playwright test${files(tests.browser)}`)
   if (tests.desktop.kind !== 'none') {
@@ -254,6 +276,7 @@ export function describeAffectedTests(tests: AffectedTests, base: string): strin
     ...tests.reasons.map((reason) => `  ${reason}`),
     'Running:',
     `  unit tests: ${describeChoice(tests.unit)}`,
+    ...(tests.mapTest ? [`  the map's own test (a spec file changed, or a file the map names went): ${MAP_TEST}`] : []),
     `  browser acceptance tests: ${describeChoice(tests.browser)}`,
     `  desktop acceptance tests: ${describeChoice(tests.desktop)}`,
   ].join('\n')
@@ -274,12 +297,15 @@ const lines = (text: string) => text.split('\n').map((line) => line.trim()).filt
 
 /**
  * The files changed since the branch left `base`: committed, staged, unstaged and new, with '/' between
- * folders as git writes them.
+ * folders as git writes them; and which of them are gone. A rename counts as the old name gone and the
+ * new one added, so the old name's tests run too.
  */
-export function changedSince(host: AffectedTestsHost, base: string): { from: string; files: string[] } {
+export function changedSince(host: AffectedTestsHost, base: string): { from: string; files: string[]; deleted: string[] } {
   const from = host.git(['merge-base', 'HEAD', base]).trim()
-  const files = [...lines(host.git(['diff', '--name-only', from])), ...lines(host.git(['ls-files', '--others', '--exclude-standard']))]
-  return { from, files: [...new Set(files)].sort() }
+  const diff = ['diff', '--name-only', '--no-renames']
+  const files = [...lines(host.git([...diff, from])), ...lines(host.git(['ls-files', '--others', '--exclude-standard']))]
+  const deleted = lines(host.git([...diff, '--diff-filter=D', from]))
+  return { from, files: [...new Set(files)].sort(), deleted: deleted.sort() }
 }
 
 const specsIn = (host: AffectedTestsHost, folder: string) =>
@@ -291,8 +317,8 @@ const specsIn = (host: AffectedTestsHost, folder: string) =>
 
 /** `npm run test:affected [-- <base>]` (origin/dev unless named): works out the tests, says why, and runs them, stopping at the first that fails. */
 export function runAffectedTests(host: AffectedTestsHost, base = 'origin/dev'): number {
-  const { from, files } = changedSince(host, base)
-  const tests = affectedTests(files, specsIn(host, 'e2e'), specsIn(host, 'e2e-electron'))
+  const { from, files, deleted } = changedSince(host, base)
+  const tests = affectedTests(files, specsIn(host, 'e2e'), specsIn(host, 'e2e-electron'), deleted)
   host.print(describeAffectedTests(tests, base))
   for (const command of commandsFor(tests, from)) {
     host.print(`> ${command}`)

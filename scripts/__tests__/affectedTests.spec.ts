@@ -6,6 +6,7 @@ import {
   AREAS,
   AREA_MAP,
   type AffectedTestsHost,
+  MAP_TEST,
   affectedTests,
   areaOfSpec,
   changedSince,
@@ -21,7 +22,7 @@ const choose = (...changed: string[]) => affectedTests(changed, BROWSER, DESKTOP
 
 describe('choosing the tests a change can affect', () => {
   it('runs nothing when nothing changed', () => {
-    expect(choose()).toEqual({ unit: { kind: 'none' }, browser: { kind: 'none' }, desktop: { kind: 'none' }, reasons: [] })
+    expect(choose()).toEqual({ unit: { kind: 'none' }, browser: { kind: 'none' }, desktop: { kind: 'none' }, mapTest: false, reasons: [] })
   })
 
   it('runs an area’s files in both suites, with what imports the file, for a change on screen', () => {
@@ -88,6 +89,21 @@ describe('choosing the tests a change can affect', () => {
     expect(choose('e2e/deleted.spec.ts').browser).toEqual({ kind: 'none' })
   })
 
+  // It reads the spec folders and checks the mapped paths exist: nothing it imports changed, so Vitest wouldn't find it.
+  it('runs the map’s own test when a spec file changes, or a file the map names is gone', () => {
+    expect(choose('e2e/history.spec.ts').mapTest).toBe(true)
+    expect(choose('e2e-electron/stash.spec.ts').mapTest).toBe(true)
+    expect(affectedTests(['src/lib/clone.ts'], BROWSER, DESKTOP, ['src/lib/clone.ts']).mapTest).toBe(true)
+    expect(affectedTests(['src/components/merge/MergeResolver.vue'], BROWSER, DESKTOP, ['src/components/merge/MergeResolver.vue']).mapTest).toBe(true)
+  })
+
+  it('leaves the map’s own test to Vitest for a file the map names that is still there, a file it doesn’t name, or every unit test', () => {
+    expect(choose('src/lib/clone.ts').mapTest).toBe(false)
+    expect(affectedTests(['src/App.vue'], BROWSER, DESKTOP, ['src/App.vue']).mapTest).toBe(false)
+    expect(choose('e2e/history.spec.ts', 'package.json').mapTest).toBe(false)
+    expect(choose('e2e/support/pageChecks.ts').mapTest).toBe(false)
+  })
+
   it('runs the whole of each suite whose shared helpers changed', () => {
     expect(choose('e2e/support/pageChecks.ts')).toMatchObject({ unit: { kind: 'none' }, browser: { kind: 'all' }, desktop: { kind: 'all' } })
     expect(choose('e2e-electron/support/desktopApp.ts')).toMatchObject({ browser: { kind: 'none' }, desktop: { kind: 'all' } })
@@ -146,6 +162,10 @@ describe('the map against the repository as it is', () => {
       // ChangedFileList's keys: through thousands of rows (e2e/diff.spec), a commit's files (app.spec), the history (uncommitted.spec).
       'src/composables/useListKeys.ts': ['diff', 'app', 'uncommitted'],
       'src/lib/listKeys.ts': ['diff', 'app', 'uncommitted'],
+      // App.vue's other questions: Replace your saved merge, Discard this merge (merge.spec), Load more than N commits (e2e-electron/history.spec).
+      'src/components/ConfirmDialog.vue': ['merge', 'history'],
+      // The header's repository name (header-repo), checked by repositories.spec in both suites and e2e-electron/app.spec.
+      'src/components/AppHeader.vue': ['repositories', 'app'],
     }
     for (const [file, areas] of Object.entries(drivenBy)) expect(AREA_MAP[file], file).toEqual(expect.arrayContaining(areas))
   })
@@ -186,6 +206,12 @@ describe('the commands it runs', () => {
   it('runs nothing for nothing', () => {
     expect(commandsFor(choose('README.md'), 'abc123')).toEqual([])
   })
+
+  it('runs the map’s own test by name, after what Vitest finds by itself', () => {
+    const tests = affectedTests(['src/lib/clone.ts', 'e2e/branches.spec.ts'], BROWSER, DESKTOP, ['src/lib/clone.ts'])
+    expect(commandsFor(tests, 'abc123').slice(0, 2)).toEqual(['npx vitest run --changed abc123 --passWithNoTests', `npx vitest run ${MAP_TEST}`])
+    expect(commandsFor(choose('e2e/branches.spec.ts'), 'abc123')).toEqual([`npx vitest run ${MAP_TEST}`, 'npx playwright test e2e/branches.spec.ts'])
+  })
 })
 
 describe('what it prints first', () => {
@@ -211,18 +237,26 @@ describe('what it prints first', () => {
     )
   })
 
+  it('says when it runs the map’s own test, and only then', () => {
+    expect(describeAffectedTests(choose('e2e/branches.spec.ts'), 'dev').split('\n')).toContain(
+      `  the map's own test (a spec file changed, or a file the map names went): ${MAP_TEST}`,
+    )
+    expect(describeAffectedTests(choose('src/lib/merge.ts'), 'dev')).not.toContain(MAP_TEST)
+  })
+
   it('says when nothing has changed', () => {
     expect(describeAffectedTests(choose(), 'origin/dev')).toBe('Nothing has changed since origin/dev: no tests to run.')
   })
 })
 
 /** A host whose git knows these changes, whose folders hold these specs, and whose commands exit with these codes in turn. */
-function fakeHost(changes: { committed: string; untracked: string }, ...codes: (number | null)[]) {
+function fakeHost(changes: { committed: string; untracked: string; deleted?: string }, ...codes: (number | null)[]) {
   const printed: string[] = []
   const ran: string[] = []
   const host: AffectedTestsHost = {
     git: vi.fn((args: string[]) => {
       if (args[0] === 'merge-base') return 'abc123\n'
+      if (args.includes('--diff-filter=D')) return changes.deleted ?? ''
       if (args[0] === 'diff') return changes.committed
       return changes.untracked
     }),
@@ -237,12 +271,24 @@ function fakeHost(changes: { committed: string; untracked: string }, ...codes: (
 }
 
 describe('running it', () => {
-  it('finds what changed since the branch left the base: committed, staged, unstaged and new, once each', () => {
-    const { host } = fakeHost({ committed: 'src/b.ts\nsrc/a.ts\n', untracked: 'src/new.ts\nsrc/a.ts\n\n' })
-    expect(changedSince(host, 'origin/dev')).toEqual({ from: 'abc123', files: ['src/a.ts', 'src/b.ts', 'src/new.ts'] })
+  it('finds what changed since the branch left the base: committed, staged, unstaged and new, once each, and what is gone', () => {
+    const { host } = fakeHost({ committed: 'src/b.ts\nsrc/a.ts\nsrc/old.ts\n', untracked: 'src/new.ts\nsrc/a.ts\n\n', deleted: 'src/old.ts\n' })
+    expect(changedSince(host, 'origin/dev')).toEqual({
+      from: 'abc123',
+      files: ['src/a.ts', 'src/b.ts', 'src/new.ts', 'src/old.ts'],
+      deleted: ['src/old.ts'],
+    })
     expect(host.git).toHaveBeenCalledWith(['merge-base', 'HEAD', 'origin/dev'])
-    expect(host.git).toHaveBeenCalledWith(['diff', '--name-only', 'abc123'])
+    // Without renames, a renamed file is its old name gone and its new one added: the old name's tests run too.
+    expect(host.git).toHaveBeenCalledWith(['diff', '--name-only', '--no-renames', 'abc123'])
+    expect(host.git).toHaveBeenCalledWith(['diff', '--name-only', '--no-renames', '--diff-filter=D', 'abc123'])
     expect(host.git).toHaveBeenCalledWith(['ls-files', '--others', '--exclude-standard'])
+  })
+
+  it('runs the map’s own test for a file the map names that is gone', () => {
+    const { host, ran } = fakeHost({ committed: 'src/lib/clone.ts\n', untracked: '', deleted: 'src/lib/clone.ts\n' })
+    expect(runAffectedTests(host)).toBe(0)
+    expect(ran).toContain(`npx vitest run ${MAP_TEST}`)
   })
 
   it('prints its choice, then runs each command, from the merge base of origin/dev unless told another', () => {
