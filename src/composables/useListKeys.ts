@@ -130,8 +130,9 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
 
   /** Scrolls a row into sight, and puts the focus on it. */
   function show(event: KeyboardEvent, row: HTMLElement, index: number): void {
-    // The first row brings back what heads the list (its heading, the buttons beside it): showing the
-    // row alone would leave them scrolled out of sight, where the keys went down the list and came back.
+    // The first row brings back what heads it inside the scroller (Local above the branches, the count
+    // above the changed files): showing the row alone would leave that scrolled out of sight, where the
+    // keys went down the list and came back. A pane's own heading is outside the scroller and never goes.
     if (index === FIRST_ROW && scroller.value) scroller.value.scrollTop = 0
     // Scrolled only as far as it takes to show the row ("nearest"): a focus that scrolls by itself may
     // centre it, and the list would jump half a page each time the keys reached its edge.

@@ -15,6 +15,15 @@ function rows(wrapper: ReturnType<typeof mountList>) {
 }
 
 describe('RepositoryList', () => {
+  it('scrolls its rows under the heading, which keeps its buttons out of what scrolls', () => {
+    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', canClone: true } })
+    const scroller = wrapper.get('[role="grid"]').element.closest('.overflow-auto')
+    expect(scroller).not.toBeNull()
+    for (const fixed of ['h2', 'button[aria-label="Add repository"]', 'button[aria-label="Clone repository"]']) {
+      expect(scroller!.contains(wrapper.get(fixed).element), fixed).toBe(false)
+    }
+  })
+
   it('lists every repository with its path and current branch', () => {
     const [first] = rows(mountList())
     expect(rows(mountList())).toHaveLength(5)

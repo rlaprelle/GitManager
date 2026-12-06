@@ -32,6 +32,16 @@ const checkoutButtons = (wrapper: ReturnType<typeof mountList>) =>
   wrapper.findAll('button').filter((b) => ['Checkout', 'Switching…'].includes(b.text()))
 
 describe('BranchList', () => {
+  it('scrolls its rows under the heading, which keeps New branch out of what scrolls', () => {
+    const wrapper = mountList('main', { canCreateBranch: true })
+    const scroller = wrapper.get('[role="grid"]').element.closest('.overflow-auto')
+    expect(scroller).not.toBeNull()
+    for (const grid of wrapper.findAll('[role="grid"]')) expect(scroller!.contains(grid.element)).toBe(true)
+    for (const fixed of ['h2', 'button[aria-label="New branch…"]']) {
+      expect(scroller!.contains(wrapper.get(fixed).element), fixed).toBe(false)
+    }
+  })
+
   it('offers no Checkout when the host can’t switch branches', () => {
     expect(checkoutButtons(mountList('main', { canCheckout: false }))).toHaveLength(0)
     expect(checkoutButtons(mountList('origin/release/2.4', { canCheckout: false }))).toHaveLength(0)

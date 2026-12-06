@@ -183,7 +183,6 @@ const updateNotice = useUpdateNotice(props.updates)
 /** Date labels ('Today 11:42', '12 min ago') are formatted against this, so they stay right while the app is open. */
 const now = useNow()
 
-/** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
 /** The history's Uncommitted changes row, while the open repository has any. */
 const uncommittedRow = computed(() =>
   hasUncommitted.value ? { count: repository.value!.changedFileCount, lane: uncommittedLane(commits.value, currentBranch.value) } : null,
@@ -194,6 +193,7 @@ const uncommittedHeader = computed(() =>
   uncommittedSelected.value ? { count: repository.value?.changedFileCount ?? 0, head: headLabel.value } : null,
 )
 
+/** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
 const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMessage.value ?? '')))
 
 const canCheckout = computed(() => props.operations.includes('checkout'))
