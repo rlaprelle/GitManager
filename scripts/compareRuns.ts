@@ -4,7 +4,8 @@
 // two recorded runs (README, "Checking that a change to the tests loses nothing") and prints this.
 //
 // A test is known by its describe titles and its own title, not by its file: moving a test to another
-// file, under the same titles, loses nothing.
+// file, under the same titles, loses nothing. Tests in different files can share a name, so each name is
+// counted: dropping one of two tests with the same name loses one.
 
 /** The part of Vitest's JSON report read here. */
 export interface VitestReport {
@@ -61,7 +62,7 @@ export interface CoverageLoss {
 }
 
 export interface RunComparison {
-  /** Unit tests that are gone, or that passed before and don't now. */
+  /** Unit tests that are gone, or that passed before and don't now: a name once for each test of it lost. */
   unit: string[]
   browser: string[]
   desktop: string[]
@@ -70,38 +71,57 @@ export interface RunComparison {
 
 const TITLE_SEPARATOR = ' > '
 
-/** Every test's full name, with whether it passed. A name that occurs twice counts once. */
-export function vitestTests(report: VitestReport): Map<string, boolean> {
-  const tests = new Map<string, boolean>()
+/** The unit tests that have one name: how many ran, and how many of those passed. */
+export interface UnitTestsNamed {
+  runs: number
+  passed: number
+}
+
+const NONE_NAMED: UnitTestsNamed = { runs: 0, passed: 0 }
+
+/** Every test's full name, with how many tests have it and how many of those passed. */
+export function vitestTests(report: VitestReport): Map<string, UnitTestsNamed> {
+  const tests = new Map<string, UnitTestsNamed>()
   for (const file of report.testResults) {
     for (const test of file.assertionResults) {
-      tests.set([...test.ancestorTitles, test.title].join(TITLE_SEPARATOR), test.status === 'passed')
+      const name = [...test.ancestorTitles, test.title].join(TITLE_SEPARATOR)
+      const counted = tests.get(name) ?? NONE_NAMED
+      tests.set(name, { runs: counted.runs + 1, passed: counted.passed + (test.status === 'passed' ? 1 : 0) })
     }
   }
   return tests
 }
 
-/** Every test's full name. A file's own suite is its path, which is left out of the name. */
-export function playwrightTests(report: PlaywrightReport): Set<string> {
-  const tests = new Set<string>()
+/** Every test's full name, with how many tests have it. A file's own suite is its path, which is left out of the name. */
+export function playwrightTests(report: PlaywrightReport): Map<string, number> {
+  const tests = new Map<string, number>()
   const walk = (suite: PlaywrightSuite, titles: string[]) => {
-    for (const spec of suite.specs ?? []) tests.add([...titles, spec.title].join(TITLE_SEPARATOR))
+    for (const spec of suite.specs ?? []) {
+      const name = [...titles, spec.title].join(TITLE_SEPARATOR)
+      tests.set(name, (tests.get(name) ?? 0) + 1)
+    }
     for (const child of suite.suites ?? []) walk(child, [...titles, child.title])
   }
   for (const file of report.suites ?? []) walk(file, [])
   return tests
 }
 
+/** The name once for each test of that name that was lost. */
+const lostOfName = (name: string, lost: number) => Array.from({ length: Math.max(lost, 0) }, () => name)
+
+/** Unit tests that are gone, or that passed before and don't now: a name once for each test of it lost. */
 export function lostUnitTests(before: VitestReport, after: VitestReport): string[] {
   const now = vitestTests(after)
-  return [...vitestTests(before)]
-    .filter(([name, passed]) => !now.has(name) || (passed && !now.get(name)))
-    .map(([name]) => name)
+  return [...vitestTests(before)].flatMap(([name, was]) => {
+    const is = now.get(name) ?? NONE_NAMED
+    return lostOfName(name, Math.max(was.runs - is.runs, was.passed - is.passed))
+  })
 }
 
+/** Playwright tests that are gone: a name once for each test of it lost. */
 export function lostPlaywrightTests(before: PlaywrightReport, after: PlaywrightReport): string[] {
   const now = playwrightTests(after)
-  return [...playwrightTests(before)].filter((name) => !now.has(name))
+  return [...playwrightTests(before)].flatMap(([name, was]) => lostOfName(name, was - (now.get(name) ?? 0)))
 }
 
 const keyOf = ({ start, end }: Range) => `${start.line}:${start.column ?? ''}-${end.line}:${end.column ?? ''}`
