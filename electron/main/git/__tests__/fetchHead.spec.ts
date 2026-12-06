@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { lastFetchTime, preservingFetchHead } from '../fetchHead'
 import { type Fixtures, createFixtures, createScratchRepository, removeFixtures } from './fixtures'
 
-// What a fetch that really reaches a remote does to FETCH_HEAD is covered in GitCliDataSource.spec,
+// What a fetch that really reaches a remote does to FETCH_HEAD is covered in GitCliDataSource.remote.spec,
 // with a remote to fetch from. These are the cases where git never gets as far as writing it.
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })

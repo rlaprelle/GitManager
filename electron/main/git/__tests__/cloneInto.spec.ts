@@ -7,8 +7,9 @@ import { type ClonePlan, cancelledCloneError, cloneInto, planClone, removeLeftov
 import { GitError } from '../runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
 
-// Cloning for real, with progress, is in the data-source contract (GitCliDataSource.spec). These are
-// the checks before git runs, and what a clone leaves behind when it doesn't finish.
+// Cloning for real, with progress, is in the data-source contract (its clone group, run on real git by
+// GitCliDataSource.contract.spec), and cancelling one in GitCliDataSource.reading.spec. These are the
+// checks before git runs, and what a clone leaves behind when it doesn't finish.
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 

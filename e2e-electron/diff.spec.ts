@@ -80,7 +80,7 @@ test('summarises a large diff, says when one is too large for git’s output, an
   await expect(window.getByTestId('unified-diff').locator('[data-kind="add"]')).toHaveCount(2500)
 
   // Main answers as it does for a diff over git's 64 MB (proved with real git, at a small limit, in
-  // GitCliDataSource.spec), without this test writing 64 MB.
+  // GitCliDataSource.reading.spec), without this test writing 64 MB.
   await answerSlowly(IpcChannel.GetFileDiff, { ok: false, message: DIFF_TOO_LARGE }, 0)
   const rows = window.getByRole('listbox', { name: 'Changed files' }).getByRole('option')
   expect(await rows.count(), 'rows in the page').toBeLessThan(60)
