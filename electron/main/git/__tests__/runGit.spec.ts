@@ -3,7 +3,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GitError, GitOutputTooLarge, runGit, runGitBytes } from '../runGit'
+import type { StoppableProcess } from '../processTree'
+import { GitError, GitOutputTooLarge, type Stopping, runGit, runGitBytes } from '../runGit'
 
 // `git hash-object --stdin` waits for its input to end, which never comes: a command that runs until stopped.
 const WAITS_FOREVER = ['hash-object', '--stdin']
@@ -21,6 +22,47 @@ describe('runGit stopping a command', () => {
     stop.abort()
     await expect(runGit(tmpdir(), WAITS_FOREVER, { signal: stop.signal })).rejects.toThrow()
   }, 20_000)
+
+  describe('when something git started outlives it, holding its output', () => {
+    // A background sleep inherits git's output and outlives git: what a process that escaped
+    // taskkill /T does. Killing git alone makes that happen on every platform.
+    const STILL_RUNNING = ['-c', 'alias.hold=!(sleep 30 &); sleep 30', 'hold']
+    const ALREADY_EXITED = ['-c', 'alias.leave=!(sleep 30 &)', 'leave']
+    const stopGitOnly: Stopping = { stop: (child) => void child.kill(), exitWaitMs: 5_000 }
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    async function abortAfter(args: string[], waitMs: number, stopping: Stopping): Promise<number> {
+      const stop = new AbortController()
+      const running = runGit(tmpdir(), args, { signal: stop.signal }, stopping)
+      running.catch(() => {})
+      await wait(waitMs)
+      const aborted = Date.now()
+      stop.abort()
+      await expect(running).rejects.toThrow()
+      return Date.now() - aborted
+    }
+
+    it('settles once git has exited, without waiting for it', async () => {
+      expect(await abortAfter(STILL_RUNNING, 500, stopGitOnly)).toBeLessThan(10_000)
+    }, 60_000)
+
+    it('settles when aborted after git had already exited', async () => {
+      expect(await abortAfter(ALREADY_EXITED, 1_000, stopGitOnly)).toBeLessThan(10_000)
+    }, 60_000)
+  })
+
+  it('gives up on a git that doesn’t stop, once the wait is over', async () => {
+    let stray: StoppableProcess | undefined
+    const stop = new AbortController()
+    const running = runGit(tmpdir(), WAITS_FOREVER, { signal: stop.signal }, { stop: (child) => void (stray = child), exitWaitMs: 300 })
+    running.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const aborted = Date.now()
+    stop.abort()
+    await expect(running).rejects.toThrow('Git didn’t stop when asked')
+    expect(Date.now() - aborted).toBeLessThan(5_000)
+    stray?.kill()
+  }, 60_000)
 
   it('passes stderr on as it arrives', async () => {
     const heard: string[] = []

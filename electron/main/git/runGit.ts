@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process'
+import { type ChildProcess, execFile } from 'node:child_process'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
-import { stopProcessTree } from './processTree'
+import { type StoppableProcess, stopProcessTree } from './processTree'
 
 /** A git command failed; the message is git's own explanation, without its "fatal:" prefix. */
 export class GitError extends Error {
@@ -41,7 +41,11 @@ export interface RunGitOptions {
   network?: NetworkAccess
   /** Hears stderr as it arrives (clone's progress); the whole of it still comes with a failure. */
   onStderr?: (chunk: string) => void
-  /** Aborting stops git and everything it started (a transfer's helpers, ssh). The call then rejects. */
+  /**
+   * Aborting stops git and everything it started (a transfer's helpers, ssh). The call rejects once git
+   * itself has exited, without waiting for what it started: on Windows a process can escape the stop
+   * and hold git's output open. If git hasn't exited `STOPPING.exitWaitMs` after the stop, it rejects anyway.
+   */
   signal?: AbortSignal
   /** Extra environment for this command only (a merge builds its tree in a private index: GIT_INDEX_FILE). */
   env?: Record<string, string>
@@ -83,8 +87,23 @@ const ENVIRONMENT = {
 /** Commands that don't talk to a remote never need to sign in, so Git Credential Manager never shows a window for them. */
 const NO_SIGN_IN = { GCM_INTERACTIVE: 'never' }
 
-/** Runs the installed git with an argument list (no shell) in `cwd`, resolving with its stdout. */
-export function runGit(cwd: string, args: string[], options: RunGitOptions = {}): Promise<string> {
+/** How an aborted call stops git, and how long it then waits for git itself to exit before giving up on it. */
+export interface Stopping {
+  stop: (child: StoppableProcess) => void
+  exitWaitMs: number
+}
+
+export const STOPPING: Stopping = { stop: (child) => stopProcessTree(child), exitWaitMs: 5_000 }
+
+/** Why an aborted call rejects: git was stopped, or never stopped and was given up on. */
+const STOPPED = 'Git was stopped'
+const DIDNT_STOP = 'Git didn’t stop when asked'
+
+/**
+ * Runs the installed git with an argument list (no shell) in `cwd`, resolving with its stdout.
+ * `stopping` is a parameter so tests can stop git alone, or not at all, and wait less.
+ */
+export function runGit(cwd: string, args: string[], options: RunGitOptions = {}, stopping: Stopping = STOPPING): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
@@ -105,8 +124,30 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {})
       },
     )
     if (options.onStderr) child.stderr?.on('data', (chunk: string) => options.onStderr!(chunk))
-    if (options.signal?.aborted) stopProcessTree(child)
-    else options.signal?.addEventListener('abort', () => stopProcessTree(child), { once: true })
+    const stopAndSettle = () => {
+      stopping.stop(child)
+      settleWhenStopped(child, stopping.exitWaitMs, reject)
+    }
+    if (options.signal?.aborted) stopAndSettle()
+    else options.signal?.addEventListener('abort', stopAndSettle, { once: true })
+  })
+}
+
+/**
+ * Rejects an aborted call once git itself has exited, letting go of its pipes so that nothing it started
+ * can hold the call open; or, if git hasn't exited after `exitWaitMs`, rejects anyway.
+ */
+function settleWhenStopped(child: ChildProcess, exitWaitMs: number, reject: (reason: GitError) => void): void {
+  const settle = (message: string) => {
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.destroy()
+    reject(new GitError(message))
+  }
+  if (child.exitCode !== null || child.signalCode !== null) return settle(STOPPED)
+  const giveUp = setTimeout(() => settle(DIDNT_STOP), exitWaitMs)
+  giveUp.unref()
+  child.once('exit', () => {
+    clearTimeout(giveUp)
+    settle(STOPPED)
   })
 }
 
