@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { expiryJobDiff, reservationConfigDiff, sampleCompareDiff, skuLookupDiff } from '@/data/sampleDiffs'
+import { cloneCancelledLeavingFiles } from '@/lib/clone'
 import { invertHunks } from '@/lib/diff'
 import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
@@ -1392,6 +1393,19 @@ describe('useGitManager cloning', () => {
     expect(gm.status.value).toBe('Clone cancelled')
     expect(gm.cloneError.value).toBeNull()
     expect(gm.repositories.value.map((repo) => repo.name)).not.toContain('tools')
+  })
+
+  it('a cancel that left files behind warns, naming the folder, and is still no failure', async () => {
+    const { gm, source } = await cloningManager()
+    const leftovers = cloneCancelledLeavingFiles('C:\\dev\\tools')
+    source.cloneRepository = async () => {
+      throw new Error(leftovers)
+    }
+    await gm.cloneRepository(request)
+    expect(gm.status.value).toBe(leftovers)
+    expect(gm.cloneError.value).toBeNull()
+    expect(gm.cloneDialogOpen.value).toBe(true)
+    expect(gm.toasts.value).toMatchObject([{ kind: 'warning', message: leftovers }])
   })
 
   it('won’t close the dialog while its clone runs, and runs no other operation meanwhile', async () => {

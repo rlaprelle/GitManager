@@ -18,7 +18,7 @@ import type {
   UnfinishedOperation,
 } from '@/types/git'
 import { destinationOf, remotesToCheckOut } from '@/lib/checkout'
-import { CLONE_CANCELLED, cloneProgressLabel } from '@/lib/clone'
+import { CLONE_CANCELLED, cloneProgressLabel, isCloneCancelled } from '@/lib/clone'
 import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
@@ -997,8 +997,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       report.info(message)
     } catch (error) {
       const reason = errorMessage(error)
-      const cancelled = reason === CLONE_CANCELLED
-      if (cancelled) report.info(CLONE_CANCELLED)
+      const cancelled = isCloneCancelled(reason)
+      if (reason === CLONE_CANCELLED) report.info(CLONE_CANCELLED)
+      // Cancelled, but files it made are still there: the user has to delete them, so it stays on screen.
+      else if (cancelled) report.warn(reason)
       // The dialog stays open with the reason, and that is where the user is looking.
       else report.failure(`Failed: ${reason}`, { alreadyShown: true })
       cloneError.value = cancelled ? null : reason

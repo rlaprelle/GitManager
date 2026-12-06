@@ -11,6 +11,7 @@ import {
   switchToNewBranchInFixture,
 } from '../electron/main/git/__tests__/fixtures'
 import { IpcChannel } from '../electron/shared/channels'
+import { cloneCancelledLeavingFiles } from '../src/lib/clone'
 import {
   answerSlowly,
   closeApp,
@@ -86,6 +87,30 @@ test('Esc can’t push the Clone dialog aside while a clone runs, so a failure i
     await expect(dialog).toBeVisible()
     await expect(dialog.getByRole('alert')).toHaveText('made to fail for the test', { timeout: 10_000 })
     await expect(dialog.getByLabel('Repository URL')).toHaveValue('https://example.com/tools.git')
+  } finally {
+    await closeApp()
+    await rm(parent, { recursive: true, force: true })
+  }
+})
+
+test('a cancelled clone that couldn’t remove its files says where, as a warning that stays', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'git-manager-clone-'))
+  // What main answers when something the clone started still held a file after Cancel: no test machine
+  // can be relied on to hold one, so main's answer is swapped for it.
+  const leftovers = cloneCancelledLeavingFiles(join(parent, 'tools'))
+  try {
+    await launch([])
+    await answerSlowly(IpcChannel.CloneRepository, { ok: false, message: leftovers }, 500)
+    await folderPickerChooses(parent)
+    await window.getByRole('button', { name: 'Clone repository…' }).click()
+    const dialog = window.getByRole('dialog', { name: 'Clone a repository' })
+    await dialog.getByRole('button', { name: 'Browse…' }).click()
+    await dialog.getByLabel('Repository URL').fill('https://example.com/tools.git')
+    await dialog.getByRole('button', { name: 'Clone', exact: true }).click()
+
+    await expect(window.getByTestId('toasts').locator('[data-kind="warning"]')).toContainText(leftovers, { timeout: 10_000 })
+    await expect(status()).toHaveText(leftovers)
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
   } finally {
     await closeApp()
     await rm(parent, { recursive: true, force: true })
