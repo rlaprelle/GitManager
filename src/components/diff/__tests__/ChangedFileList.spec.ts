@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { FileChange } from '@/types/git'
+import type { FileChange, WorkingTreeChange } from '@/types/git'
 import { UNMEASURED_ROWS } from '@/lib/rowWindow'
 import ChangedFileList from '../ChangedFileList.vue'
 
@@ -24,7 +24,8 @@ describe('ChangedFileList', () => {
   it('counts the files and shows each with its status, name and folder', () => {
     const wrapper = mountList()
     expect(wrapper.get('h3').text()).toBe('4 files changed')
-    const parts = (row: ReturnType<typeof rows>[number]) => row.findAll('span > span, :scope > span:first-child').map((part) => part.text())
+    const parts = (row: ReturnType<typeof rows>[number]) =>
+      row.findAll('span').filter((part) => part.element.children.length === 0).map((part) => part.text())
     expect(rows(wrapper).map(parts)).toEqual([
       ['M', 'Stock.java', 'src/main/java/'],
       ['A', 'application.yml', 'src/main/resources/'],
@@ -133,6 +134,41 @@ describe('ChangedFileList', () => {
       rows(wrapper)[0]!.element.focus()
       await rows(wrapper)[0]!.trigger('keydown', { key: 'End' })
       expect(wrapper.emitted('move')).toEqual([[2999]])
+      wrapper.unmount()
+    })
+  })
+
+  describe('showing uncommitted changes', () => {
+    const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false } as const
+    const CHANGES: WorkingTreeChange[] = [
+      { ...plain, path: 'src/cart/CartDrawer.tsx', status: 'M', staged: 'part' },
+      { ...plain, path: 'README.md', status: 'M', staged: 'all' },
+      { ...plain, path: 'src/merge.ts', status: 'M', conflicted: true },
+      { ...plain, path: 'docs/checkout/', status: 'A', kind: 'folder', untracked: true },
+      { ...plain, path: '.env.example', status: 'A', untracked: true },
+      { ...plain, path: 'vendor/tokens', status: 'M', kind: 'submodule' },
+    ]
+
+    it('marks each change under its name: staged, partly staged, a conflict, untracked or a submodule', () => {
+      const wrapper = mountList(0, { files: CHANGES })
+      const marks = rows(wrapper).map((row) => row.findAll('[data-testid="change-mark"]').map((mark) => mark.text()))
+      expect(marks).toEqual([['partly staged'], ['staged'], ['conflict'], ['untracked'], ['untracked'], ['submodule']])
+      wrapper.unmount()
+    })
+
+    it('shows git’s ? for an untracked path, and names a folder with its slash', () => {
+      const wrapper = mountList(0, { files: CHANGES })
+      const [, , , folder, file] = rows(wrapper)
+      expect(folder!.text()).toMatch(/^\?\s*checkout\/\s*docs\/\s*untracked$/)
+      expect(file!.text()).toMatch(/^\?\s*\.env\.example\s*untracked$/)
+      wrapper.unmount()
+    })
+
+    it('gives a file at the top of the repository a second line for its marks, and none without', () => {
+      const wrapper = mountList(0, { files: [CHANGES[1]!, { path: 'NOTES.md', status: 'M' }] })
+      const [staged, commitFile] = rows(wrapper)
+      expect(staged!.classes()).toContain('items-start')
+      expect(commitFile!.classes()).toContain('items-center')
       wrapper.unmount()
     })
   })

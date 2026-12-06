@@ -196,11 +196,6 @@ function fileStatus(code: string): Exclude<FileStatus, 'R'> {
   return code === 'A' || code === 'D' ? code : 'M'
 }
 
-/** `status --porcelain=v1 -z --no-renames`: one NUL-terminated entry per changed path. */
-export function countStatusEntries(output: string): number {
-  return output.split(NUL).filter(Boolean).length
-}
-
 /** How many file names a refusal lists before "and N more": it has to fit the status bar. */
 const NAMED_FILES = 3
 

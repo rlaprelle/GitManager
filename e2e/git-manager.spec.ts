@@ -53,7 +53,7 @@ test('selecting a branch jumps to its tip, and Checkout moves HEAD', async ({ pa
 
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(header(page).getByTestId('header-branch')).toHaveText('main')
-  await expect(status(page)).toHaveText('Switched to main; 3 uncommitted changes came along')
+  await expect(status(page)).toHaveText('Switched to main')
   await expect(page.getByRole('option', { name: /HEAD → main/ })).toBeVisible()
 })
 
@@ -65,7 +65,7 @@ test('Checkout on a remote branch creates its local branch and switches to it', 
   await sidebar(page).getByRole('button', { name: 'origin/release/2.4', exact: true }).click()
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(status(page)).toHaveText(
-    'Switched to a new branch release/2.4, tracking origin/release/2.4; 3 uncommitted changes came along',
+    'Switched to a new branch release/2.4, tracking origin/release/2.4',
   )
   await expect(header(page).getByTestId('header-branch')).toHaveText('release/2.4')
   await expect(sidebar(page).getByRole('button', { name: /^release\/2\.4\s*HEAD/ })).toBeVisible()
@@ -260,7 +260,7 @@ test.describe('creating a branch', () => {
     await expect(dialog).toBeHidden()
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
     await expect(status(page)).toHaveText(
-      'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
+      'Switched to a new branch feature/new-search, from feature/stock-reservations',
     )
     await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('option', { name: /HEAD → feature\/new-search/ })).toBeVisible()
@@ -380,7 +380,7 @@ test.describe('creating a branch', () => {
     await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
     await dialog.getByLabel('Branch name').fill('hotfix/2.4.1')
     await dialog.getByRole('button', { name: 'Create branch' }).click()
-    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4; 3 uncommitted changes came along')
+    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4')
     await expectCommit(page, 'e5d9a72')
   })
 
@@ -680,6 +680,95 @@ test.describe('moving through the repositories and the branches with the keyboar
     await page.keyboard.press('ArrowDown')
     await expect(repository(page, 'pricing-api')).toBeFocused()
     expect(await ring(repository(page, 'pricing-api'))).toEqual({ style: 'solid', width: '2px' })
+  })
+})
+
+test.describe('uncommitted changes', () => {
+  const commits = (page: Page) => page.getByRole('listbox', { name: 'Commits' })
+  const row = (page: Page) => commits(page).getByTestId('uncommitted-row')
+  const changedFiles = (page: Page) => page.getByRole('listbox', { name: 'Changed files' })
+  const fileRow = (page: Page, name: RegExp) => changedFiles(page).getByRole('option', { name })
+  const details = (page: Page) => diffViewer(page).getByTestId('uncommitted-details')
+
+  test.beforeEach(async ({ page }) => {
+    await expectCommit(page, '9f3a1c2')
+    await sidebar(page).getByRole('button', { name: /^storefront-web/ }).click()
+  })
+
+  test('a repository with changes opens on their row, above the newest commit, with no author, date or hash', async ({ page }) => {
+    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('7 changed')
+    await expect(row(page)).toHaveAttribute('aria-selected', 'true')
+    await expect(row(page)).toHaveAccessibleName('Uncommitted changes, 7 files, not committed yet')
+    await expect(commits(page).getByRole('option').first()).toHaveAttribute('data-testid', 'uncommitted-row')
+    await expect(row(page)).toHaveText(/^Uncommitted changes\s*7 files\s*Not committed yet$/)
+
+    await expect(details(page).getByRole('heading', { level: 2 })).toHaveText('Uncommitted changes')
+    await expect(details(page)).toContainText('7 files changed on develop since its last commit')
+    await expect(diffViewer(page).getByTestId('commit-details')).toHaveCount(0)
+    await expect(diffViewer(page).getByTestId('commit-hash')).toHaveCount(0)
+  })
+
+  test('lists each change once, marked by how much is staged and what kind of path it is', async ({ page }) => {
+    await expect(changedFiles(page).getByRole('option')).toHaveCount(7)
+    const marks = (name: RegExp) => fileRow(page, name).getByTestId('change-mark')
+    await expect(marks(/CartDrawer\.tsx/)).toHaveText(['partly staged'])
+    await expect(marks(/useCart\.ts/)).toHaveText(['staged'])
+    await expect(fileRow(page, /useCart\.ts/)).toContainText('renamed from useBasket.ts')
+    await expect(marks(/theme\.css/)).toHaveCount(0)
+    await expect(marks(/design-tokens/)).toHaveText(['submodule'])
+    await expect(marks(/checkout\//)).toHaveText(['untracked'])
+    await expect(fileRow(page, /\.env\.example/)).toContainText('?')
+  })
+
+  test('a change’s diff shows in both views, against the last commit', async ({ page }) => {
+    await expect(page.getByTestId('unified-diff')).toContainText('return <EmptyCart onClose={onClose} />')
+
+    await diffViewer(page).getByRole('button', { name: 'Simple diff' }).click()
+    const diff = page.getByTestId('side-by-side-diff')
+    await expect(diff.getByTestId('left-label')).toHaveText('CartDrawer.tsx @ HEAD')
+    await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (working tree)')
+    await expect(diff.locator('[data-side="right"][data-cell="add"]').first()).toContainText('<EmptyCart onClose={onClose} />')
+  })
+
+  test('an untracked folder lists its files, and a submodule shows its two commits', async ({ page }) => {
+    await fileRow(page, /checkout\//).click()
+    const folder = diffViewer(page).getByRole('list', { name: 'Files in the folder' })
+    await expect(folder.getByRole('listitem')).toHaveText(['docs/checkout/empty-cart.png', 'docs/checkout/flow.md'])
+    await expect(diffViewer(page).getByRole('button', { name: 'Simple diff' })).toHaveCount(0)
+
+    await fileRow(page, /design-tokens/).click()
+    await expect(diffViewer(page).getByTestId('submodule-from')).toHaveText('3b9e1f0')
+    await expect(diffViewer(page).getByTestId('submodule-to')).toHaveText('e47a20d')
+    await expect(diffViewer(page).getByTestId('submodule-change')).toContainText('Have uncommitted changes')
+  })
+
+  test('a click leaves the row for a commit and comes back, and the arrow keys move between them', async ({ page }) => {
+    await commits(page).getByRole('option').nth(1).click()
+    await expectCommit(page, '5f8c2a4')
+    await expect(row(page)).toHaveAttribute('aria-selected', 'false')
+
+    await row(page).click()
+    await expect(status(page)).toHaveText('Viewing uncommitted changes')
+    await expect(details(page)).toBeVisible()
+
+    await row(page).focus()
+    await page.keyboard.press('ArrowDown')
+    await expectCommit(page, '5f8c2a4')
+    await page.keyboard.press('ArrowUp')
+    await expect(row(page)).toBeFocused()
+    await expect(row(page)).toHaveAttribute('aria-selected', 'true')
+    await expect(changedFiles(page).getByRole('option')).toHaveCount(7)
+  })
+
+  test('at the smallest desktop size the row, its files and the diff fit without page scroll', async ({ page }) => {
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    await expect(row(page)).toBeInViewport()
+    await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
+    const overflow = await page.evaluate(() => ({
+      x: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      y: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+    }))
+    expect(overflow).toEqual({ x: 0, y: 0 })
   })
 })
 

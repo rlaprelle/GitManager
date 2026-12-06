@@ -3,8 +3,9 @@ import type { Commit } from '@/types/git'
 import { computed } from 'vue'
 import { useListKeys } from '@/composables/useListKeys'
 import { commitDateLabel, pluralize, shortHash } from '@/lib/format'
-import { graphWidth, laneCount } from '@/lib/graph'
+import { ROW_HEIGHT, graphWidth, laneCount, laneX } from '@/lib/graph'
 import CommitGraphCell from './CommitGraphCell.vue'
+import GmIcon from './GmIcon.vue'
 import RefBadge from './RefBadge.vue'
 
 const props = defineProps<{
@@ -16,6 +17,13 @@ const props = defineProps<{
   /** Shown instead of rows and the commit count: 'Loading history…', 'No commits yet', ... */
   message: string | null
   selectedIndex: number
+  /**
+   * The Uncommitted changes row above the newest commit: how many changes it holds, and the lane its ring sits
+   * in (the checked-out branch's). Null when there are none, and no row.
+   */
+  uncommitted?: { count: number; lane: number } | null
+  /** The Uncommitted changes row is selected, rather than the commit at `selectedIndex`. */
+  uncommittedSelected?: boolean
   currentBranch: string
   /** Remote branches' names, which tell a remote branch's badge from a local one's. */
   remoteBranchNames: string[]
@@ -28,18 +36,35 @@ const emit = defineEmits<{
   select: [index: number]
   /** The arrow keys moved to a row: select it at once, and show its commit when the keys stop. */
   move: [index: number]
+  /** The Uncommitted changes row was clicked, or pressed with Enter or Space. */
+  selectUncommitted: []
+  /** The arrow keys moved to the Uncommitted changes row. */
+  moveToUncommitted: []
   showMore: []
 }>()
+
+/** The Uncommitted changes row, when there is one, is the list's first: the commits come after it. */
+const offset = computed(() => (props.uncommitted ? 1 : 0))
+
+function moveTo(row: number): void {
+  if (row < offset.value) emit('moveToUncommitted')
+  else emit('move', row - offset.value)
+}
+
+function press(row: number): void {
+  if (row < offset.value) emit('selectUncommitted')
+  else emit('select', row - offset.value)
+}
 
 /**
  * The rows are one Tab stop, and the arrow keys, Home, End, Page Up and Page Down move through them.
  * `scroller` is bound to the element they scroll in, whose height makes a page.
  */
 const { onKeydown, scroller, tabindexOf } = useListKeys({
-  count: () => props.commits.length,
-  selected: () => props.selectedIndex,
-  move: (index) => emit('move', index),
-  press: (index) => emit('select', index),
+  count: () => props.commits.length + offset.value,
+  selected: () => (props.uncommittedSelected && props.uncommitted ? 0 : props.selectedIndex + offset.value),
+  move: moveTo,
+  press,
 })
 
 const columns = 'grid items-center gap-3 pr-4 pl-2'
@@ -51,6 +76,9 @@ const graphColumnWidth = computed(() => graphWidth(laneCount(props.commits.map((
 const columnTemplate = computed(() => ({
   gridTemplateColumns: `${graphColumnWidth.value}px minmax(0,1fr) 130px 120px 76px`,
 }))
+
+/** The Uncommitted changes row has no author, date or hash: its note takes their columns. */
+const uncommittedTemplate = computed(() => ({ gridTemplateColumns: `${graphColumnWidth.value}px minmax(0,1fr) auto` }))
 </script>
 
 <template>
@@ -74,26 +102,61 @@ const columnTemplate = computed(() => ({
           <span>Graph</span><span>Description</span><span>Author</span><span>Date</span><span>Commit</span>
         </div>
 
-        <p v-if="message" class="m-0 px-4 py-3 text-[12px] text-gm-muted">{{ message }}</p>
-
         <!--
           A listbox, so that a screen reader leaves the arrow keys to the list and says each commit's place
           in it. Its rows are options, not buttons: only the selected one is a Tab stop.
         -->
-        <div v-if="commits.length > 0" role="listbox" aria-label="Commits" @keydown="onKeydown">
+        <div v-if="commits.length > 0 || uncommitted" role="listbox" aria-label="Commits" @keydown="onKeydown">
+          <!--
+            Not a commit, and drawn so it can't be taken for one: a hollow, dashed ring where the next commit would
+            go, an amber wash, a dashed rule under it, and no author, date or hash.
+          -->
+          <div
+            v-if="uncommitted"
+            role="option"
+            data-list-row
+            data-testid="uncommitted-row"
+            :aria-label="`Uncommitted changes, ${pluralize(uncommitted.count, 'file', 'files')}, not committed yet`"
+            :tabindex="tabindexOf(0)"
+            :aria-selected="uncommittedSelected"
+            :class="[uncommittedSelected ? 'bg-gm-selected' : 'bg-gm-uncommitted']"
+            :style="uncommittedTemplate"
+            class="gm-row-hover grid h-8 cursor-pointer items-center gap-3 border-b border-dashed border-gm-uncommitted-line pr-4 pl-2 text-gm-text select-none"
+            @click="$emit('selectUncommitted')"
+          >
+            <svg :width="graphColumnWidth" :height="ROW_HEIGHT" :viewBox="`0 0 ${graphColumnWidth} ${ROW_HEIGHT}`" aria-hidden="true" class="block">
+              <circle
+                :cx="laneX(uncommitted.lane)"
+                :cy="ROW_HEIGHT / 2"
+                r="5"
+                fill="none"
+                stroke="var(--color-gm-warn)"
+                stroke-width="1.6"
+                stroke-dasharray="2.7 2.3"
+              />
+            </svg>
+            <span class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+              <GmIcon name="pencil" :size="14" class="flex-none text-gm-warn" />
+              <span class="truncate text-gm-soft italic">Uncommitted changes</span>
+              <span class="flex-none rounded-full bg-gm-warn-bg px-[7px] py-px text-[11px] text-gm-warn">
+                {{ pluralize(uncommitted.count, 'file', 'files') }}
+              </span>
+            </span>
+            <span class="text-[12px] whitespace-nowrap text-gm-faint italic">Not committed yet</span>
+          </div>
           <div
             v-for="(commit, index) in commits"
             :key="commit.hash"
             role="option"
             data-list-row
-            :tabindex="tabindexOf(index)"
-            :aria-selected="index === selectedIndex"
-            :class="[columns, index === selectedIndex ? 'bg-gm-selected' : 'bg-transparent']"
+            :tabindex="tabindexOf(index + offset)"
+            :aria-selected="index === selectedIndex && !uncommittedSelected"
+            :class="[columns, index === selectedIndex && !uncommittedSelected ? 'bg-gm-selected' : 'bg-transparent']"
             :style="columnTemplate"
             class="gm-row-hover h-8 cursor-pointer text-gm-text select-none"
             @click="$emit('select', index)"
           >
-            <CommitGraphCell :row="commit.graph" :selected="index === selectedIndex" :width="graphColumnWidth" />
+            <CommitGraphCell :row="commit.graph" :selected="index === selectedIndex && !uncommittedSelected" :width="graphColumnWidth" />
             <span data-testid="commit-description" class="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <RefBadge v-for="ref in commit.refs" :key="ref" :name="ref" :current-branch="currentBranch" :remote-branch-names="remoteBranchNames" />
               <span class="min-w-[8ch] shrink-[1000] truncate">{{ commit.message }}</span>
@@ -103,6 +166,8 @@ const columnTemplate = computed(() => ({
             <span class="font-mono text-[12px] text-gm-subtle">{{ shortHash(commit.hash) }}</span>
           </div>
         </div>
+
+        <p v-if="message" class="m-0 px-4 py-3 text-[12px] text-gm-muted">{{ message }}</p>
 
         <div v-if="hasMore && !message" class="px-4 py-3">
           <button

@@ -16,6 +16,8 @@ function mountHistory(
     message?: string | null
     commits?: Commit[]
     remoteBranchNames?: string[]
+    uncommitted?: { count: number; lane: number } | null
+    uncommittedSelected?: boolean
   } = {},
 ) {
   const message = overrides.message ?? null
@@ -26,6 +28,8 @@ function mountHistory(
       loadingMore: overrides.loadingMore ?? false,
       message,
       selectedIndex,
+      uncommitted: overrides.uncommitted ?? null,
+      uncommittedSelected: overrides.uncommittedSelected ?? false,
       currentBranch: inventory.currentBranch!,
       remoteBranchNames: overrides.remoteBranchNames ?? inventory.remoteBranches.map((branch) => branch.name),
       now: new Date(),
@@ -195,5 +199,70 @@ describe('CommitHistory', () => {
     const more = wrapper.get('button[data-testid="show-more-history"]')
     expect(wrapper.get('[role="listbox"]').element.contains(more.element)).toBe(false)
     expect(wrapper.findAll('button')).toHaveLength(1)
+  })
+
+  describe('the Uncommitted changes row', () => {
+    const withRow = (selected: boolean, more: { commits?: Commit[]; message?: string | null } = {}) =>
+      mountHistory(selected ? 0 : 2, { uncommitted: { count: 7, lane: 1 }, uncommittedSelected: selected, ...more })
+    const row = (wrapper: ReturnType<typeof mountHistory>) => wrapper.get('[data-testid="uncommitted-row"]')
+
+    it('isn’t there when nothing is uncommitted', () => {
+      expect(mountHistory(0).find('[data-testid="uncommitted-row"]').exists()).toBe(false)
+    })
+
+    it('comes first in the list, saying how many files changed, with no author, date or hash', () => {
+      const wrapper = withRow(false)
+      expect(rows(wrapper)).toHaveLength(inventoryCommits.length + 1)
+      expect(rows(wrapper)[0]!.element).toBe(row(wrapper).element)
+      expect(row(wrapper).attributes('aria-label')).toBe('Uncommitted changes, 7 files, not committed yet')
+      expect(row(wrapper).text()).toMatch(/^Uncommitted changes\s*7 files\s*Not committed yet$/)
+      expect(row(wrapper).find('[data-testid="commit-description"]').exists()).toBe(false)
+    })
+
+    it('draws a hollow ring in the checked-out branch’s lane, not a commit’s dot', () => {
+      const ring = withRow(false).get('[data-testid="uncommitted-row"] circle')
+      expect(ring.attributes()).toMatchObject({ cx: '32', fill: 'none', 'stroke-dasharray': '2.7 2.3' })
+    })
+
+    it('is selected instead of a commit, and is then the Tab stop', () => {
+      const wrapper = withRow(true)
+      const only = (attribute: string, value: string) =>
+        rows(wrapper)
+          .filter((option) => option.attributes(attribute) === value)
+          .map((option) => option.element)
+      expect(only('aria-selected', 'true')).toEqual([row(wrapper).element])
+      expect(only('tabindex', '0')).toEqual([row(wrapper).element])
+    })
+
+    it('stands out from the commits at rest, and looks selected when it is', () => {
+      expect(row(withRow(false)).classes()).toContain('bg-gm-uncommitted')
+      expect(row(withRow(true)).classes()).toContain('bg-gm-selected')
+    })
+
+    it('says a click or Enter on it, and a click on a commit, by which one it was', async () => {
+      const wrapper = withRow(true)
+      await row(wrapper).trigger('click')
+      await row(wrapper).trigger('keydown', { key: 'Enter' })
+      await rows(wrapper)[3]!.trigger('click')
+      expect(wrapper.emitted('selectUncommitted')).toEqual([[], []])
+      expect(wrapper.emitted('select')).toEqual([[2]])
+    })
+
+    it('takes the arrow keys from it to the newest commit and back', async () => {
+      const wrapper = withRow(true)
+      await row(wrapper).trigger('keydown', { key: 'ArrowDown' })
+      await wrapper.setProps({ uncommittedSelected: false, selectedIndex: 0 })
+      await rows(wrapper)[1]!.trigger('keydown', { key: 'ArrowUp' })
+      await rows(wrapper)[1]!.trigger('keydown', { key: 'Home' })
+      expect(wrapper.emitted('move')).toEqual([[0]])
+      expect(wrapper.emitted('moveToUncommitted')).toEqual([[], []])
+    })
+
+    it('is there before the first commit, above the history’s message', () => {
+      const wrapper = withRow(true, { message: 'No commits yet' })
+      expect(rows(wrapper)).toHaveLength(1)
+      expect(wrapper.text()).toContain('No commits yet')
+      expect(wrapper.html().indexOf('uncommitted-row')).toBeLessThan(wrapper.html().indexOf('No commits yet'))
+    })
   })
 })

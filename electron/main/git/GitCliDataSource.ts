@@ -55,6 +55,8 @@ import type {
   PickedFile,
   Repository,
   UnfinishedOperation,
+  FileDiff,
+  WorkingTreeChange,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
@@ -62,6 +64,7 @@ import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merg
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
+import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
   BRANCH_FORMAT,
   BRANCH_REFS,
@@ -75,7 +78,6 @@ import {
   type Upstream,
   branchNamedBy,
   checkoutRefusal,
-  countStatusEntries,
   localBranchRef,
   parseBranches,
   parseCommitDetails,
@@ -132,9 +134,6 @@ const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix
  * show too. getHistory and locateCommit share it, so a commit's place is the same in both.
  */
 const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
-
-/** Uncommitted changes, one NUL-terminated entry per path (untracked files included). */
-const STATUS = ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=normal']
 
 /** Full or abbreviated commit hash. Checked so a "hash" can never be read as a git option. */
 const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
@@ -322,6 +321,15 @@ export class GitCliDataSource implements GitDataSource {
     return parseUnifiedDiff(diff)
   }
 
+  async getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
+    return readWorkingTree(await this.folderOf(repoId))
+  }
+
+  /** See `workingTree.ts`: the path must be one git lists as changed, so nothing else reaches git. */
+  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
+    return workingTreeDiff(await this.folderOf(repoId), path, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */
   async compareFiles(left: CompareSide, right: CompareSide): Promise<Hunk[]> {
     return parseUnifiedDiff(await compareSides(this.compareLookup, left, right).catch(sayingDiffTooLarge))
@@ -352,7 +360,7 @@ export class GitCliDataSource implements GitDataSource {
       if (commitsLeft > 0) return { kind: 'confirm', commitsLeft }
     }
     const hookComplaint = await switchTo(folder, plan.args, plan.branch)
-    const changes = countStatusEntries(await git(folder, STATUS))
+    const changes = (await readWorkingTree(folder)).length
     const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), hookComplaint)
     return { kind: 'switched', branch: plan.branch, message }
   }
@@ -376,7 +384,7 @@ export class GitCliDataSource implements GitDataSource {
     const commitsLeft = await commitsOnlyOnDetachedHead(folder, start)
     if (commitsLeft > 0) throw new GitError(leavesCommitsRefusal(request.name, commitsLeft))
     const hookComplaint = await switchTo(folder, ['--no-track', '-c', request.name, start], request.name)
-    const changes = countStatusEntries(await git(folder, STATUS))
+    const changes = (await readWorkingTree(folder)).length
     return { message: withHookFailure(createdBranchMessage(request.name, request.start, true, changes), hookComplaint) }
   }
 
@@ -546,10 +554,10 @@ async function readSummary({ id, path }: StoredRepository): Promise<Repository> 
   if (!(await isFolder(path))) throw new GitError(FOLDER_NOT_FOUND)
   const [currentBranch, changes, lastFetch] = await Promise.all([
     checkedOutBranch(path),
-    git(path, STATUS),
+    readWorkingTree(path),
     lastFetchTime(path),
   ])
-  return { id, name: basename(path), path, currentBranch, changedFileCount: countStatusEntries(changes), lastFetch, problem: null }
+  return { id, name: basename(path), path, currentBranch, changedFileCount: changes.length, lastFetch, problem: null }
 }
 
 function unreadableRepository({ id, path }: StoredRepository, problem: string): Repository {

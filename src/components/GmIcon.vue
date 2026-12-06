@@ -21,6 +21,7 @@ export type IconName =
   | 'check'
   | 'info'
   | 'copy'
+  | 'pencil'
 
 withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }>(), {
   size: 16,
@@ -131,6 +132,10 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
       <circle cx="12" cy="12" r="9" />
       <path d="M12 11v5.5" />
       <path d="M12 7.5h.01" />
+    </template>
+    <template v-else-if="name === 'pencil'">
+      <path d="M4 20h4L18.5 9.5a2.828 2.828 0 1 0-4-4L4 16v4" />
+      <path d="M13.5 6.5l4 4" />
     </template>
     <template v-else-if="name === 'copy'">
       <rect x="8.5" y="8.5" width="12" height="12" rx="2" />

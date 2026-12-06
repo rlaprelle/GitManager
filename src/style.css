@@ -44,6 +44,9 @@
   --color-gm-warn: #f0b86e;
   --color-gm-warn-bg: #33281a;
   --color-gm-on-warn: #1f1608;
+  /* The history's Uncommitted changes row: a faint amber wash, fenced off from the commits by a dashed rule. */
+  --color-gm-uncommitted: rgb(240 184 110 / 0.055);
+  --color-gm-uncommitted-line: #4d3d27;
   /* Something that was asked for and didn't happen: the red of a removed line, on a toast's edge and icon. */
   --color-gm-failure: #ff9a9a;
   /* Behind a modal dialog */
