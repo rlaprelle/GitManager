@@ -583,7 +583,7 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(repositories(page).getByRole('row')).toHaveCount(4)
   })
 
-  test('Home brings a list’s heading and its buttons back into sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
+  test('End and Home scroll a list under its heading, which keeps its buttons in sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
     // At the smallest desktop size the five repositories don't fit in their pane.
     await page.setViewportSize(SMALLEST_DESKTOP)
     const heading = sidebar(page).getByRole('heading', { name: 'Repositories', exact: true })
@@ -592,7 +592,9 @@ test.describe('moving through the repositories and the branches with the keyboar
 
     await page.keyboard.press('End')
     await expect(repository(page, 'dotfiles')).toBeFocused()
-    await expect(heading).not.toBeInViewport()
+    await expect(repository(page, 'inventory-service')).not.toBeInViewport()
+    await expect(heading).toBeInViewport({ ratio: 1 })
+    await expect(add).toBeInViewport({ ratio: 1 })
 
     // Nothing is below the last row: the focus stays on its Remove.
     await page.keyboard.press('ArrowRight')
@@ -601,8 +603,8 @@ test.describe('moving through the repositories and the branches with the keyboar
 
     await page.keyboard.press('Home')
     await expect(repository(page, 'inventory-service')).toBeFocused()
-    await expect(heading).toBeInViewport()
-    await expect(add).toBeInViewport()
+    await expect(repository(page, 'inventory-service')).toBeInViewport({ ratio: 1 })
+    await expect(heading).toBeInViewport({ ratio: 1 })
   })
 
   test('the branches are one list for the keys, Local then Remote, and moving selects the branch', async ({ page }) => {
@@ -882,6 +884,50 @@ test('at the smallest desktop size branch labels stay inside the description col
     .getByTestId('commit-description')
     .evaluateAll((cells) => cells.filter((cell) => cell.scrollWidth > cell.clientWidth).map((cell) => cell.textContent))
   expect(overflowing).toEqual([])
+})
+
+test('at the smallest desktop size a long message keeps the status bar one line, its whole text in the tooltip', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  await expectCommit(page, '9f3a1c2')
+  const footer = page.locator('footer')
+  const oneLine = (await footer.boundingBox())!.height
+
+  // A branch name has no length limit, so the message naming it can be as long as a git failure listing files.
+  // Not checked out, so that only the status bar has the long name to fit.
+  const name = `feature/${'a-very-long-branch-name-'.repeat(20)}end`
+  await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New branch' })
+  await dialog.getByLabel('Branch name').fill(name)
+  await dialog.getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+  await dialog.getByRole('button', { name: 'Create branch' }).click()
+  await expect(status(page)).toHaveText(`Created ${name} from feature/stock-reservations`)
+
+  expect((await footer.boundingBox())!.height).toBe(oneLine)
+  await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
+  const overflow = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)
+  expect(overflow).toBe(0)
+  await expect(status(page)).toHaveAttribute('title', (await status(page).textContent())!)
+})
+
+test('at the smallest desktop size the repository and branch lists scroll under their headings, which keep their buttons in sight', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  const lists = [
+    { grid: 'Repositories', heading: 'Repositories', button: 'Add repository' },
+    { grid: 'Local branches', heading: 'Branches', button: 'New branch…' },
+  ]
+  for (const { grid, heading, button } of lists) {
+    const scrolled = await sidebar(page)
+      .getByRole('grid', { name: grid })
+      .evaluate((rows) => {
+        let scroller = rows.parentElement!
+        while (getComputedStyle(scroller).overflowY !== 'auto') scroller = scroller.parentElement!
+        scroller.scrollTop = scroller.scrollHeight
+        return scroller.scrollTop
+      })
+    expect(scrolled, `${grid} scrolls at this size`).toBeGreaterThan(0)
+    await expect(sidebar(page).getByRole('heading', { name: heading, exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(sidebar(page).getByRole('button', { name: button })).toBeInViewport({ ratio: 1 })
+  }
 })
 
 test('compare a file on two branches, picking it from a branch’s file list, then one from another repository', async ({ page }) => {

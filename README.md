@@ -42,7 +42,7 @@ Git Manager is for developers who juggle several repositories and want a quick v
 
 - **Current branch vs. selected branch.** The *current* branch is the one checked out (`HEAD`). The *selected* branch is the one you're looking at in the history. Browsing a branch never checks it out. Only Checkout does, or New branch with **Check out the new branch** ticked.
 - **Git diff vs. simple diff.** A git diff is about one commit: what that commit did to a file. A simple diff only compares two pieces of text. Comparing two unrelated files only makes sense as a simple diff, so in compare mode the git diff view is turned off.
-- **The status bar is the activity log.** Every action reports its outcome along the bottom of the window, including failures. What you mustn't miss also comes as a notification.
+- **The status bar is the activity log.** Every action reports its outcome along the bottom of the window, including failures. It keeps to one line: a message too long for it is cut short, and hovering over it shows the whole. What you mustn't miss also comes as a notification, in full.
 
 ## Design principles
 

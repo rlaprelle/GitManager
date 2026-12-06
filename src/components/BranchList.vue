@@ -156,8 +156,9 @@ const deleteCell = 'mr-1 flex flex-none'
 </script>
 
 <template>
-  <section ref="scroller" class="min-h-0 flex-auto overflow-auto border-t border-gm-line px-2 py-3 max-[860px]:max-h-[440px]">
-    <div class="flex items-center justify-between px-2 pb-2">
+  <section class="flex min-h-0 flex-auto flex-col border-t border-gm-line pt-3 max-[860px]:max-h-[440px]">
+    <!-- Only the rows scroll: the heading and its button stay in sight however long the list is. -->
+    <div class="flex flex-none items-center justify-between px-4">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>
       <button
         v-if="canCreateBranch"
@@ -177,7 +178,7 @@ const deleteCell = 'mr-1 flex flex-none'
       its place among them; one list for the keys, which are heard here, on what holds both. A grid, not
       a listbox: a row has Checkout and Delete beside the button that selects it. Each button is a cell.
     -->
-    <div @keydown="onKeydown">
+    <div ref="scroller" class="min-h-0 flex-auto overflow-auto px-2 pt-2 pb-3" @keydown="onKeydown">
       <h3 v-if="localBranches.length" class="mt-1 mb-1 px-2 text-[12px] font-semibold text-gm-soft">Local</h3>
       <div v-if="localBranches.length" role="grid" aria-label="Local branches" class="flex flex-col gap-0.5">
         <div
