@@ -173,19 +173,43 @@ export interface HangingClone {
 }
 
 /**
+ * A stand-in ssh that beats while its keep-running file exists. One that `endsWithItsInput` also ends
+ * once git's end of its input has closed, as a real ssh does when git is gone: it reads that input in
+ * a background reader (given the input as fd 3, since sh hands a background job /dev/null) and beats
+ * only while the reader lives, so it ends whichever of its parts a stop missed.
+ */
+function hangingSshScript(keepRunning: string, heartbeat: string, endsWithItsInput: boolean): string {
+  const beat = `i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1`
+  if (!endsWithItsInput) return `#!/bin/sh\ni=0\nwhile [ -e '${keepRunning}' ]; do ${beat}; done\n`
+  return [
+    '#!/bin/sh',
+    'exec 3<&0',
+    'cat <&3 >/dev/null &',
+    'reader=$!',
+    'i=0',
+    `while [ -e '${keepRunning}' ] && kill -0 $reader 2>/dev/null; do ${beat}; done`,
+    '',
+  ].join('\n')
+}
+
+/**
  * Starts a clone over a stand-in ssh that hangs as a slow server would, cancels it once ssh is running,
- * and hands the clone to `check`. The stand-in stops by itself afterwards, wherever cancelling left it running:
+ * and hands the clone to `check`. The stand-in ends when git's end of its input closes, like a real ssh,
+ * unless it `ignoresInput`; either way it stops by itself afterwards, wherever cancelling left it running:
  * it beats only while its keep-running file exists, which goes when this returns or when the fixtures are
  * removed, so it can't outlive the test run even if afterAll deletes the folder before its next beat.
  */
-export async function cancellingAHangingClone(check: (hanging: HangingClone) => Promise<void>): Promise<void> {
+export async function cancellingAHangingClone(
+  check: (hanging: HangingClone) => Promise<void>,
+  { ignoresInput = false }: { ignoresInput?: boolean } = {},
+): Promise<void> {
   const { parent } = await cloneSetup()
   const id = ++hangingClones
   const heartbeat = join(fixtures.root, `hanging-ssh-${id}-heartbeat`).replaceAll('\\', '/')
   const keepRunning = join(fixtures.root, `hanging-ssh-${id}-keep-running`).replaceAll('\\', '/')
   const hangingSsh = join(fixtures.root, `hanging-ssh-${id}.sh`).replaceAll('\\', '/')
   await writeFile(keepRunning, '')
-  await writeFile(hangingSsh, `#!/bin/sh\ni=0\nwhile [ -e '${keepRunning}' ]; do i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1; done\n`)
+  await writeFile(hangingSsh, hangingSshScript(keepRunning, heartbeat, !ignoresInput))
   const beat = () => readFile(heartbeat, 'utf8').catch(() => '')
   const previous = process.env['GIT_SSH_COMMAND']
   process.env['GIT_SSH_COMMAND'] = `sh '${hangingSsh}'`

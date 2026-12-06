@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { CLONE_CANCELLED, cloneCancelledLeavingFiles, isCloneCancelled } from '../../../../src/lib/clone'
 import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
 import { FOLDER_FILES_SHOWN } from '../workingTree'
 import { GitCliDataSource } from '../GitCliDataSource'
@@ -99,16 +100,42 @@ describe('GitCliDataSource cloning', () => {
     })
   })
 
-  // Windows only: there, stopProcessTree ends the whole tree with taskkill /T. Elsewhere it kills git
-  // alone (processTree.spec checks which it does on each platform), and the ssh git started beats on.
+  // Windows only: there, stopProcessTree ends the whole tree with taskkill /T, and an ssh it misses (its
+  // snapshot can miss a process started meanwhile) ends when git's end of its input closes, as a real
+  // ssh does. Elsewhere it kills git alone (processTree.spec checks which it does on each platform).
   it.skipIf(process.platform !== 'win32')('cancelling on Windows stops the ssh git started too', async () => {
     await cancellingAHangingClone(async ({ clone, beat }) => {
       await expect(clone).rejects.toThrow('Clone cancelled')
-      // Killing git alone would leave its ssh beating on.
-      const afterCancel = await beat()
-      await new Promise((resolve) => setTimeout(resolve, 1000))
-      expect(await beat()).toBe(afterCancel)
+      await vi.waitFor(
+        async () => {
+          const before = await beat()
+          await new Promise((resolve) => setTimeout(resolve, 500))
+          expect(await beat()).toBe(before)
+        },
+        { timeout: 10_000, interval: 200 },
+      )
     })
+  })
+
+  // What a process that escaped the stop and doesn't end with its input would do: hold git's output, and
+  // perhaps a file. On Windows taskkill usually wins the race, so this passes against a runGit that waits
+  // for git's output to close as well (runGit.spec proves the call settles on git's exit); it proves that
+  // the whole clone path settles, and says so when it couldn't remove what it made.
+  it('cancelling finishes even when something git started ignores everything and holds its output', async () => {
+    await cancellingAHangingClone(
+      async ({ clone, parent }) => {
+        const cancelledAt = Date.now()
+        const settled = await clone.then(
+          () => '',
+          (error: Error) => error.message,
+        )
+        expect(Date.now() - cancelledAt).toBeLessThan(20_000)
+        expect(isCloneCancelled(settled), settled).toBe(true)
+        if (settled !== CLONE_CANCELLED) expect(settled).toBe(cloneCancelledLeavingFiles(join(parent, 'hanging')))
+        else expect(await readdir(parent)).toEqual([])
+      },
+      { ignoresInput: true },
+    )
   })
 
   it('asks the folder picker with its own title, and keeps the last folder picked', async () => {
