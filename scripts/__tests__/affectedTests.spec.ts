@@ -95,6 +95,14 @@ describe('choosing the tests a change can affect', () => {
     expect(choose('electron/main/git/__tests__/fixtures.ts')).toMatchObject({ unit: { kind: 'changed' }, browser: { kind: 'none' }, desktop: { kind: 'all' } })
   })
 
+  // startApp.spec reads electron-builder.yml and ico.spec the committed icon: read, not imported, so
+  // `vitest --changed` can't find them from the import graph.
+  it('runs every unit test for a file some unit test reads rather than imports', () => {
+    for (const path of ['electron-builder.yml', 'build/icon.ico']) {
+      expect(choose(path), path).toMatchObject({ unit: { kind: 'all' }, browser: { kind: 'none' }, desktop: { kind: 'all' } })
+    }
+  })
+
   it('runs only the suite an entry or a data source belongs to', () => {
     expect(choose('src/main.ts')).toMatchObject({ browser: { kind: 'all' }, desktop: { kind: 'none' } })
     expect(choose('src/data/sampleRepositories.ts')).toMatchObject({ browser: { kind: 'all' }, desktop: { kind: 'none' } })
@@ -127,6 +135,20 @@ describe('choosing the tests a change can affect', () => {
 describe('the map against the repository as it is', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const specs = (folder: string) => readdirSync(`${root}${folder}`).filter((name) => name.endsWith('.spec.ts'))
+
+  // Each line: a spec that drives the file directly (its rows, its marks or its keys), so the file's areas must include it.
+  it('gives a file every area whose specs drive it', () => {
+    const drivenBy: Record<string, string[]> = {
+      // The Uncommitted changes row, and the arrow keys from it to the commits.
+      'src/components/CommitHistory.vue': ['uncommitted'],
+      // The uncommitted files' marks; the keys through a commit's files (e2e-electron/app.spec).
+      'src/components/diff/ChangedFileList.vue': ['uncommitted', 'app'],
+      // ChangedFileList's keys: through thousands of rows (e2e/diff.spec), a commit's files (app.spec), the history (uncommitted.spec).
+      'src/composables/useListKeys.ts': ['diff', 'app', 'uncommitted'],
+      'src/lib/listKeys.ts': ['diff', 'app', 'uncommitted'],
+    }
+    for (const [file, areas] of Object.entries(drivenBy)) expect(AREA_MAP[file], file).toEqual(expect.arrayContaining(areas))
+  })
 
   it('names only source files and folders that are there', () => {
     for (const path of Object.keys(AREA_MAP)) expect(existsSync(`${root}${path}`), path).toBe(true)

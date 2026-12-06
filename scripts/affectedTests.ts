@@ -49,10 +49,10 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'electron/main/git/network.ts': ['remote'],
   'electron/main/git/fetchHead.ts': ['remote'],
 
-  'src/components/CommitHistory.vue': ['history'],
+  'src/components/CommitHistory.vue': ['history', 'uncommitted'],
   'src/components/CommitGraphCell.vue': ['history'],
   'src/components/diff/CommitDetailsHeader.vue': ['history'],
-  'src/components/diff/ChangedFileList.vue': ['history', 'diff'],
+  'src/components/diff/ChangedFileList.vue': ['history', 'diff', 'uncommitted', 'app'],
   'src/composables/parentFlow.ts': ['history'],
   'src/composables/useRowWindow.ts': ['history', 'diff'],
   'src/lib/rowWindow.ts': ['history', 'diff'],
@@ -60,8 +60,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/laneLayout.ts': ['history'],
   'src/lib/laneTable.ts': ['history'],
   'src/lib/commitDetails.ts': ['history'],
-  'src/composables/useListKeys.ts': ['history', 'repositories', 'branches'],
-  'src/lib/listKeys.ts': ['history', 'repositories', 'branches'],
+  'src/composables/useListKeys.ts': ['history', 'repositories', 'branches', 'diff', 'uncommitted', 'app'],
+  'src/lib/listKeys.ts': ['history', 'repositories', 'branches', 'diff', 'uncommitted', 'app'],
 
   'src/components/diff/DiffPanel.vue': ['diff', 'uncommitted', 'history'],
   'src/components/diff/UnifiedDiff.vue': ['diff'],
@@ -112,6 +112,11 @@ const WHOLE_DESKTOP_SUITE = [
 ]
 /** Changes that reach every suite: the shared configs and the packages. */
 const EVERYTHING = ['package.json', 'package-lock.json', 'vite.config.ts', 'vitest.config.ts', 'config/', 'tsconfig']
+/**
+ * Files a unit test reads rather than imports (startApp.spec reads electron-builder.yml, ico.spec the
+ * committed icon): `vitest --changed` follows imports, so a change to one runs every unit test.
+ */
+const READ_BY_UNIT_TESTS = ['electron-builder.yml', 'build/']
 /** Changes no acceptance test can see. */
 const NO_ACCEPTANCE_TESTS = ['docs/', '.github/', 'scripts/', '.claude/', '.gitignore', '.gitattributes']
 
@@ -146,7 +151,8 @@ const isTestedCode = (path: string) => /^(src|electron|scripts|config)\//.test(p
 /** What one changed file asks of the suites. */
 interface Reach {
   everything?: boolean
-  unit?: boolean
+  /** true: the unit tests that import it; 'all': every one. */
+  unit?: boolean | 'all'
   browser?: 'all' | readonly Area[] | string
   desktop?: 'all' | readonly Area[] | string
   why: string
@@ -160,7 +166,7 @@ function reachOf(path: string): Reach {
   const wholeDesktop = startsWithAny(path, WHOLE_DESKTOP_SUITE)
   if (wholeBrowser || wholeDesktop) {
     return {
-      unit: isTestedCode(path),
+      unit: startsWithAny(path, READ_BY_UNIT_TESTS) ? 'all' : isTestedCode(path),
       browser: wholeBrowser ? 'all' : undefined,
       desktop: wholeDesktop ? 'all' : undefined,
       why: `what every ${[wholeBrowser && 'browser', wholeDesktop && 'desktop'].filter(Boolean).join(' and ')} test stands on: the whole suite`,
@@ -188,6 +194,12 @@ function reachOfAppCode(path: string): Reach {
   return { unit: isTestedCode(path), browser: 'all', desktop: 'all', why: 'no area owns it: both acceptance suites in full' }
 }
 
+/** The unit tests' choice from what each changed file asked of them. */
+function unitChoice(asks: (boolean | 'all' | undefined)[]): AffectedTests['unit'] {
+  if (asks.includes('all')) return { kind: 'all' }
+  return asks.some(Boolean) ? { kind: 'changed' } : { kind: 'none' }
+}
+
 /** A suite's choice from what each changed file asked of it. */
 function suiteChoice(asks: ('all' | readonly Area[] | string)[], specs: readonly string[]): SuiteChoice {
   if (asks.length === 0) return { kind: 'none' }
@@ -204,11 +216,10 @@ function suiteChoice(asks: ('all' | readonly Area[] | string)[], specs: readonly
  */
 export function affectedTests(changed: readonly string[], browserSpecs: readonly string[], desktopSpecs: readonly string[]): AffectedTests {
   const reaches = changed.map((path) => ({ path, reach: reachOf(path) }))
-  const everything = reaches.some(({ reach }) => reach.everything)
   const asks = (suite: 'browser' | 'desktop') =>
     reaches.flatMap(({ reach }) => (reach.everything ? ['all' as const] : reach[suite] === undefined ? [] : [reach[suite]!]))
   return {
-    unit: everything ? { kind: 'all' } : reaches.some(({ reach }) => reach.unit) ? { kind: 'changed' } : { kind: 'none' },
+    unit: unitChoice(reaches.map(({ reach }) => (reach.everything ? 'all' : reach.unit))),
     browser: suiteChoice(asks('browser'), browserSpecs),
     desktop: suiteChoice(asks('desktop'), desktopSpecs),
     reasons: reaches.map(({ path, reach }) => `${path}: ${reach.why}`),
