@@ -255,7 +255,7 @@ Behavioural rules the composable enforces. Tests cover each of them, so change t
 
 The **usual remote** (`usualRemoteOf`) is the one a first push goes to: `origin`, or the only remote, or none when there are several and none is called `origin`. `GitCliDataSource` pushes a new branch to the same remote, by the same function.
 
-The header's note comes in three parts (`HeaderNote`: the words before the branch it names, the branch, the words after), because the header has little room at the smallest window: the branch is cut short with an ellipsis before the buttons are pushed onto a second row, the words stay whole, and the tooltip has the note whole (`noteText`).
+The header's note comes in three parts (`HeaderNote`: the words before the branch it names, the branch, the words after), because the header has little room at the smallest window: the branch is cut short with an ellipsis before the buttons are pushed onto a second row, the words stay whole, and the tooltip has the note whole (`noteText`). The repository's and the checked-out branch's names follow the same rule: on the desktop they never push the buttons onto a second row; a long branch is cut short first, a long repository name only past half the room, and each has its whole name in the tooltip.
 
 ### Whether Fetch, Pull and Push can run (`src/lib/remoteButtons.ts`)
 

@@ -56,14 +56,24 @@ const secondaryButton =
 
     <div class="h-[22px] w-px bg-gm-line-strong"></div>
 
-    <div class="flex min-w-0 flex-auto flex-wrap items-center gap-2.5">
-      <span class="text-[14px] font-semibold" data-testid="header-repo">{{ repoName }}</span>
+    <!--
+      On the desktop the names never push the buttons onto a second row: this part asks for no width of its
+      own (w-0) and takes what the row leaves, on one line. A name too long for it is cut short, with the
+      whole of it in the tooltip. The branch gives way, down to a few letters; the repository's name, the
+      better known of the two, keeps its width, up to half of this part. On narrow screens it wraps as
+      before, each name still cut to the width of the screen.
+    -->
+    <div class="flex min-w-0 flex-auto flex-wrap items-center gap-2.5 min-[860px]:w-0 min-[860px]:flex-nowrap">
+      <span class="max-w-[50%] shrink-0 truncate text-[14px] font-semibold" :title="repoName" data-testid="header-repo">{{
+        repoName
+      }}</span>
       <span
-        class="inline-flex items-center gap-1.5 rounded-full border border-gm-chip-line bg-gm-chip px-2.5 py-1 font-mono text-[12px] text-gm-chip-text"
+        class="inline-flex max-w-full min-w-16 items-center gap-1.5 rounded-full border border-gm-chip-line bg-gm-chip px-2.5 py-1 font-mono text-[12px] text-gm-chip-text"
+        :title="currentBranch"
         data-testid="header-branch"
       >
-        <GmIcon name="branch" :size="14" />
-        {{ currentBranch }}
+        <GmIcon name="branch" :size="14" class="flex-none" />
+        <span class="min-w-0 truncate">{{ currentBranch }}</span>
       </span>
       <!--
         The note asks for room for its words and a hint of the branch it names, and takes whatever more the row
@@ -73,7 +83,7 @@ const secondaryButton =
       -->
       <span
         v-if="sync"
-        class="flex min-w-0 flex-auto text-[12px] whitespace-pre"
+        class="flex min-w-0 flex-[1_0_auto] text-[12px] whitespace-pre"
         :class="sync.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn'"
         :title="noteText(sync)"
         data-testid="header-sync"

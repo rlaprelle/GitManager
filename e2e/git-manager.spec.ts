@@ -868,6 +868,30 @@ test('at the smallest desktop size the header stays one row: the branch its note
   expect((await named.boundingBox())!.width).toBeGreaterThanOrEqual(20)
 })
 
+test('at the smallest desktop size a long checked-out branch is cut short, and the header stays one row', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  await expectCommit(page, '9f3a1c2')
+  const name = `feature/${'a-very-long-branch-name-'.repeat(20)}end`
+  await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New branch' })
+  await dialog.getByLabel('Branch name').fill(name)
+  await dialog.getByRole('button', { name: 'Create branch' }).click()
+  const chip = header(page).getByTestId('header-branch')
+  await expect(chip).toHaveText(name)
+
+  // One row: Push is beside the branch, not on a row of its own under it.
+  const branch = (await chip.boundingBox())!
+  const push = (await header(page).getByRole('button', { name: 'Push' }).boundingBox())!
+  expect(push.y).toBeLessThan(branch.y + branch.height)
+  await expect(chip).toHaveAttribute('title', name)
+  await expect(header(page).getByTestId('header-repo')).toBeInViewport({ ratio: 1 })
+  // Room for a good part of the name, and the panes below keep theirs.
+  expect(branch.width).toBeGreaterThan(80)
+  await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
+  const overflow = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)
+  expect(overflow).toBe(0)
+})
+
 test('at the smallest desktop size the diff stays on screen and a long history scrolls inside its pane', async ({ page }) => {
   await page.setViewportSize(SMALLEST_DESKTOP)
   await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
