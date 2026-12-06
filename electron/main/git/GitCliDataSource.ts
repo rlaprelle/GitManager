@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 import { localNameOf, switchedMessage, withHookFailure } from '../../../src/lib/checkout'
 import { pluralize } from '../../../src/lib/format'
+import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
 import { branchNameProblem, createdBranchMessage } from '../../../src/lib/newBranch'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { layoutLanes, primaryBranchTip } from '../../../src/lib/laneLayout'
@@ -36,6 +37,8 @@ import type {
   CheckoutTarget,
   CloneProgress,
   CloneRequest,
+  CommitDetails,
+  CommitLocation,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -52,6 +55,8 @@ import type {
   PickedFile,
   Repository,
   UnfinishedOperation,
+  FileDiff,
+  WorkingTreeChange,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
@@ -59,9 +64,11 @@ import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merg
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
+import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
   BRANCH_FORMAT,
   BRANCH_REFS,
+  DETAILS_FORMAT,
   LOG_FORMAT,
   PUSH_FLAG,
   type PushedOnto,
@@ -71,9 +78,9 @@ import {
   type Upstream,
   branchNamedBy,
   checkoutRefusal,
-  countStatusEntries,
   localBranchRef,
   parseBranches,
+  parseCommitDetails,
   parseCommitLog,
   parseNameStatus,
   parsePushPorcelain,
@@ -81,7 +88,7 @@ import {
   pullRefusal,
   pushRefusal,
 } from './parse'
-import { GitError, gitMessage, runGit } from './runGit'
+import { GitError, GitOutputTooLarge, gitMessage, runGit } from './runGit'
 
 /** A repository the user added: where it is, and the id the UI knows it by. */
 export interface StoredRepository {
@@ -122,8 +129,11 @@ const THIS_REPOSITORY = '.'
  */
 const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix}`)
 
-/** Uncommitted changes, one NUL-terminated entry per path (untracked files included). */
-const STATUS = ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=normal']
+/**
+ * The commits the history shows, in its order: HEAD as well as every branch, so a detached HEAD's commits
+ * show too. getHistory and locateCommit share it, so a commit's place is the same in both.
+ */
+const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
 
 /** Full or abbreviated commit hash. Checked so a "hash" can never be read as a git option. */
 const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
@@ -141,20 +151,26 @@ export class GitCliDataSource implements GitDataSource {
     private readonly repositories: RepositoryCatalog,
     private readonly chooseFolder: ChooseFolder,
     private readonly chooseFile: ChooseFile = async () => null,
-  ) {}
+    /** The most a diff may be before it is too large to show; tests give a small one rather than make git write 64 MB. */
+    private readonly maxDiffBytes: number = MAX_GIT_OUTPUT_BYTES,
+  ) {
+    // Built here, not as a field: fields are set before the constructor's parameters (maxDiffBytes) are.
+    this.compareLookup = {
+      folderOf: (repoId) => this.folderOf(repoId),
+      branchNamesOf: async (folder) => {
+        const { local, remote } = await this.branchesAt(folder)
+        return [...local, ...remote].map((branch) => branch.name)
+      },
+      insideFolder: (folder, path) => insideFolder(folder, path),
+      pickedFiles: this.pickedFiles,
+      maxOutputBytes: this.maxDiffBytes,
+    }
+  }
 
   /** Files picked for comparing, by the ids the renderer was given. */
   private readonly pickedFiles = new PickedFiles()
 
-  private readonly compareLookup: CompareLookup = {
-    folderOf: (repoId) => this.folderOf(repoId),
-    branchNamesOf: async (folder) => {
-      const { local, remote } = await this.branchesAt(folder)
-      return [...local, ...remote].map((branch) => branch.name)
-    },
-    insideFolder: (folder, path) => insideFolder(folder, path),
-    pickedFiles: this.pickedFiles,
-  }
+  private readonly compareLookup: CompareLookup
 
   /** The folder the user last picked to clone into. Main-process state: the renderer never names a folder. */
   private cloneFolder: string | null = null
@@ -224,14 +240,10 @@ export class GitCliDataSource implements GitDataSource {
 
     const count = Math.max(1, Math.floor(limit))
     const [log, branches] = await Promise.all([
-      // HEAD as well as every branch, so a detached HEAD's commits show too.
       git(folder, [
         'log',
-        'HEAD',
-        '--branches',
-        '--remotes',
+        ...HISTORY_REVISIONS,
         ...BRANCH_LABELS_ONLY,
-        '--date-order',
         '-z',
         `--format=${LOG_FORMAT}`,
         `--max-count=${count + 1}`,
@@ -253,6 +265,32 @@ export class GitCliDataSource implements GitDataSource {
       })),
       hasMore: logged.length > count,
     }
+  }
+
+  /** Lists hashes only (rev-list), which is cheap even for thousands of commits. */
+  async locateCommit(repoId: string, hash: string, within: number | null): Promise<CommitLocation> {
+    const folder = await this.folderOf(repoId)
+    const wanted = checkedHash(hash).toLowerCase()
+    if (!(await hasCommits(folder))) return { kind: 'absent' }
+    const count = within === null ? Infinity : Math.max(1, Math.floor(within))
+    // One more than it looks through, which says whether the history goes on beyond them.
+    const limit = within === null ? [] : [`--max-count=${count + 1}`]
+    const listed = (await git(folder, ['rev-list', ...HISTORY_REVISIONS, ...limit])).split('\n').filter(Boolean)
+    const index = listed.slice(0, count).indexOf(wanted)
+    if (index >= 0) return { kind: 'found', index }
+    return listed.length > count ? { kind: 'further' } : { kind: 'absent' }
+  }
+
+  async getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
+    const folder = await this.folderOf(repoId)
+    const revision = `${checkedHash(hash)}^{commit}`
+    // In UTF-8 whatever i18n.logOutputEncoding says, since that is how runGit reads git's output.
+    const output = await git(folder, ['log', '-1', '--no-walk', '--encoding=UTF-8', `--format=${DETAILS_FORMAT}`, revision, '--']).catch(
+      () => {
+        throw new GitError(`Unknown commit: ${hash}`)
+      },
+    )
+    return parseCommitDetails(output)
   }
 
   async getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {
@@ -278,13 +316,23 @@ export class GitCliDataSource implements GitDataSource {
     // A renamed file needs both paths in the pathspec, or git sees a deletion and an addition.
     const paths = changed.oldPath ? [changed.oldPath, changed.path] : [changed.path]
     // Literal, so a name like '[id].txt' or ':!a.txt' is a file name, not a wildcard or pathspec magic.
-    const diff = await git(folder, ['--literal-pathspecs', 'diff-tree', '-p', '--no-ext-diff', '-M', ...range, '--', ...paths])
+    const diffArgs = ['--literal-pathspecs', 'diff-tree', '-p', '--no-ext-diff', '-M', ...range, '--', ...paths]
+    const diff = await runGit(folder, diffArgs, { maxOutputBytes: this.maxDiffBytes }).catch(sayingDiffTooLarge)
     return parseUnifiedDiff(diff)
+  }
+
+  async getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
+    return readWorkingTree(await this.folderOf(repoId))
+  }
+
+  /** See `workingTree.ts`: the path must be one git lists as changed, so nothing else reaches git. */
+  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
+    return workingTreeDiff(await this.folderOf(repoId), path, this.maxDiffBytes).catch(sayingDiffTooLarge)
   }
 
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */
   async compareFiles(left: CompareSide, right: CompareSide): Promise<Hunk[]> {
-    return parseUnifiedDiff(await compareSides(this.compareLookup, left, right))
+    return parseUnifiedDiff(await compareSides(this.compareLookup, left, right).catch(sayingDiffTooLarge))
   }
 
   async chooseCompareFile(): Promise<PickedFile | null> {
@@ -312,7 +360,7 @@ export class GitCliDataSource implements GitDataSource {
       if (commitsLeft > 0) return { kind: 'confirm', commitsLeft }
     }
     const hookComplaint = await switchTo(folder, plan.args, plan.branch)
-    const changes = countStatusEntries(await git(folder, STATUS))
+    const changes = (await readWorkingTree(folder)).length
     const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), hookComplaint)
     return { kind: 'switched', branch: plan.branch, message }
   }
@@ -336,7 +384,7 @@ export class GitCliDataSource implements GitDataSource {
     const commitsLeft = await commitsOnlyOnDetachedHead(folder, start)
     if (commitsLeft > 0) throw new GitError(leavesCommitsRefusal(request.name, commitsLeft))
     const hookComplaint = await switchTo(folder, ['--no-track', '-c', request.name, start], request.name)
-    const changes = countStatusEntries(await git(folder, STATUS))
+    const changes = (await readWorkingTree(folder)).length
     return { message: withHookFailure(createdBranchMessage(request.name, request.start, true, changes), hookComplaint) }
   }
 
@@ -506,10 +554,10 @@ async function readSummary({ id, path }: StoredRepository): Promise<Repository> 
   if (!(await isFolder(path))) throw new GitError(FOLDER_NOT_FOUND)
   const [currentBranch, changes, lastFetch] = await Promise.all([
     checkedOutBranch(path),
-    git(path, STATUS),
+    readWorkingTree(path),
     lastFetchTime(path),
   ])
-  return { id, name: basename(path), path, currentBranch, changedFileCount: countStatusEntries(changes), lastFetch, problem: null }
+  return { id, name: basename(path), path, currentBranch, changedFileCount: changes.length, lastFetch, problem: null }
 }
 
 function unreadableRepository({ id, path }: StoredRepository, problem: string): Repository {
@@ -545,8 +593,7 @@ async function hasCommits(folder: string): Promise<boolean> {
  * (`--root`) for a root commit. A merge therefore shows what it brought into its first parent.
  */
 async function comparedRange(folder: string, hash: string): Promise<string[]> {
-  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
-  const line = await git(folder, ['rev-list', '--parents', '--max-count=1', `${hash}^{commit}`]).catch(() => {
+  const line = await git(folder, ['rev-list', '--parents', '--max-count=1', `${checkedHash(hash)}^{commit}`]).catch(() => {
     throw new GitError(`Unknown commit: ${hash}`)
   })
   const [commit = '', firstParent] = line.trim().split(' ')
@@ -613,10 +660,15 @@ async function startRefOf(folder: string, branches: BranchLists, start: BranchSt
 
 /** The full hash of a commit the repository has; anything else is refused before git could read it as an option. */
 async function commitNamed(folder: string, hash: string): Promise<string> {
-  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
-  const found = await git(folder, ['rev-parse', '--quiet', '--verify', `${hash}^{commit}`], [1])
+  const found = await git(folder, ['rev-parse', '--quiet', '--verify', `${checkedHash(hash)}^{commit}`], [1])
   if (found.trim() === '') throw new GitError(`Unknown commit: ${hash}`)
   return found.trim()
+}
+
+/** A hash as the renderer sent it, once it can't be read as anything but a hash (an option, a range, a ref). */
+function checkedHash(hash: string): string {
+  if (!COMMIT_HASH.test(hash)) throw new GitError(`Not a commit hash: ${hash}`)
+  return hash
 }
 
 function checkedPath(path: string): string {
@@ -766,4 +818,9 @@ async function switchTo(folder: string, args: string[], branch: string): Promise
       return gitMessage(error.stderr)
     }),
   )
+}
+
+/** A diff, or a file read to be diffed, too large for git's output to be read: said as a diff too large to show. */
+function sayingDiffTooLarge(error: unknown): never {
+  throw error instanceof GitOutputTooLarge ? new GitError(DIFF_TOO_LARGE) : error
 }

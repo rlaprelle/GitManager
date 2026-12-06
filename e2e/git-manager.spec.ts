@@ -15,6 +15,13 @@ const header = (page: Page) => page.locator('header')
 const diffViewer = (page: Page) => page.getByRole('region', { name: 'Diff viewer' })
 const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Repositories and branches' })
 
+/** The diff area heads the selected commit with its hash (full or short) and, when given, its subject. */
+async function expectCommit(page: Page, hash: string, subject?: string): Promise<void> {
+  const details = diffViewer(page).getByTestId('commit-details')
+  await expect(details.getByTestId('commit-hash')).toHaveText(new RegExp(`^${hash}`))
+  if (subject !== undefined) await expect(details.getByRole('heading', { level: 2 })).toHaveText(subject)
+}
+
 // The desktop app's minimum window content size (electron/main/index.ts).
 const SMALLEST_DESKTOP = { width: 1024, height: 640 }
 
@@ -27,7 +34,7 @@ test('opens on the first repository, its newest commit and first file', async ({
   await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
   await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
   await expect(header(page)).toContainText('↑2 vs origin')
-  await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2 · Add reservation expiry job')
+  await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
   await expect(status(page)).toHaveText('Ready')
 })
 
@@ -42,11 +49,11 @@ test('switching repository reloads branches and history', async ({ page }) => {
 
 test('selecting a branch jumps to its tip, and Checkout moves HEAD', async ({ page }) => {
   await sidebar(page).getByRole('button', { name: 'main', exact: true }).click()
-  await expect(diffViewer(page)).toContainText("Changes in c81f5a3 · Merge branch 'bugfix/sku-null-check'")
+  await expectCommit(page, 'c81f5a3', "Merge branch 'bugfix/sku-null-check'")
 
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(header(page).getByTestId('header-branch')).toHaveText('main')
-  await expect(status(page)).toHaveText('Switched to main; 3 uncommitted changes came along')
+  await expect(status(page)).toHaveText('Switched to main')
   await expect(page.getByRole('option', { name: /HEAD → main/ })).toBeVisible()
 })
 
@@ -58,7 +65,7 @@ test('Checkout on a remote branch creates its local branch and switches to it', 
   await sidebar(page).getByRole('button', { name: 'origin/release/2.4', exact: true }).click()
   await sidebar(page).getByRole('button', { name: 'Checkout' }).click()
   await expect(status(page)).toHaveText(
-    'Switched to a new branch release/2.4, tracking origin/release/2.4; 3 uncommitted changes came along',
+    'Switched to a new branch release/2.4, tracking origin/release/2.4',
   )
   await expect(header(page).getByTestId('header-branch')).toHaveText('release/2.4')
   await expect(sidebar(page).getByRole('button', { name: /^release\/2\.4\s*HEAD/ })).toBeVisible()
@@ -69,7 +76,7 @@ test.describe('deleting a branch', () => {
   const deleteButton = (page: Page, name: string) => branch(page, `Delete ${name}`)
 
   test.beforeEach(async ({ page }) => {
-    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2')
+    await expectCommit(page, '9f3a1c2')
   })
 
   test('a local branch whose commits are all elsewhere just goes, and its remote branch stays', async ({ page }) => {
@@ -235,7 +242,7 @@ test.describe('creating a branch', () => {
   const newBranchDialog = (page: Page) => page.getByRole('dialog', { name: 'New branch' })
 
   async function openNewBranchDialog(page: Page) {
-    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2')
+    await expectCommit(page, '9f3a1c2')
     await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
     await expect(newBranchDialog(page)).toBeVisible()
   }
@@ -253,7 +260,7 @@ test.describe('creating a branch', () => {
     await expect(dialog).toBeHidden()
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/new-search')
     await expect(status(page)).toHaveText(
-      'Switched to a new branch feature/new-search, from feature/stock-reservations; 3 uncommitted changes came along',
+      'Switched to a new branch feature/new-search, from feature/stock-reservations',
     )
     await expect(sidebar(page).getByRole('button', { name: /^feature\/new-search\s*HEAD/ })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('option', { name: /HEAD → feature\/new-search/ })).toBeVisible()
@@ -348,7 +355,7 @@ test.describe('creating a branch', () => {
 
   test('creates a branch at an older commit without switching, and selects it there', async ({ page }) => {
     await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
-    await expect(diffViewer(page)).toContainText('Changes in 6b2f0e1')
+    await expectCommit(page, '6b2f0e1')
     await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
     const dialog = newBranchDialog(page)
     await dialog.getByRole('radio', { name: 'Commit' }).check()
@@ -373,8 +380,8 @@ test.describe('creating a branch', () => {
     await expect(dialog.getByRole('radio', { name: 'Branch' })).toBeChecked()
     await dialog.getByLabel('Branch name').fill('hotfix/2.4.1')
     await dialog.getByRole('button', { name: 'Create branch' }).click()
-    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4; 3 uncommitted changes came along')
-    await expect(diffViewer(page)).toContainText('Changes in e5d9a72')
+    await expect(status(page)).toHaveText('Switched to a new branch hotfix/2.4.1, from origin/release/2.4')
+    await expectCommit(page, 'e5d9a72')
   })
 
   test('refuses a name already taken, here or on the remote, and Esc closes the dialog', async ({ page }) => {
@@ -437,19 +444,19 @@ test.describe('moving through the history and the changed files with the keyboar
     await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true')
     await expect(rows.first()).toHaveAttribute('aria-selected', 'false')
     await expect(status(page)).toHaveText(`Viewing commit ${await shortHashOf(rows.nth(1))}`)
-    await expect(diffViewer(page)).toContainText(`Changes in ${await shortHashOf(rows.nth(1))}`)
+    await expectCommit(page, await shortHashOf(rows.nth(1)))
 
     // The end of the list is where the keys stop: there is no going round to the top.
     await page.keyboard.press('End')
     await expect(rows.last()).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(rows.last()).toBeFocused()
-    await expect(diffViewer(page)).toContainText(`Changes in ${await shortHashOf(rows.last())}`)
+    await expectCommit(page, await shortHashOf(rows.last()))
     await expect(changedFiles(page).getByRole('option').first()).toBeVisible()
 
     await page.keyboard.press('Home')
     await expect(rows.first()).toBeFocused()
-    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2 · Add reservation expiry job')
+    await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
     await expect(page.getByTestId('unified-diff')).toContainText('public class ReservationExpiryJob')
 
     // Tab leaves the list, and coming back lands on the selected commit, not the first row.
@@ -548,7 +555,7 @@ test.describe('moving through the repositories and the branches with the keyboar
     await page.keyboard.press('Home')
     await expect(repository(page, 'inventory-service')).toBeFocused()
     await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
-    await expect(diffViewer(page)).toContainText('Changes in 9f3a1c2 · Add reservation expiry job')
+    await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
   })
 
   test('a repository’s Remove is reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
@@ -576,7 +583,7 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(repositories(page).getByRole('row')).toHaveCount(4)
   })
 
-  test('Home brings a list’s heading and its buttons back into sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
+  test('End and Home scroll a list under its heading, which keeps its buttons in sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
     // At the smallest desktop size the five repositories don't fit in their pane.
     await page.setViewportSize(SMALLEST_DESKTOP)
     const heading = sidebar(page).getByRole('heading', { name: 'Repositories', exact: true })
@@ -585,7 +592,9 @@ test.describe('moving through the repositories and the branches with the keyboar
 
     await page.keyboard.press('End')
     await expect(repository(page, 'dotfiles')).toBeFocused()
-    await expect(heading).not.toBeInViewport()
+    await expect(repository(page, 'inventory-service')).not.toBeInViewport()
+    await expect(heading).toBeInViewport({ ratio: 1 })
+    await expect(add).toBeInViewport({ ratio: 1 })
 
     // Nothing is below the last row: the focus stays on its Remove.
     await page.keyboard.press('ArrowRight')
@@ -594,8 +603,8 @@ test.describe('moving through the repositories and the branches with the keyboar
 
     await page.keyboard.press('Home')
     await expect(repository(page, 'inventory-service')).toBeFocused()
-    await expect(heading).toBeInViewport()
-    await expect(add).toBeInViewport()
+    await expect(repository(page, 'inventory-service')).toBeInViewport({ ratio: 1 })
+    await expect(heading).toBeInViewport({ ratio: 1 })
   })
 
   test('the branches are one list for the keys, Local then Remote, and moving selects the branch', async ({ page }) => {
@@ -607,7 +616,7 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(branch(page, 'main')).toBeFocused()
     await expect(branch(page, 'main')).toHaveAttribute('aria-pressed', 'true')
     await expect(status(page)).toHaveText('Selected main (tip c81f5a3)')
-    await expect(diffViewer(page)).toContainText('Changes in c81f5a3')
+    await expectCommit(page, 'c81f5a3')
     await expect(page.getByRole('listbox', { name: 'Changed files' }).getByRole('option').first()).toBeVisible()
 
     // Down from the last local branch is the first remote one.
@@ -617,7 +626,7 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(branch(page, 'origin/main')).toHaveAttribute('aria-pressed', 'true')
     await page.keyboard.press('End')
     await expect(branch(page, 'origin/release/2.4')).toBeFocused()
-    await expect(diffViewer(page)).toContainText('Changes in e5d9a72')
+    await expectCommit(page, 'e5d9a72')
 
     // One Tab stop for both: the selected branch's own button, and the buttons beside it.
     await expect(sidebar(page).locator('[role="grid"][aria-label$="branches"] button[aria-pressed][tabindex="0"]')).toHaveCount(1)
@@ -673,6 +682,95 @@ test.describe('moving through the repositories and the branches with the keyboar
     await page.keyboard.press('ArrowDown')
     await expect(repository(page, 'pricing-api')).toBeFocused()
     expect(await ring(repository(page, 'pricing-api'))).toEqual({ style: 'solid', width: '2px' })
+  })
+})
+
+test.describe('uncommitted changes', () => {
+  const commits = (page: Page) => page.getByRole('listbox', { name: 'Commits' })
+  const row = (page: Page) => commits(page).getByTestId('uncommitted-row')
+  const changedFiles = (page: Page) => page.getByRole('listbox', { name: 'Changed files' })
+  const fileRow = (page: Page, name: RegExp) => changedFiles(page).getByRole('option', { name })
+  const details = (page: Page) => diffViewer(page).getByTestId('uncommitted-details')
+
+  test.beforeEach(async ({ page }) => {
+    await expectCommit(page, '9f3a1c2')
+    await sidebar(page).getByRole('button', { name: /^storefront-web/ }).click()
+  })
+
+  test('a repository with changes opens on their row, above the newest commit, with no author, date or hash', async ({ page }) => {
+    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('7 changed')
+    await expect(row(page)).toHaveAttribute('aria-selected', 'true')
+    await expect(row(page)).toHaveAccessibleName('Uncommitted changes, 7 files, not committed yet')
+    await expect(commits(page).getByRole('option').first()).toHaveAttribute('data-testid', 'uncommitted-row')
+    await expect(row(page)).toHaveText(/^Uncommitted changes\s*7 files\s*Not committed yet$/)
+
+    await expect(details(page).getByRole('heading', { level: 2 })).toHaveText('Uncommitted changes')
+    await expect(details(page)).toContainText('7 files changed on develop since its last commit')
+    await expect(diffViewer(page).getByTestId('commit-details')).toHaveCount(0)
+    await expect(diffViewer(page).getByTestId('commit-hash')).toHaveCount(0)
+  })
+
+  test('lists each change once, marked by how much is staged and what kind of path it is', async ({ page }) => {
+    await expect(changedFiles(page).getByRole('option')).toHaveCount(7)
+    const marks = (name: RegExp) => fileRow(page, name).getByTestId('change-mark')
+    await expect(marks(/CartDrawer\.tsx/)).toHaveText(['partly staged'])
+    await expect(marks(/useCart\.ts/)).toHaveText(['staged'])
+    await expect(fileRow(page, /useCart\.ts/)).toContainText('renamed from useBasket.ts')
+    await expect(marks(/theme\.css/)).toHaveCount(0)
+    await expect(marks(/design-tokens/)).toHaveText(['submodule'])
+    await expect(marks(/checkout\//)).toHaveText(['untracked'])
+    await expect(fileRow(page, /\.env\.example/)).toContainText('?')
+  })
+
+  test('a change’s diff shows in both views, against the last commit', async ({ page }) => {
+    await expect(page.getByTestId('unified-diff')).toContainText('return <EmptyCart onClose={onClose} />')
+
+    await diffViewer(page).getByRole('button', { name: 'Simple diff' }).click()
+    const diff = page.getByTestId('side-by-side-diff')
+    await expect(diff.getByTestId('left-label')).toHaveText('CartDrawer.tsx @ HEAD')
+    await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (working tree)')
+    await expect(diff.locator('[data-side="right"][data-cell="add"]').first()).toContainText('<EmptyCart onClose={onClose} />')
+  })
+
+  test('an untracked folder lists its files, and a submodule shows its two commits', async ({ page }) => {
+    await fileRow(page, /checkout\//).click()
+    const folder = diffViewer(page).getByRole('list', { name: 'Files in the folder' })
+    await expect(folder.getByRole('listitem')).toHaveText(['docs/checkout/empty-cart.png', 'docs/checkout/flow.md'])
+    await expect(diffViewer(page).getByRole('button', { name: 'Simple diff' })).toHaveCount(0)
+
+    await fileRow(page, /design-tokens/).click()
+    await expect(diffViewer(page).getByTestId('submodule-from')).toHaveText('3b9e1f0')
+    await expect(diffViewer(page).getByTestId('submodule-to')).toHaveText('e47a20d')
+    await expect(diffViewer(page).getByTestId('submodule-change')).toContainText('Have uncommitted changes')
+  })
+
+  test('a click leaves the row for a commit and comes back, and the arrow keys move between them', async ({ page }) => {
+    await commits(page).getByRole('option').nth(1).click()
+    await expectCommit(page, '5f8c2a4')
+    await expect(row(page)).toHaveAttribute('aria-selected', 'false')
+
+    await row(page).click()
+    await expect(status(page)).toHaveText('Viewing uncommitted changes')
+    await expect(details(page)).toBeVisible()
+
+    await row(page).focus()
+    await page.keyboard.press('ArrowDown')
+    await expectCommit(page, '5f8c2a4')
+    await page.keyboard.press('ArrowUp')
+    await expect(row(page)).toBeFocused()
+    await expect(row(page)).toHaveAttribute('aria-selected', 'true')
+    await expect(changedFiles(page).getByRole('option')).toHaveCount(7)
+  })
+
+  test('at the smallest desktop size the row, its files and the diff fit without page scroll', async ({ page }) => {
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    await expect(row(page)).toBeInViewport()
+    await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
+    const overflow = await page.evaluate(() => ({
+      x: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      y: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+    }))
+    expect(overflow).toEqual({ x: 0, y: 0 })
   })
 })
 
@@ -772,6 +870,60 @@ test('at the smallest desktop size the header stays one row: the branch its note
   expect((await named.boundingBox())!.width).toBeGreaterThanOrEqual(20)
 })
 
+test('at the smallest desktop size a long checked-out branch is cut short, and the header stays one row', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  await expectCommit(page, '9f3a1c2')
+  const name = `feature/${'a-very-long-branch-name-'.repeat(20)}end`
+  await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New branch' })
+  await dialog.getByLabel('Branch name').fill(name)
+  await dialog.getByRole('button', { name: 'Create branch' }).click()
+  const chip = header(page).getByTestId('header-branch')
+  await expect(chip).toHaveText(name)
+
+  // One row: Push is beside the branch, not on a row of its own under it.
+  const branch = (await chip.boundingBox())!
+  const push = (await header(page).getByRole('button', { name: 'Push' }).boundingBox())!
+  expect(push.y).toBeLessThan(branch.y + branch.height)
+  await expect(chip).toHaveAttribute('title', name)
+  // The repository's name is whole: in sight, and not cut short.
+  const repo = header(page).getByTestId('header-repo')
+  await expect(repo).toBeInViewport({ ratio: 1 })
+  expect(await repo.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  // Room for a good part of the name, and the panes below keep theirs.
+  expect(branch.width).toBeGreaterThan(80)
+  await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
+  const overflow = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)
+  expect(overflow).toBe(0)
+})
+
+test('in a browser just wider than the narrow layout, a header note that can’t fit is clipped at the edge of its part, short of Fetch', async ({ page }) => {
+  // The longest note: the checked-out branch's remote branch deleted. At 860 wide (the desktop layout's
+  // narrowest) its words need more room than the header has left, which the app's smallest window never is.
+  await expectCommit(page, '9f3a1c2')
+  await sidebar(page).getByRole('button', { name: 'origin/feature/stock-reservations', exact: true }).click()
+  await sidebar(page).getByRole('button', { name: 'Delete origin/feature/stock-reservations', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete origin/feature/stock-reservations?' })
+    .getByRole('button', { name: 'Delete', exact: true })
+    .click()
+  const note = header(page).getByTestId('header-sync')
+  await expect(note).toHaveText('origin/feature/stock-reservations was deleted')
+
+  await page.setViewportSize({ width: 860, height: 640 })
+  const part = (await header(page).getByTestId('header-repo').locator('..').boundingBox())!
+  const noteBox = (await note.boundingBox())!
+  expect(noteBox.x + noteBox.width, 'the note runs past its part: the case this is about').toBeGreaterThan(part.x + part.width + 4)
+  // Past the edge nothing of it is drawn, so however far it runs it never lands on Fetch.
+  const drawnPastTheEdge = await page.evaluate(
+    ({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest('[data-testid="header-sync"]')),
+    { x: part.x + part.width + 4, y: noteBox.y + noteBox.height / 2 },
+  )
+  expect(drawnPastTheEdge).toBe(false)
+  const fetch = (await header(page).getByRole('button', { name: 'Fetch' }).boundingBox())!
+  expect(fetch.x).toBeGreaterThan(part.x + part.width)
+})
+
 test('at the smallest desktop size the diff stays on screen and a long history scrolls inside its pane', async ({ page }) => {
   await page.setViewportSize(SMALLEST_DESKTOP)
   await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
@@ -786,6 +938,55 @@ test('at the smallest desktop size branch labels stay inside the description col
     .getByTestId('commit-description')
     .evaluateAll((cells) => cells.filter((cell) => cell.scrollWidth > cell.clientWidth).map((cell) => cell.textContent))
   expect(overflowing).toEqual([])
+})
+
+test('at the smallest desktop size a long message keeps the status bar one line, its whole text in the tooltip', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  await expectCommit(page, '9f3a1c2')
+  const footer = page.locator('footer')
+  const oneLine = (await footer.boundingBox())!.height
+
+  // A branch name has no length limit, so the message naming it can be as long as a git failure listing files.
+  // Not checked out, so that only the status bar has the long name to fit.
+  const name = `feature/${'a-very-long-branch-name-'.repeat(20)}end`
+  await sidebar(page).getByRole('button', { name: 'New branch…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New branch' })
+  await dialog.getByLabel('Branch name').fill(name)
+  await dialog.getByRole('checkbox', { name: 'Check out the new branch' }).uncheck()
+  await dialog.getByRole('button', { name: 'Create branch' }).click()
+  await expect(status(page)).toHaveText(`Created ${name} from feature/stock-reservations`)
+
+  expect((await footer.boundingBox())!.height).toBe(oneLine)
+  await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
+  const overflow = await page.evaluate(() => ({
+    x: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    y: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }))
+  expect(overflow).toEqual({ x: 0, y: 0 })
+  // Cut short, not wrapped or spilled: the text is wider than the room it is shown in.
+  expect(await status(page).evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect(status(page)).toHaveAttribute('title', (await status(page).textContent())!)
+})
+
+test('at the smallest desktop size the repository and branch lists scroll under their headings, which keep their buttons in sight', async ({ page }) => {
+  await page.setViewportSize(SMALLEST_DESKTOP)
+  const lists = [
+    { grid: 'Repositories', heading: 'Repositories', button: 'Add repository' },
+    { grid: 'Local branches', heading: 'Branches', button: 'New branch…' },
+  ]
+  for (const { grid, heading, button } of lists) {
+    const scrolled = await sidebar(page)
+      .getByRole('grid', { name: grid })
+      .evaluate((rows) => {
+        let scroller = rows.parentElement!
+        while (getComputedStyle(scroller).overflowY !== 'auto') scroller = scroller.parentElement!
+        scroller.scrollTop = scroller.scrollHeight
+        return scroller.scrollTop
+      })
+    expect(scrolled, `${grid} scrolls at this size`).toBeGreaterThan(0)
+    await expect(sidebar(page).getByRole('heading', { name: heading, exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(sidebar(page).getByRole('button', { name: button })).toBeInViewport({ ratio: 1 })
+  }
 })
 
 test('compare a file on two branches, picking it from a branch’s file list, then one from another repository', async ({ page }) => {
@@ -814,6 +1015,101 @@ test('compare a file on two branches, picking it from a branch’s file list, th
   await page.getByRole('button', { name: 'Swap left and right files' }).click()
   await expect(page.getByTestId('left-label')).toHaveText('pricing-api · pom.xml')
   await expect(page.getByLabel('Left file: repository')).toHaveValue('pricing')
+})
+
+test.describe('diffs too large to draw at once, and commits of thousands of files', () => {
+  const changedFiles = (page: Page) => page.getByRole('listbox', { name: 'Changed files' })
+  const lineText = (page: Page) => page.getByTestId('unified-diff').getByTestId('line-text')
+
+  /** build-tools' commit that generated an API client: 2,502 files, a lockfile of 3,600 changed lines and a minified bundle. */
+  async function openGeneratedClient(page: Page): Promise<void> {
+    await sidebar(page).getByRole('button', { name: /^build-tools/ }).click()
+    await page.getByRole('option', { name: /Generate the API client/ }).click()
+    await expect(diffViewer(page)).toContainText('2,502 files changed')
+  }
+
+  test('a large diff is summarised, drawn when asked, and summarised again for the next file', async ({ page }) => {
+    await openGeneratedClient(page)
+    await changedFiles(page).getByRole('option', { name: /package-lock\.json/ }).click()
+
+    const summary = page.getByTestId('large-diff')
+    await expect(summary).toContainText('This diff is large, so it isn’t drawn yet')
+    await expect(summary).toContainText('1,800 lines added and 1,800 removed')
+    await expect(page.getByTestId('unified-diff')).toHaveCount(0)
+
+    await summary.getByRole('button', { name: 'Show the diff anyway' }).click()
+    await expect(page.getByTestId('unified-diff').locator('[data-kind="add"]')).toHaveCount(1800)
+    await expect(summary).toHaveCount(0)
+
+    await changedFiles(page).getByRole('option', { name: /client\.min\.js/ }).click()
+    await changedFiles(page).getByRole('option', { name: /package-lock\.json/ }).click()
+    await expect(summary).toBeVisible()
+  })
+
+  test('a very long line is cut short, and shown whole when asked, in either diff', async ({ page }) => {
+    await openGeneratedClient(page)
+    // The bundle is the commit's first file: its one line is cut at LONG_LINE_CHARS.
+    const line = lineText(page).nth(1)
+    expect((await line.textContent())!.length).toBe(2000)
+    const showAll = page.getByTestId('unified-diff').getByRole('button', { name: /^Show all [\d,]+ characters$/ })
+    const whole = Number((await showAll.textContent())!.replace(/\D/g, ''))
+    expect(whole).toBeGreaterThan(20000)
+
+    await showAll.click()
+    expect((await line.textContent())!.length).toBe(whole)
+    await expect(showAll).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Simple diff' }).click()
+    const right = page.getByTestId('side-by-side-diff').locator('[data-side="right"][data-cell="add"]')
+    await expect(right.getByRole('button', { name: /^Show all/ })).toBeVisible()
+    await right.getByRole('button', { name: /^Show all/ }).click()
+    expect((await right.getByTestId('line-text').textContent())!.length).toBe(whole)
+  })
+
+  test('a commit of thousands of files draws only the rows in sight, and the keys still reach every one', async ({ page }) => {
+    await openGeneratedClient(page)
+    const files = changedFiles(page).getByRole('option')
+    expect(await files.count(), 'rows in the page').toBeLessThan(60)
+    await files.first().focus()
+
+    await page.keyboard.press('End')
+    const last = changedFiles(page).getByRole('option', { name: /SupplierError\.java/ })
+    await expect(last).toBeFocused()
+    await expect(last).toHaveAttribute('aria-selected', 'true')
+    await expect(last).toHaveAttribute('aria-posinset', '2502')
+    await expect(last).toHaveAttribute('aria-setsize', '2502')
+    await expect(last).toBeInViewport()
+    await expect(diffViewer(page)).toContainText('src/generated/api/warehouses/SupplierError.java')
+    expect(await files.count(), 'rows in the page at the end').toBeLessThan(60)
+
+    // Scrolled back to the top with the wheel, the selected row is still there and keeps the focus.
+    await changedFiles(page).hover()
+    await page.mouse.wheel(0, -200_000)
+    await expect(files.first()).toHaveAttribute('aria-posinset', '1')
+    await expect(last).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    const before = changedFiles(page).getByRole('option', { name: /SupplierLink\.java/ })
+    await expect(before).toBeFocused()
+    await expect(before).toHaveAttribute('aria-posinset', '2501')
+    await expect(before).toBeInViewport()
+
+    await page.keyboard.press('PageUp')
+    await expect(changedFiles(page).locator(':focus')).toHaveAttribute('aria-selected', 'true')
+    const afterPageUp = Number(await changedFiles(page).locator(':focus').getAttribute('aria-posinset'))
+    expect(afterPageUp).toBeLessThan(2501)
+    expect(afterPageUp).toBeGreaterThan(2400)
+
+    // Tab leaves the list, and coming back lands on the selected file.
+    await page.keyboard.press('Tab')
+    await expect(changedFiles(page).locator(':focus')).toHaveCount(0)
+    await page.keyboard.press('Shift+Tab')
+    await expect(changedFiles(page).locator(':focus')).toHaveAttribute('aria-posinset', String(afterPageUp))
+
+    await page.keyboard.press('Home')
+    await expect(files.first()).toBeFocused()
+    await expect(files.first()).toHaveAttribute('aria-posinset', '1')
+    await expect(page.getByText('2,502 files changed')).toBeInViewport()
+  })
 })
 
 test.describe('cloning a repository', () => {
@@ -1250,4 +1546,64 @@ test('the browser tab shows the app icon', async ({ page }) => {
   expect(response.ok()).toBe(true)
   expect(response.headers()['content-type']).toContain('image/svg+xml')
   expect(await response.text()).toContain('<svg')
+})
+
+test.describe('a commit’s details', () => {
+  const details = (page: Page) => diffViewer(page).getByTestId('commit-details')
+  const commitRow = (page: Page, subject: string) =>
+    page.getByRole('listbox', { name: 'Commits' }).getByRole('option', { name: new RegExp(subject) })
+
+  test('heads the diff with who wrote the commit, its hash and parent, and the start of its message', async ({ page }) => {
+    await expect(details(page)).toContainText('You <you@example.com> · Today 11:42')
+    await expect(details(page).getByTestId('commit-hash')).toHaveText('9f3a1c2')
+    await expect(details(page).getByRole('button', { name: 'Go to parent 4e7b0d9' })).toBeVisible()
+    await expect(details(page).getByTestId('message-preview')).toHaveText(/^Reservations that are never checked out/)
+    await expect(details(page)).not.toContainText('Refs: INV-212')
+  })
+
+  test('says who committed a commit someone else wrote, and when', async ({ page }) => {
+    await commitRow(page, 'Paginate GET /items').click()
+    await expect(details(page)).toContainText(/committed .+ by J\. Lindqvist <j\.lindqvist@example\.com>/)
+  })
+
+  test('opens the whole message in place, and the files and diff stay in sight on the smallest window', async ({ page }) => {
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    await details(page).getByRole('button', { name: 'Show the whole message' }).click()
+    const whole = details(page).getByRole('region', { name: 'Whole message' })
+    await expect(whole).toContainText('Refs: INV-212')
+    // It scrolls within the room it has, rather than growing.
+    expect(await whole.evaluate((box) => box.scrollHeight > box.clientHeight)).toBe(true)
+
+    const files = page.getByRole('listbox', { name: 'Changed files' })
+    await expect(files).toBeInViewport()
+    const diff = diffViewer(page).getByTestId('unified-diff')
+    await expect(diff).toBeInViewport()
+    const shown = (await diff.boundingBox())!
+    expect(SMALLEST_DESKTOP.height - shown.y).toBeGreaterThan(40)
+
+    await details(page).getByRole('button', { name: 'Show less' }).click()
+    await expect(whole).toHaveCount(0)
+  })
+
+  test('goes to a parent clicked in the header, selecting it in the history', async ({ page }) => {
+    await sidebar(page).getByRole('button', { name: 'main', exact: true }).click()
+    await expectCommit(page, 'c81f5a3')
+    await details(page).getByRole('button', { name: 'Go to parent 2d6e914' }).click()
+    await expect(commitRow(page, 'Guard against null SKU')).toHaveAttribute('aria-selected', 'true')
+    await expectCommit(page, '2d6e914', 'Guard against null SKU in lookup')
+  })
+
+  test('warns when a parent isn’t in the history at all', async ({ page }) => {
+    await commitRow(page, 'Add actuator health endpoints').click()
+    await details(page).getByRole('button', { name: 'Go to parent 0d4c2aa' }).click()
+    await expect(page.getByTestId('toasts')).toContainText('0d4c2aa isn’t in this repository’s history')
+    await expectCommit(page, 'b91e6c4')
+  })
+
+  test('copies the hash with one click', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await details(page).getByRole('button', { name: 'Copy the full hash' }).click()
+    await expect(status(page)).toHaveText('Copied the full hash of 9f3a1c2')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('9f3a1c2')
+  })
 })

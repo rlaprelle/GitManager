@@ -1,12 +1,16 @@
 import type { ConflictFile, TrackedBranch } from '@/types/git'
 import type { SampleCommit, SampleFileChange, SampleRepository } from './sampleTypes'
+import { storefrontWorkingTree } from './sampleWorkingTree'
 import {
   checkoutServiceDiff,
   ciCacheDiff,
   distrolessDiff,
   expiryJobDiff,
+  generatedModelDiff,
   gitignoreIdeDiff,
   healthEndpointsDiff,
+  lockfileUpgradeDiff,
+  minifiedBundleDiff,
   paginateItemsDiff,
   pomBumpDiff,
   pricingClientDiff,
@@ -102,7 +106,7 @@ const inventoryService: SampleRepository = {
   name: 'inventory-service',
   path: 'C:\\dev\\inventory-service',
   currentBranch: 'feature/stock-reservations',
-  changedFileCount: 3,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   mergeConflicts: { main: MAIN_INTO_RESERVATIONS },
   localBranches: [
@@ -122,6 +126,25 @@ const inventoryService: SampleRepository = {
       message: 'Add reservation expiry job',
       author: 'You',
       date: daysAgo(0, '11:42'),
+      body: [
+        'Reservations that are never checked out held their stock for ever. A',
+        'scheduled job now releases every reservation older than',
+        'inventory.reservations.ttl-minutes, once a minute.',
+        '',
+        'The job runs on one instance only: it takes the reservation table’s',
+        'advisory lock first, and skips the run when another instance holds it.',
+        'Releasing is idempotent, so a run that overlaps a checkout can at worst',
+        'release a reservation that was about to be released anyway.',
+        '',
+        'Configuration:',
+        '- inventory.reservations.ttl-minutes (default 15)',
+        '- inventory.reservations.expiry-cron (default every minute)',
+        '',
+        'Not done yet: a metric for how many reservations expire, which needs',
+        'the actuator work in release/2.4 to land first.',
+        '',
+        'Refs: INV-212',
+      ].join('\n'),
       refs: ['feature/stock-reservations'],
       parents: ['4e7b0d9'],
       files: [
@@ -153,6 +176,7 @@ const inventoryService: SampleRepository = {
       message: "Merge branch 'bugfix/sku-null-check'",
       author: 'M. Okafor',
       date: daysAgo(1, '16:20'),
+      body: 'Fixes the lookup that failed for items imported without a SKU.',
       refs: ['main', 'origin/main'],
       parents: ['6b2f0e1', '2d6e914'],
       files: SKU_FIX_FILES,
@@ -215,6 +239,8 @@ const inventoryService: SampleRepository = {
       message: 'Paginate GET /items',
       author: 'You',
       date: daysAgo(7, '13:05'),
+      // Rebased onto main by a colleague the next morning.
+      committer: { name: 'J. Lindqvist', email: 'j.lindqvist@example.com', date: daysAgo(6, '08:51') },
       refs: [],
       parents: ['f3a0d28'],
       files: [
@@ -252,7 +278,7 @@ const pricingApi: SampleRepository = {
   name: 'pricing-api',
   path: 'C:\\dev\\pricing-api',
   currentBranch: 'main',
-  changedFileCount: 0,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '7c1d2e0', upstream: origin('main') }],
   remoteBranches: [
@@ -308,7 +334,7 @@ const storefrontWeb: SampleRepository = {
   name: 'storefront-web',
   path: 'C:\\dev\\storefront-web',
   currentBranch: 'develop',
-  changedFileCount: 1,
+  workingTree: storefrontWorkingTree,
   lastFetch: minutesAgo(12),
   localBranches: [
     { name: 'develop', ahead: 1, behind: 0, tipHash: '5f8c2a4', upstream: origin('develop') },
@@ -346,12 +372,35 @@ const storefrontWeb: SampleRepository = {
   ]),
 }
 
+const API_DOMAINS = [
+  'billing', 'catalog', 'checkout', 'customers', 'delivery', 'discounts', 'events', 'fulfilment', 'identity',
+  'inventory', 'invoices', 'ledger', 'loyalty', 'media', 'messaging', 'orders', 'payments', 'pricing', 'refunds',
+  'reports', 'reviews', 'search', 'shipping', 'suppliers', 'warehouses',
+]
+const API_NOUNS = ['Order', 'Invoice', 'Customer', 'Shipment', 'Product', 'Payment', 'Refund', 'Coupon', 'Address', 'Supplier']
+const API_SUFFIXES = ['', 'Request', 'Response', 'Summary', 'Page', 'Filter', 'Status', 'Event', 'Link', 'Error']
+
+/** A commit with thousands of files: the API client as generated, 25 × 10 × 10 classes, and its bundle and lockfile. */
+const GENERATED_CLIENT_FILES: SampleFileChange[] = [
+  { path: 'dist/client.min.js', status: 'A', hunks: minifiedBundleDiff },
+  { path: 'package-lock.json', status: 'M', hunks: lockfileUpgradeDiff },
+  ...API_DOMAINS.flatMap((domain) =>
+    API_NOUNS.flatMap((noun) =>
+      API_SUFFIXES.map((suffix): SampleFileChange => ({
+        path: `src/generated/api/${domain}/${noun}${suffix}.java`,
+        status: 'A',
+        hunks: generatedModelDiff(domain, `${noun}${suffix}`),
+      })),
+    ),
+  ),
+]
+
 const buildTools: SampleRepository = {
   id: 'buildtools',
   name: 'build-tools',
   path: 'C:\\dev\\build-tools',
   currentBranch: 'main',
-  changedFileCount: 0,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: origin('main') }],
   remoteBranches: [{ name: 'origin/main', tipHash: '4c6b9e2', isDefault: true }],
@@ -363,6 +412,14 @@ const buildTools: SampleRepository = {
       date: daysAgo(6, '11:02'),
       refs: ['main', 'origin/main'],
       files: [{ path: '.github/workflows/build.yml', status: 'M', hunks: ciCacheDiff }],
+    },
+    {
+      hash: '5e8b1f4',
+      message: 'Generate the API client from openapi.yaml',
+      author: 'R. Castellanos',
+      date: daysAgo(6, '08:30'),
+      refs: [],
+      files: GENERATED_CLIENT_FILES,
     },
     {
       hash: 'a8f13d7',
@@ -388,7 +445,7 @@ const dotfiles: SampleRepository = {
   name: 'dotfiles',
   path: 'C:\\dev\\dotfiles',
   currentBranch: 'main',
-  changedFileCount: 0,
+  workingTree: [],
   lastFetch: minutesAgo(12),
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8', upstream: origin('main') }],
   remoteBranches: [{ name: 'origin/main', tipHash: '6d2a0f8', isDefault: true }],

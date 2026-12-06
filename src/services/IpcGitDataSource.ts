@@ -8,12 +8,15 @@ import type {
   CheckoutTarget,
   CloneProgress,
   CloneRequest,
+  CommitDetails,
+  CommitLocation,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
   DeleteBranchRequest,
   DeletePreview,
   FileChange,
+  FileDiff,
   HistoryPage,
   Hunk,
   ListedBranch,
@@ -24,6 +27,7 @@ import type {
   PickedFile,
   Repository,
   UnfinishedOperation,
+  WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
 
@@ -46,12 +50,28 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.getHistory(repoId, limit)
   }
 
+  locateCommit(repoId: string, hash: string, within: number | null): Promise<CommitLocation> {
+    return this.git.locateCommit(repoId, hash, within)
+  }
+
+  getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
+    return this.git.getCommitDetails(repoId, hash)
+  }
+
   getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {
     return this.git.getCommitFiles(repoId, hash)
   }
 
   getFileDiff(repoId: string, hash: string, path: string): Promise<Hunk[]> {
     return this.git.getFileDiff(repoId, hash, path)
+  }
+
+  getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
+    return this.git.getWorkingTreeFiles(repoId)
+  }
+
+  getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
+    return this.git.getWorkingTreeDiff(repoId, path)
   }
 
   /** Plain copies: the composable keeps the sides in refs, whose proxies IPC can't clone. */

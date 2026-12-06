@@ -1,20 +1,35 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Commit, FileChange, Hunk } from '@/types/git'
+import type { Commit, CommitDetails, FileChange, FileDiff, Hunk } from '@/types/git'
 import type { DiffMode } from '@/composables/useGitManager'
-import { shortHash, splitPath } from '@/lib/format'
+import { countLabel, pluralize, shortHash, splitPath } from '@/lib/format'
+import { type DiffSize, largeDiffSummary, sizeLabel } from '@/lib/largeDiff'
 import { PANE_LIMITS } from '@/lib/paneLayout'
 import GmIcon from '../GmIcon.vue'
 import PaneDivider from '../PaneDivider.vue'
 import ChangedFileList from './ChangedFileList.vue'
+import CommitDetailsHeader from './CommitDetailsHeader.vue'
 import ComparePathInputs, { type CompareView } from './ComparePathInputs.vue'
 import DiffModeToggle from './DiffModeToggle.vue'
 import SideBySideDiff from './SideBySideDiff.vue'
+import SubmoduleChange from './SubmoduleChange.vue'
 import UnifiedDiff from './UnifiedDiff.vue'
+import UntrackedFolder from './UntrackedFolder.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** Undefined while the history loads, or when there is none; the panel keeps its place. */
   commit: Commit | undefined
+  /**
+   * Set while the history's Uncommitted changes row is selected: how many there are, and what HEAD is
+   * ('main', 'detached HEAD'). The panel then shows them, and no commit.
+   */
+  uncommitted?: { count: number; head: string } | null
+  /** The selected file's diff when it has no lines: an untracked folder's files, or a submodule's commits. */
+  fileDiff?: FileDiff | null
+  /** The commit's whole message, author, committer and parents; null while they load. */
+  details?: CommitDetails | null
+  /** What the commit's dates are told against ('Today 11:42'). */
+  now?: Date
   /** Shown instead of files and diff when there's no commit ('No commits yet'). */
   emptyMessage?: string
   files: FileChange[]
@@ -30,11 +45,15 @@ const props = defineProps<{
   compareLabels: { left: string; right: string }
   /** Shown instead of the diff: no text changes, files that are the same, or a failed load. */
   diffMessage?: string | null
+  /** The diff's size when it is too large to draw at once: the area summarises it instead. */
+  largeDiff?: DiffSize | null
   /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
-}>()
+}>(), { details: null, now: () => new Date(), uncommitted: null, fileDiff: null })
 
 const emit = defineEmits<{
+  selectParent: [hash: string]
+  copyHash: [hash: string]
   selectFile: [index: number]
   /** The arrow keys moved to a file in the list: its diff can wait until they stop. */
   moveToFile: [index: number]
@@ -49,26 +68,43 @@ const emit = defineEmits<{
   swap: []
   resizeFileList: [width: number]
   resetFileList: []
+  /** Draw the large diff anyway. */
+  showLargeDiff: []
 }>()
 
 const file = computed<FileChange | undefined>(
   () => props.files[Math.min(props.selectedFileIndex, props.files.length - 1)],
 )
 
-/** For the simple diff's column headings, which only show while there is a commit. */
-const commitHash = computed(() => (props.commit ? shortHash(props.commit.hash) : ''))
+/**
+ * The two versions the simple diff's column headings tell a file's sides by: a commit's file is its parent's
+ * against its own; an uncommitted change (no commit is selected) is the last commit's against the working tree's.
+ */
+const versions = computed(() => {
+  if (!props.commit) return { before: '@ HEAD', after: '(working tree)' }
+  const hash = shortHash(props.commit.hash)
+  return { before: `@ ${hash}^`, after: `@ ${hash}` }
+})
 
 const leftLabel = computed(() => {
   if (props.compareOpen) return props.compareLabels.left
   if (!file.value || file.value.status === 'A') return '(new file)'
   // A renamed file's earlier version had its old name.
   const before = file.value.oldPath ?? file.value.path
-  return `${splitPath(before).name} @ ${commitHash.value}^`
+  return `${splitPath(before).name} ${versions.value.before}`
 })
 
 const rightLabel = computed(() => {
   if (props.compareOpen) return props.compareLabels.right
-  return file.value ? `${splitPath(file.value.path).name} @ ${commitHash.value}` : ''
+  return file.value ? `${splitPath(file.value.path).name} ${versions.value.after}` : ''
+})
+
+/** The selected file's diff isn't lines: the diff area shows a folder's files or a submodule's commits instead. */
+const entry = computed(() => (props.compareOpen || props.fileDiff?.kind === 'hunks' ? null : props.fileDiff))
+
+const backLabel = computed(() => {
+  if (props.commit) return `Back to ${shortHash(props.commit.hash)}`
+  return props.uncommitted ? 'Back to uncommitted changes' : 'Back'
 })
 
 /** Desktop width only, overriding the list's own flex sizing; the diff column keeps PANE_LIMITS' 480 px. */
@@ -83,14 +119,41 @@ const toolbarButton =
     aria-label="Diff viewer"
     class="flex min-h-[240px] flex-[0_1_400px] flex-col border-t border-gm-line-strong bg-gm-sidebar max-[860px]:flex-none"
   >
-    <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-gm-line px-4 py-2">
+    <!--
+      On a desktop-sized window the header may give up height, and a commit's open message is what gives it up
+      (CommitDetailsHeader), so that the files and the diff below always keep some. On a narrow one the page
+      scrolls instead.
+    -->
+    <div
+      class="flex flex-none flex-wrap gap-x-3 gap-y-2 border-b border-gm-line px-4 py-2 min-[860px]:min-h-0 min-[860px]:flex-[0_1_auto] min-[860px]:flex-nowrap min-[860px]:overflow-hidden"
+      :class="compareOpen ? 'items-center' : 'items-start'"
+    >
       <template v-if="!compareOpen">
-        <h2 v-if="commit" class="m-0 min-w-0 truncate text-[13px] font-semibold">
-          Changes in
-          <span class="font-mono font-medium text-gm-ref-local-text">{{ shortHash(commit.hash) }}</span>
-          · {{ commit.message }}
-        </h2>
-        <button type="button" :class="toolbarButton" class="ml-auto" @click="emit('openCompare')">
+        <div
+          v-if="uncommitted"
+          data-testid="uncommitted-details"
+          class="flex min-w-0 flex-[1_1_420px] flex-col gap-1 self-stretch"
+        >
+          <h2 class="m-0 flex items-center gap-2 text-[14px] leading-5 font-semibold">
+            <GmIcon name="pencil" :size="15" class="flex-none text-gm-warn" />
+            Uncommitted changes
+          </h2>
+          <p class="m-0 text-[12px] leading-[18px] text-gm-muted">
+            {{ pluralize(uncommitted.count, 'file', 'files') }} changed on
+            <span class="font-mono text-gm-ref-local-text">{{ uncommitted.head }}</span>
+            since its last commit, staged or not. Nothing here is committed yet.
+          </p>
+        </div>
+        <CommitDetailsHeader
+          v-else-if="commit"
+          :key="commit.hash"
+          :commit="commit"
+          :details="details"
+          :now="now"
+          @select-parent="emit('selectParent', $event)"
+          @copy-hash="emit('copyHash', $event)"
+        />
+        <button type="button" :class="toolbarButton" class="ml-auto flex-none" @click="emit('openCompare')">
           <GmIcon name="compare" :size="15" />
           Compare two files…
         </button>
@@ -99,15 +162,15 @@ const toolbarButton =
         <h2 class="m-0 text-[13px] font-semibold">Compare two files</h2>
         <button type="button" :class="toolbarButton" class="ml-auto" @click="emit('closeCompare')">
           <GmIcon name="back" :size="15" />
-          {{ commit ? `Back to ${shortHash(commit.hash)}` : 'Back' }}
+          {{ backLabel }}
         </button>
       </template>
     </div>
 
-    <p v-if="!commit && !compareOpen" class="m-0 flex flex-auto items-center justify-center text-gm-muted">
+    <p v-if="!commit && !uncommitted && !compareOpen" class="m-0 flex flex-auto items-center justify-center text-gm-muted">
       {{ emptyMessage }}
     </p>
-    <div v-else class="flex min-h-0 flex-auto flex-wrap">
+    <div v-else class="flex min-h-0 flex-auto flex-wrap min-[860px]:min-h-[120px] min-[860px]:flex-[1_1_0]">
       <ChangedFileList
         v-if="!compareOpen"
         :files="files"
@@ -145,7 +208,7 @@ const toolbarButton =
             <span v-if="compareOpen" class="max-w-[220px] text-[11px] text-gm-muted">
               Git diff compares one file across revisions, so it isn’t available for two separate files.
             </span>
-            <DiffModeToggle :mode="diffMode" :git-disabled="compareOpen" @change="emit('setDiffMode', $event)" />
+            <DiffModeToggle v-if="!entry" :mode="diffMode" :git-disabled="compareOpen" @change="emit('setDiffMode', $event)" />
           </div>
         </div>
 
@@ -154,6 +217,19 @@ const toolbarButton =
         >
           <p v-if="(filesLoading || diffLoading) && !compareOpen" class="m-0 px-4 py-3 font-sans text-gm-muted">Loading diff…</p>
           <p v-else-if="diffMessage" class="m-0 px-4 py-3 font-sans text-gm-muted">{{ diffMessage }}</p>
+          <UntrackedFolder v-else-if="entry?.kind === 'folder' && file" :folder="file.path" :files="entry.files" :more="entry.more" />
+          <SubmoduleChange v-else-if="entry?.kind === 'submodule'" :from="entry.from" :to="entry.to" :changes-inside="entry.changesInside" />
+          <div v-else-if="largeDiff" data-testid="large-diff" class="flex flex-col items-start gap-2.5 px-4 py-4 font-sans">
+            <p class="m-0 text-[13px] font-semibold text-gm-text">This diff is large, so it isn’t drawn yet</p>
+            <p class="m-0 flex flex-wrap items-baseline gap-x-3 font-mono text-[12px]">
+              <span class="sr-only">{{ largeDiffSummary(largeDiff) }}</span>
+              <span aria-hidden="true" class="text-gm-add-sign">+{{ countLabel(largeDiff.added) }}</span>
+              <span aria-hidden="true" class="text-gm-del-sign">−{{ countLabel(largeDiff.removed) }}</span>
+              <span aria-hidden="true" class="text-gm-faint">{{ sizeLabel(largeDiff.bytes) }}</span>
+            </p>
+            <p class="m-0 max-w-[460px] text-[12px] text-gm-muted">Drawing all of it may hold the window up for a few seconds.</p>
+            <button type="button" :class="toolbarButton" class="mt-1" @click="emit('showLargeDiff')">Show the diff anyway</button>
+          </div>
           <UnifiedDiff v-else-if="diffMode === 'git'" :hunks="hunks" />
           <SideBySideDiff v-else :hunks="hunks" :left-label="leftLabel" :right-label="rightLabel" />
         </div>

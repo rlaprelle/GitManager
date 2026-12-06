@@ -34,6 +34,12 @@ const saidBy = (wrapper: ReturnType<typeof mountHeader>, label: string) => {
 }
 
 describe('AppHeader', () => {
+  it('gives the repository and the branch their whole names in a tooltip, since a long one is cut short', () => {
+    const wrapper = mountHeader()
+    expect(wrapper.get('[data-testid="header-repo"]').attributes('title')).toBe('inventory-service')
+    expect(wrapper.get('[data-testid="header-branch"]').attributes('title')).toBe('main')
+  })
+
   it('shows the repository and checked-out branch', () => {
     const wrapper = mountHeader()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('inventory-service')

@@ -1,5 +1,5 @@
 import { pluralWord } from '../../../src/lib/format'
-import type { BranchLists, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
+import type { BranchLists, CommitDetails, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
 // Parsers for the machine-readable git output GitCliDataSource asks for. Each documents the
 // exact format string it expects; the commands that produce it live in GitCliDataSource.
@@ -125,6 +125,26 @@ export function parseCommitLog(output: string): LoggedCommit[] {
 }
 
 /**
+ * `log -1 --format=…` for one commit's details: hash, parents, author's name, address and date, the
+ * committer's, the subject, and last the body, which is the only field that may hold a newline.
+ */
+export const DETAILS_FORMAT = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b'
+
+export function parseCommitDetails(output: string): CommitDetails {
+  const [hash = '', parents = '', ...rest] = output.split(UNIT)
+  const [authorName = '', authorEmail = '', authorDate = '', committerName = '', committerEmail = '', committerDate = '', subject = ''] = rest
+  return {
+    hash,
+    subject,
+    // Git ends the body with a newline (and a one-line message's empty body with one too); a body's own indentation stays.
+    body: rest.slice(7).join(UNIT).replace(/^\n+/, '').trimEnd(),
+    author: { name: authorName, email: authorEmail, date: authorDate },
+    committer: { name: committerName, email: committerEmail, date: committerDate },
+    parents: parents ? parents.split(' ') : [],
+  }
+}
+
+/**
  * Branch names from `%D` ('HEAD -> main, origin/main, tag: v1, origin/HEAD'): tags, HEAD
  * itself and remote HEADs are dropped, so every label names a branch getBranches lists.
  */
@@ -174,11 +194,6 @@ function renameFrom(fields: Fields): FileChange | null {
 /** A, M and D as they are; anything else git reports for one path (a type change, T) counts as modified. */
 function fileStatus(code: string): Exclude<FileStatus, 'R'> {
   return code === 'A' || code === 'D' ? code : 'M'
-}
-
-/** `status --porcelain=v1 -z --no-renames`: one NUL-terminated entry per changed path. */
-export function countStatusEntries(output: string): number {
-  return output.split(NUL).filter(Boolean).length
 }
 
 /** How many file names a refusal lists before "and N more": it has to fit the status bar. */

@@ -3,9 +3,14 @@ import { mount } from '@vue/test-utils'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { DiffMode } from '@/composables/useGitManager'
+import { DIFF_TOO_LARGE, type DiffSize, LONG_LINE_CHARS } from '@/lib/largeDiff'
+import type { FileDiff, Hunk, WorkingTreeChange } from '@/types/git'
 import { sampleHistoryPage } from '@/services/MockGitDataSource'
 import PaneDivider from '../../PaneDivider.vue'
+import DiffModeToggle from '../DiffModeToggle.vue'
 import DiffPanel from '../DiffPanel.vue'
+import SideBySideDiff from '../SideBySideDiff.vue'
+import UnifiedDiff from '../UnifiedDiff.vue'
 import type { CompareView } from '../ComparePathInputs.vue'
 
 const inventory = sampleRepositories[0]!
@@ -21,6 +26,8 @@ type PanelOverrides = Partial<{
   diffLoading: boolean
   diffMessage: string | null
   compareView: CompareView
+  hunks: Hunk[]
+  largeDiff: DiffSize | null
 }>
 
 function mountPanel(overrides: PanelOverrides = {}) {
@@ -38,10 +45,11 @@ function mountPanel(overrides: PanelOverrides = {}) {
       selectedFileIndex: 0,
       compareOpen,
       diffMode: overrides.diffMode ?? (compareOpen ? 'simple' : 'git'),
-      hunks: compareOpen ? sampleCompareDiff : diffLoading || filesLoading ? [] : commit.files[0]!.hunks,
+      hunks: overrides.hunks ?? (compareOpen ? sampleCompareDiff : diffLoading || filesLoading ? [] : commit.files[0]!.hunks),
       compareView: overrides.compareView ?? compareView(),
       compareLabels: { left: 'application.yml', right: 'application-prod.yml' },
       diffMessage: overrides.diffMessage ?? null,
+      largeDiff: overrides.largeDiff ?? null,
     },
   })
 }
@@ -74,7 +82,8 @@ function fileRow(wrapper: ReturnType<typeof mountPanel>, text: string) {
 describe('DiffPanel in commit mode', () => {
   it('titles the panel with the commit and lists its files', () => {
     const wrapper = mountPanel()
-    expect(wrapper.text()).toContain('Changes in 9f3a1c2 · Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.text()).toContain('2 files changed')
     expect(wrapper.text()).toContain('ReservationExpiryJob.java')
   })
@@ -94,7 +103,8 @@ describe('DiffPanel in commit mode', () => {
 
   it('shows loading messages while the commit’s files load', () => {
     const wrapper = mountPanel({ filesLoading: true })
-    expect(wrapper.text()).toContain('Changes in 9f3a1c2 · Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.text()).toContain('Loading files…')
     expect(wrapper.text()).toContain('Loading diff…')
   })
@@ -206,7 +216,7 @@ describe('DiffPanel without a commit', () => {
   it('keeps its place and shows why there is no diff, still offering compare', () => {
     const wrapper = mountEmpty('No commits yet')
     expect(wrapper.get('section[aria-label="Diff viewer"]').text()).toContain('No commits yet')
-    expect(wrapper.text()).not.toContain('Changes in')
+    expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('files changed')
     expect(buttonByText(wrapper, 'Compare two files')).toBeTruthy()
   })
@@ -310,5 +320,176 @@ describe('DiffPanel file list divider', () => {
 
   it('isn’t there while comparing, which has no file list', () => {
     expect(mountPanel({ compareOpen: true }).findComponent(PaneDivider).exists()).toBe(false)
+  })
+})
+
+describe('DiffPanel heading a commit with its details', () => {
+  const details = {
+    hash: expiryCommit.hash,
+    subject: expiryCommit.message,
+    body: 'Releases stale reservations.',
+    author: { name: 'You', email: 'you@example.com', date: expiryCommit.date },
+    committer: { name: 'You', email: 'you@example.com', date: expiryCommit.date },
+    parents: ['4e7b0d9'],
+  }
+
+  function mountWithDetails() {
+    const panel = mountPanel()
+    return panel.setProps({ details, now: new Date(expiryCommit.date) }).then(() => panel)
+  }
+
+  it('shows the commit’s details in its header, and passes on going to a parent and copying the hash', async () => {
+    const panel = await mountWithDetails()
+    expect(panel.get('[data-testid="commit-details"]').text()).toContain('You <you@example.com> · Today')
+    expect(panel.text()).toContain('Releases stale reservations.')
+    await panel.get('button[aria-label="Go to parent 4e7b0d9"]').trigger('click')
+    await panel.get('button[aria-label="Copy the full hash"]').trigger('click')
+    expect(panel.emitted('selectParent')).toEqual([['4e7b0d9']])
+    expect(panel.emitted('copyHash')).toEqual([[expiryCommit.hash]])
+  })
+
+  it('keeps Compare two files… beside the details', async () => {
+    const panel = await mountWithDetails()
+    const header = panel.get('[data-testid="commit-details"]').element.parentElement!
+    expect([...header.children].map((child) => child.textContent?.trim()).at(-1)).toBe('Compare two files…')
+  })
+})
+
+describe('DiffPanel with a diff too large to draw at once', () => {
+  const size: DiffSize = { added: 3412, removed: 1208, bytes: 4.2 * 1024 * 1024 }
+
+  it('summarises it instead of drawing it, and offers to show it anyway', () => {
+    const wrapper = mountPanel({ largeDiff: size })
+    const summary = wrapper.get('[data-testid="large-diff"]')
+    expect(summary.text()).toContain('3,412 lines added and 1,208 removed (4.2 MB)')
+    expect(wrapper.find('[data-testid="unified-diff"]').exists()).toBe(false)
+    expect(buttonByText(wrapper, 'Show the diff anyway').exists()).toBe(true)
+  })
+
+  it('asks for the diff when Show the diff anyway is pressed', async () => {
+    const wrapper = mountPanel({ largeDiff: size })
+    await buttonByText(wrapper, 'Show the diff anyway').trigger('click')
+    expect(wrapper.emitted('showLargeDiff')).toEqual([[]])
+  })
+
+  it('summarises a comparison too', () => {
+    const wrapper = mountPanel({ compareOpen: true, largeDiff: size })
+    expect(wrapper.find('[data-testid="large-diff"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="side-by-side-diff"]').exists()).toBe(false)
+  })
+
+  it('says a diff is too large to show at all in place of the summary', () => {
+    const wrapper = mountPanel({ diffMessage: DIFF_TOO_LARGE, hunks: [] })
+    expect(wrapper.text()).toContain(DIFF_TOO_LARGE)
+    expect(wrapper.find('[data-testid="large-diff"]').exists()).toBe(false)
+  })
+})
+
+describe('DiffPanel with a very long line', () => {
+  const longLine = 'x'.repeat(LONG_LINE_CHARS + 10)
+  const hunks: Hunk[] = [{ oldStart: 1, newStart: 1, context: '', lines: ['-short', `+${longLine}`] }]
+
+  it('cuts it short in the git diff, with a button to show all of it', () => {
+    const wrapper = mountPanel({ hunks })
+    expect(wrapper.get('[data-testid="unified-diff"]').text()).not.toContain(longLine)
+    expect(buttonByText(wrapper, 'Show all 2,010 characters').exists()).toBe(true)
+  })
+
+  it('cuts it short in the simple diff, on its own side', async () => {
+    const wrapper = mountPanel({ hunks, diffMode: 'simple' })
+    const right = wrapper.get('[data-side="right"][data-cell="add"]')
+    expect(right.find('button').text()).toBe('Show all 2,010 characters')
+    await right.get('button').trigger('click')
+    expect(right.text()).toBe(longLine)
+    expect(wrapper.get('[data-side="left"][data-cell="del"]').text()).toBe('short')
+  })
+})
+
+describe('DiffPanel showing uncommitted changes', () => {
+  const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false } as const
+  const FILES: WorkingTreeChange[] = [
+    { ...plain, path: 'src/cart/CartDrawer.tsx', status: 'M', staged: 'part' },
+    { ...plain, path: 'docs/checkout/', status: 'A', kind: 'folder', untracked: true },
+    { ...plain, path: 'vendor/tokens', status: 'M', kind: 'submodule' },
+    { ...plain, path: '.env.example', status: 'A', untracked: true },
+  ]
+  const HUNKS: Hunk[] = [{ oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b'] }]
+
+  function mountUncommitted(selectedFileIndex: number, fileDiff: FileDiff, more: { diffMode?: DiffMode; compareOpen?: boolean } = {}) {
+    return mount(DiffPanel, {
+      props: {
+        commit: undefined,
+        uncommitted: { count: FILES.length, head: 'develop' },
+        fileDiff,
+        files: FILES,
+        filesLoading: false,
+        diffLoading: false,
+        selectedFileIndex,
+        compareOpen: more.compareOpen ?? false,
+        diffMode: more.diffMode ?? 'git',
+        hunks: fileDiff.kind === 'hunks' ? fileDiff.hunks : [],
+        compareView: compareView(),
+        compareLabels: { left: 'a.yml', right: 'b.yml' },
+        emptyMessage: 'No commits yet',
+      },
+    })
+  }
+
+  it('heads them as uncommitted changes on the checked-out branch, with no hash, author or parents', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS })
+    const header = wrapper.get('[data-testid="uncommitted-details"]')
+    expect(header.get('h2').text()).toBe('Uncommitted changes')
+    expect(header.text()).toContain('4 files changed on develop since its last commit')
+    expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="commit-hash"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('No commits yet')
+    expect(wrapper.findComponent(UnifiedDiff).props('hunks')).toEqual(HUNKS)
+  })
+
+  it('labels the simple diff’s columns as the last commit’s version and the working tree’s', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
+    expect(wrapper.findComponent(SideBySideDiff).props()).toMatchObject({ leftLabel: 'CartDrawer.tsx @ HEAD', rightLabel: 'CartDrawer.tsx (working tree)' })
+    const added = mountUncommitted(3, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
+    expect(added.findComponent(SideBySideDiff).props('leftLabel')).toBe('(new file)')
+  })
+
+  it('lists an untracked folder’s files, and counts the rest, in place of a diff', () => {
+    const wrapper = mountUncommitted(1, { kind: 'folder', files: ['docs/checkout/flow.md', 'docs/checkout/img/cart.png'], more: 1200 })
+    const folder = wrapper.get('[data-testid="untracked-folder"]')
+    expect(folder.findAll('li').map((item) => item.text())).toEqual(['docs/checkout/flow.md', 'docs/checkout/img/cart.png'])
+    expect(folder.text()).toContain('holding 1,202 files')
+    expect(folder.text()).toContain('and 1,200 more')
+    expect(wrapper.findComponent(UnifiedDiff).exists()).toBe(false)
+    expect(wrapper.findComponent(DiffModeToggle).exists()).toBe(false)
+  })
+
+  it('shows a submodule’s commit before and now, and whether its own files changed', () => {
+    const before = 'a'.repeat(40)
+    const now = 'b'.repeat(40)
+    const moved = mountUncommitted(2, { kind: 'submodule', from: before, to: now, changesInside: true })
+    expect(moved.get('[data-testid="submodule-from"]').text()).toBe('aaaaaaa')
+    expect(moved.get('[data-testid="submodule-from"]').attributes('title')).toBe(before)
+    expect(moved.get('[data-testid="submodule-to"]').text()).toBe('bbbbbbb')
+    expect(moved.text()).toContain('Have uncommitted changes')
+
+    const added = mountUncommitted(2, { kind: 'submodule', from: null, to: now, changesInside: false })
+    expect(added.get('[data-testid="submodule-from"]').text()).toBe('Not there: added since')
+    expect(added.get('[data-testid="submodule-from"]').attributes('title')).toBeUndefined()
+    expect(added.text()).toContain('No changes')
+    const removed = mountUncommitted(2, { kind: 'submodule', from: before, to: null, changesInside: false })
+    expect(removed.get('[data-testid="submodule-to"]').text()).toBe('Not there: removed since')
+  })
+
+  it('goes back to the uncommitted changes from comparing two files', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { compareOpen: true, diffMode: 'simple' })
+    expect(wrapper.text()).toContain('Back to uncommitted changes')
+    expect(wrapper.find('[data-testid="untracked-folder"]').exists()).toBe(false)
+  })
+
+  it('says just Back when neither a commit nor the changes are selected', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { compareOpen: true, diffMode: 'simple' })
+    return wrapper.setProps({ uncommitted: null }).then(() => {
+      expect(wrapper.findAll('button').some((button) => button.text() === 'Back')).toBe(true)
+    })
   })
 })

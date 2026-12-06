@@ -4,9 +4,11 @@ import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositor
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { heldSource } from '@/composables/__tests__/heldSource'
+import { longRepository } from '@/composables/__tests__/longRepository'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
+import { LARGE_DIFF_LINES } from '@/lib/largeDiff'
 import App from '../App.vue'
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
@@ -78,7 +80,8 @@ describe('App', () => {
   it('selecting a commit updates the diff panel', async () => {
     const wrapper = await mountApp()
     await rowByText(wrapper, 'Paginate GET /items').trigger('click')
-    expect(wrapper.text()).toContain('Changes in 18c4b6f · Paginate GET /items')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Paginate GET /items')
+    expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('18c4b6f')
     expect(statusText(wrapper)).toBe('Viewing commit 18c4b6f')
   })
 
@@ -92,7 +95,8 @@ describe('App', () => {
     await held.callsTo('getHistory')[0]!.release()
     await flushPromises()
     expect(wrapper.text()).not.toContain('Loading history…')
-    expect(wrapper.text()).toContain('Changes in 9f3a1c2 · Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
+    expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.findAll('[data-testid="unified-diff"] [data-kind="add"]')).toHaveLength(24)
   })
 
@@ -102,6 +106,19 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('src/main/resources/application.yml')
     expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('hold-duration: 15m')
+  })
+
+  it('summarises a large diff, and draws it when asked', async () => {
+    const source = new MockGitDataSource()
+    const lines = Array.from({ length: LARGE_DIFF_LINES + 1 }, (_, i) => `+line ${i}`)
+    source.getFileDiff = async () => [{ oldStart: 0, newStart: 1, context: '', lines }]
+    const wrapper = await mountApp(source)
+    expect(wrapper.get('[data-testid="large-diff"]').text()).toContain('2,001 lines added and 0 removed')
+    expect(wrapper.find('[data-testid="unified-diff"]').exists()).toBe(false)
+
+    await buttonByText(wrapper, 'Show the diff anyway').trigger('click')
+    expect(wrapper.find('[data-testid="large-diff"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="unified-diff"] [data-kind="add"]')).toHaveLength(LARGE_DIFF_LINES + 1)
   })
 
   describe('following the arrow keys', () => {
@@ -127,7 +144,7 @@ describe('App', () => {
 
       expect(selected(commitRows(wrapper))).toBe(2)
       expect(statusText(wrapper)).toBe('Viewing commit c81f5a3')
-      expect(wrapper.text()).toContain("Changes in c81f5a3 · Merge branch 'bugfix/sku-null-check'")
+      expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe("Merge branch 'bugfix/sku-null-check'")
       expect(fileRows(wrapper)).toHaveLength(0)
 
       await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
@@ -186,13 +203,39 @@ describe('App', () => {
     })
   })
 
+  it('opens a repository with uncommitted changes on them, and goes between them and its commits', async () => {
+    const wrapper = await mountApp()
+    await buttonByText(wrapper, 'storefront-web').trigger('click')
+    await flushPromises()
+    const row = wrapper.get('[data-testid="uncommitted-row"]')
+    expect(row.attributes('aria-selected')).toBe('true')
+    expect(row.text()).toContain('7 files')
+    expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toContain('7 files changed on develop')
+    expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
+    expect(wrapper.findAll('[aria-label="Changed files"] [role="option"]')).toHaveLength(7)
+
+    await rowByText(wrapper, 'checkout/').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="untracked-folder"]').text()).toContain('docs/checkout/flow.md')
+
+    await rowByText(wrapper, 'Ignore IDE files').trigger('click')
+    await flushPromises()
+    expect(row.attributes('aria-selected')).toBe('false')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Ignore IDE files')
+
+    await row.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe('Viewing uncommitted changes')
+    expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('EmptyCart')
+  })
+
   it('checks out a branch and moves HEAD to it', async () => {
     const wrapper = await mountApp()
     await branchRow(wrapper, 'bugfix/sku-null-check').trigger('click')
     await buttonByText(wrapper, 'Checkout').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('bugfix/sku-null-check')
-    expect(statusText(wrapper)).toBe('Switched to bugfix/sku-null-check; 3 uncommitted changes came along')
+    expect(statusText(wrapper)).toBe('Switched to bugfix/sku-null-check')
   })
 
   it('shows a checkout running: Checkout says Switching… and the header buttons wait', async () => {
@@ -720,7 +763,7 @@ describe('App', () => {
       expect(dialog.attributes('open')).toBeUndefined()
       expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('topic')
       expect(statusText(wrapper)).toBe(
-        'Switched to a new branch topic, from feature/stock-reservations; 3 uncommitted changes came along',
+        'Switched to a new branch topic, from feature/stock-reservations',
       )
       expect(branchRow(wrapper, 'topic').attributes('aria-pressed')).toBe('true')
     })
@@ -902,5 +945,78 @@ describe('App', () => {
       props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, accent: '#F0A35E' },
     })
     expect(wrapper.get('div').attributes('style')).toContain('--color-gm-accent: #F0A35E')
+  })
+})
+
+describe('App showing a commit’s details', () => {
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true
+    })
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.open = false
+    })
+  })
+
+  const selectedCommit = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
+    wrapper.get('[role="listbox"][aria-label="Commits"] [aria-selected="true"]').text()
+
+  it('goes to a parent clicked in the header, selecting it in the history', async () => {
+    const wrapper = await mountApp()
+    await wrapper.get('button[aria-label="Go to parent 4e7b0d9"]').trigger('click')
+    await flushPromises()
+    expect(selectedCommit(wrapper)).toContain('Reserve stock at checkout')
+    expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Reserve stock at checkout')
+  })
+
+  it('copies the full hash with the header’s Copy button', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    try {
+      const wrapper = await mountApp()
+      await wrapper.get('button[aria-label="Copy the full hash"]').trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenCalledWith('9f3a1c2')
+      expect(statusText(wrapper)).toBe('Copied the full hash of 9f3a1c2')
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('asks in a dialog before looking far back for a parent, and goes on when told to', async () => {
+    const source = new MockGitDataSource([longRepository('long', 450)])
+    const locate = source.locateCommit.bind(source)
+    // As if the parent were more than PARENT_SEARCH_LIMIT commits back: found only in the whole history.
+    source.locateCommit = async (repoId, hash, within) => (within === null ? locate(repoId, hash, null) : { kind: 'further' })
+    const wrapper = await mountApp(source)
+    await rowByText(wrapper, 'Commit 250').trigger('click')
+    await flushPromises()
+    const dialog = () => wrapper.findAll('dialog').find((candidate) => candidate.text().includes('commits back'))!
+
+    await wrapper.get('button[aria-label="Go to parent c249"]').trigger('click')
+    await flushPromises()
+    expect((dialog().element as HTMLDialogElement).open).toBe(true)
+    expect(dialog().get('h2').text()).toBe('Load more than 5,000 commits?')
+    expect(dialog().text()).toContain('c249 is more than 5,000 commits back')
+
+    await dialog().findAll('button').find((button) => button.text() === 'Load them')!.trigger('click')
+    await flushPromises()
+    expect((dialog().element as HTMLDialogElement).open).toBe(false)
+    expect(selectedCommit(wrapper)).toContain('Commit 249')
+  })
+
+  it('leaves the history alone when the dialog is cancelled', async () => {
+    const source = new MockGitDataSource([longRepository('long', 450)])
+    source.locateCommit = async () => ({ kind: 'further' })
+    const wrapper = await mountApp(source)
+    await rowByText(wrapper, 'Commit 250').trigger('click')
+    await flushPromises()
+    await wrapper.get('button[aria-label="Go to parent c249"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.findAll('dialog').find((candidate) => candidate.text().includes('commits back'))!
+    await dialog.findAll('button').find((button) => button.text() === 'Cancel')!.trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toBe('Didn’t look further back for c249')
+    expect(selectedCommit(wrapper)).toContain('Commit 250')
   })
 })

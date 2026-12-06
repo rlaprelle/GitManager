@@ -2,13 +2,15 @@
 import { computed, onMounted, onUnmounted, toRaw } from 'vue'
 import { ALL_OPERATIONS, type GitDataSource, type RepositoryOperation } from '@/services/GitDataSource'
 import { useGitManager } from '@/composables/useGitManager'
+import { PARENT_SEARCH_LIMIT } from '@/composables/parentFlow'
 import { useNow } from '@/composables/useNow'
 import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
-import { pluralize } from '@/lib/format'
+import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
+import { uncommittedLane } from '@/lib/workingTree'
 import AppHeader from '@/components/AppHeader.vue'
 import BranchList from '@/components/BranchList.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
@@ -48,6 +50,11 @@ const {
   status,
   selectedBranch,
   selectedCommitIndex,
+  uncommittedSelected,
+  hasUncommitted,
+  fileDiff,
+  selectUncommitted,
+  moveToUncommitted,
   selectedFileIndex,
   compareOpen,
   leftSide,
@@ -86,6 +93,7 @@ const {
   diffMode,
   activeHunks,
   diffMessage,
+  largeDiff,
   load,
   selectRepository,
   moveToRepository,
@@ -96,6 +104,7 @@ const {
   selectFile,
   moveToFile,
   setDiffMode,
+  showLargeDiff,
   openCompare,
   closeCompare,
   swapComparePaths,
@@ -130,6 +139,12 @@ const {
   cancelClone,
   refresh,
   showMoreHistory,
+  commitDetails,
+  copyHash,
+  pendingParent,
+  selectParent,
+  confirmParentSearch,
+  cancelParentSearch,
   unfinishedOperation,
   mergeDialog,
   mergeableBranches,
@@ -168,6 +183,16 @@ const updateNotice = useUpdateNotice(props.updates)
 /** Date labels ('Today 11:42', '12 min ago') are formatted against this, so they stay right while the app is open. */
 const now = useNow()
 
+/** The history's Uncommitted changes row, while the open repository has any. */
+const uncommittedRow = computed(() =>
+  hasUncommitted.value ? { count: repository.value!.changedFileCount, lane: uncommittedLane(commits.value, currentBranch.value) } : null,
+)
+
+/** What the diff area heads the uncommitted changes with, while their row is selected. */
+const uncommittedHeader = computed(() =>
+  uncommittedSelected.value ? { count: repository.value?.changedFileCount ?? 0, head: headLabel.value } : null,
+)
+
 /** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
 const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMessage.value ?? '')))
 
@@ -194,6 +219,7 @@ const compareView = computed(() => ({
   canChooseFiles: props.canChooseFiles,
 }))
 
+const searchLimit = PARENT_SEARCH_LIMIT.toLocaleString('en-US')
 const pendingCommits = computed(() => pluralize(pendingCheckout.value?.commitsLeft ?? 0, 'commit', 'commits'))
 
 const accentStyle = computed(() => (props.accent ? { '--color-gm-accent': props.accent } : {}))
@@ -353,11 +379,15 @@ onUnmounted(() => {
             :loading-more="loadingMoreHistory"
             :message="historyMessage"
             :selected-index="selectedCommitIndex"
+            :uncommitted="uncommittedRow"
+            :uncommitted-selected="uncommittedSelected"
             :current-branch="currentBranch"
             :remote-branch-names="remoteBranchNames"
             :now="now"
             @select="selectCommit"
             @move="moveToCommit"
+            @select-uncommitted="selectUncommitted"
+            @move-to-uncommitted="moveToUncommitted"
             @show-more="showMoreHistory"
           />
           <PaneDivider
@@ -373,6 +403,10 @@ onUnmounted(() => {
             :class="paneSizes.diff !== null && sizedDiff"
             :file-list-sized="paneSizes.fileList !== null"
             :commit="commit"
+            :uncommitted="uncommittedHeader"
+            :file-diff="fileDiff"
+            :details="commitDetails"
+            :now="now"
             :empty-message="diffEmptyMessage"
             :files="files"
             :files-loading="filesLoading"
@@ -382,11 +416,15 @@ onUnmounted(() => {
             :diff-mode="diffMode"
             :hunks="activeHunks"
             :diff-message="diffMessage"
+            :large-diff="largeDiff"
             :compare-view="compareView"
             :compare-labels="compareLabels"
+            @select-parent="selectParent"
+            @copy-hash="copyHash"
             @select-file="selectFile"
             @move-to-file="moveToFile"
             @set-diff-mode="setDiffMode"
+            @show-large-diff="showLargeDiff"
             @open-compare="openCompare"
             @close-compare="closeCompare"
             @compare-path="setComparePath"
@@ -412,6 +450,18 @@ onUnmounted(() => {
         on any branch. After switching to <span class="font-mono text-gm-text">{{ pendingCheckout?.destination }}</span>, only
         git’s reflog will still have {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, and only for a while.
         To keep {{ pendingCheckout?.commitsLeft === 1 ? 'it' : 'them' }}, create a branch first.
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        :open="pendingParent !== null"
+        :title="`Load more than ${searchLimit} commits?`"
+        confirm-label="Load them"
+        @confirm="confirmParentSearch"
+        @cancel="cancelParentSearch"
+      >
+        <span class="font-mono text-gm-text">{{ shortHash(pendingParent?.hash ?? '') }}</span> is more than {{ searchLimit }}
+        commits back. Every commit up to it will be in the history, which may take a while to load and make the list slow to
+        scroll.
       </ConfirmDialog>
 
       <DeleteBranchDialog :pending="pendingDelete" @confirm="confirmDelete" @cancel="cancelDelete" />

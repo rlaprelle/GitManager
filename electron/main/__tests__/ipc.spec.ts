@@ -45,13 +45,44 @@ describe('registerIpcHandlers', () => {
     expect(await invoke(IpcChannel.GetBranches, 'no-such-repo')).toEqual({ ok: false, message: 'Unknown repository: no-such-repo' })
   })
 
+  it('reads as long a history as a search for a commit may have asked for', async () => {
+    const invoke = registeredHandlers()
+    expect(await invoke(IpcChannel.GetHistory, 'inventory', 1_000_000)).toMatchObject({ ok: true })
+  })
+
   it('refuses arguments of the wrong type before they reach the data source', async () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.GetBranches, { id: 'inventory' })).toEqual({ ok: false, message: 'Expected text, got object' })
-    expect(await invoke(IpcChannel.GetHistory, 'inventory', 'all')).toEqual({ ok: false, message: 'Expected a count from 1 to 10000' })
-    expect(await invoke(IpcChannel.GetHistory, 'inventory', 1e9)).toEqual({ ok: false, message: 'Expected a count from 1 to 10000' })
+    expect(await invoke(IpcChannel.GetHistory, 'inventory', 'all')).toEqual({ ok: false, message: 'Expected a count from 1 to 1000000' })
+    expect(await invoke(IpcChannel.GetHistory, 'inventory', 1e9)).toEqual({ ok: false, message: 'Expected a count from 1 to 1000000' })
     expect(await invoke(IpcChannel.GetFileDiff, 'inventory', '9f3a1c2')).toEqual({ ok: false, message: 'Expected text, got undefined' })
+    expect(await invoke(IpcChannel.GetWorkingTreeFiles, ['inventory'])).toEqual({ ok: false, message: 'Expected text, got object' })
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'inventory', 7)).toEqual({ ok: false, message: 'Expected text, got number' })
     expect(await invoke(IpcChannel.RemoveRepository, 7)).toEqual({ ok: false, message: 'Expected text, got number' })
+  })
+
+  it('locates a commit within a count, or in the whole history (null), and refuses anything else', async () => {
+    const invoke = registeredHandlers()
+    expect(await invoke(IpcChannel.LocateCommit, 'inventory', '4e7b0d9', 5000)).toEqual({ ok: true, value: { kind: 'found', index: 1 } })
+    expect(await invoke(IpcChannel.LocateCommit, 'inventory', '4e7b0d9', 1)).toEqual({ ok: true, value: { kind: 'further' } })
+    expect(await invoke(IpcChannel.LocateCommit, 'inventory', '0d4c2aa', null)).toEqual({ ok: true, value: { kind: 'absent' } })
+    expect(await invoke(IpcChannel.LocateCommit, 'inventory', '4e7b0d9', 1_000_000)).toMatchObject({ ok: true })
+    for (const within of [undefined, 0, 2.5, '5000', Infinity, 1_000_001]) {
+      expect(await invoke(IpcChannel.LocateCommit, 'inventory', '4e7b0d9', within)).toEqual({
+        ok: false,
+        message: 'Expected a count from 1 to 1000000',
+      })
+    }
+    expect(await invoke(IpcChannel.LocateCommit, 'inventory', 7, null)).toEqual({ ok: false, message: 'Expected text, got number' })
+  })
+
+  it('gives a commit’s details, and refuses a hash that isn’t text', async () => {
+    const invoke = registeredHandlers()
+    expect(await invoke(IpcChannel.GetCommitDetails, 'inventory', '18c4b6f')).toMatchObject({
+      ok: true,
+      value: { hash: '18c4b6f', subject: 'Paginate GET /items', committer: { name: 'J. Lindqvist' }, parents: ['f3a0d28'] },
+    })
+    expect(await invoke(IpcChannel.GetCommitDetails, 'inventory', ['18c4b6f'])).toEqual({ ok: false, message: 'Expected text, got object' })
   })
 
   it('adds and removes repositories', async () => {
@@ -152,7 +183,7 @@ describe('registerIpcHandlers', () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.Checkout, 'inventory', { local: 'main' })).toEqual({
       ok: true,
-      value: { kind: 'switched', branch: 'main', message: 'Switched to main; 3 uncommitted changes came along' },
+      value: { kind: 'switched', branch: 'main', message: 'Switched to main' },
     })
     expect(await invoke(IpcChannel.Checkout, 'inventory', { remote: 'origin/release/2.4' })).toMatchObject({
       ok: true,

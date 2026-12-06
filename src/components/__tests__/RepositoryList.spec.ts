@@ -4,7 +4,7 @@ import { sampleRepositories } from '@/data/sampleRepositories'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
-const listed: Repository[] = sampleRepositories.map((repo) => ({ ...repo, problem: null }))
+const listed: Repository[] = sampleRepositories.map((repo) => ({ ...repo, changedFileCount: repo.workingTree.length, problem: null }))
 
 function mountList(selectedId = 'inventory', repositories = listed) {
   return mount(RepositoryList, { props: { repositories, selectedId } })
@@ -15,6 +15,15 @@ function rows(wrapper: ReturnType<typeof mountList>) {
 }
 
 describe('RepositoryList', () => {
+  it('scrolls its rows under the heading, which keeps its buttons out of what scrolls', () => {
+    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', canClone: true } })
+    const scroller = wrapper.get('[role="grid"]').element.closest('.overflow-auto')
+    expect(scroller).not.toBeNull()
+    for (const fixed of ['h2', 'button[aria-label="Add repository"]', 'button[aria-label="Clone repository"]']) {
+      expect(scroller!.contains(wrapper.get(fixed).element), fixed).toBe(false)
+    }
+  })
+
   it('lists every repository with its path and current branch', () => {
     const [first] = rows(mountList())
     expect(rows(mountList())).toHaveLength(5)
@@ -43,7 +52,8 @@ describe('RepositoryList', () => {
 
   it('shows a changed-files badge only for repositories with local changes', () => {
     const texts = rows(mountList()).map((r) => r.text())
-    expect(texts[0]).toContain('3 changed')
+    expect(texts[2]).toContain('7 changed')
+    expect(texts[0]).not.toContain('changed')
     expect(texts[1]).not.toContain('changed')
   })
 

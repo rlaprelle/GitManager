@@ -21,6 +21,40 @@ export interface FileChange {
   oldPath?: string
 }
 
+/** How much of a change is staged (in the index, ready to commit): none of it, all of it, or some of it. */
+export type StagedState = 'none' | 'all' | 'part'
+
+/**
+ * One row of the uncommitted changes: a path that differs from the last commit, listed once however much of
+ * it is staged. `status` and `oldPath` are as a commit's, measured from the last commit to the working tree.
+ */
+export interface WorkingTreeChange extends FileChange {
+  /**
+   * A file; a folder whose whole content is untracked (its path ends in '/', as git shows it, and is
+   * one row however many files it holds); or a submodule, whose own files aren't listed.
+   */
+  kind: 'file' | 'folder' | 'submodule'
+  /** Git doesn't know the path yet: it is in no commit and not staged. */
+  untracked: boolean
+  staged: StagedState
+  /** Left with conflicts by a merge, rebase, cherry-pick or the like that isn't finished. */
+  conflicted: boolean
+}
+
+/**
+ * What the diff area shows for one row: a file's hunks (a commit's file is always this), an untracked folder's
+ * files, or a submodule's commits.
+ */
+export type FileDiff =
+  | { kind: 'hunks'; hunks: Hunk[] }
+  /** `files`: the first of the folder's files, by path; `more`: how many it holds beyond them. */
+  | { kind: 'folder'; files: string[]; more: number }
+  /**
+   * The commit the last commit recorded (`from`, null for a submodule added since) and the one checked out in
+   * it now (`to`, null when it has gone). `changesInside`: its own files have changes, or files it doesn't track.
+   */
+  | { kind: 'submodule'; from: string | null; to: string | null; changesInside: boolean }
+
 /**
  * How one commit's row of the history graph is drawn. Lanes are numbered from 0 at the left.
  * Every list holds lane numbers.
@@ -48,6 +82,35 @@ export interface Commit {
   refs: string[]
   graph: GraphRow
 }
+
+/** Who wrote or committed a commit, and when. */
+export interface Signature {
+  name: string
+  email: string
+  /** ISO 8601. */
+  date: string
+}
+
+/** Everything about one commit that its row in the history leaves out. */
+export interface CommitDetails {
+  /** The full hash. */
+  hash: string
+  /** The message's first paragraph, on one line (git's %s). */
+  subject: string
+  /** The rest of the message after the subject's paragraph, or '' when there is none. */
+  body: string
+  author: Signature
+  /** Who made the commit as it is now: someone else, or later, after a rebase, cherry-pick or amend. */
+  committer: Signature
+  /** Full hashes, the first parent first; none for a root commit. */
+  parents: string[]
+}
+
+/**
+ * Where a commit is in the history `getHistory` reads: at `index`, beyond the commits looked through
+ * (`further`: the history goes on, and it may be there), or nowhere in it (`absent`).
+ */
+export type CommitLocation = { kind: 'found'; index: number } | { kind: 'further' } | { kind: 'absent' }
 
 /** The branch a local branch tracks: where Pull brings commits from, and what its counts are measured against. */
 export interface TrackedBranch {

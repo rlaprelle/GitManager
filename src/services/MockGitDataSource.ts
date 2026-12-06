@@ -24,6 +24,7 @@ import {
   recreatedMessage,
 } from '@/lib/remoteOperations'
 import { untrackedOn } from '@/lib/tracking'
+import { noUncommittedChanges } from '@/lib/workingTree'
 import { layoutLanes, primaryBranchTip } from '@/lib/laneLayout'
 import type {
   AddRepositoryResult,
@@ -34,12 +35,15 @@ import type {
   CloneProgress,
   BranchStart,
   CloneRequest,
+  CommitDetails,
+  CommitLocation,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
   DeleteBranchRequest,
   DeletePreview,
   FileChange,
+  FileDiff,
   HistoryPage,
   Hunk,
   ListedBranch,
@@ -53,8 +57,10 @@ import type {
   PickedFile,
   RemoteBranch,
   Repository,
+  Signature,
   TrackedBranch,
   UnfinishedOperation,
+  WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
 
@@ -140,7 +146,7 @@ export class MockGitDataSource implements GitDataSource {
       id: `clone-${++this.clones}`,
       name: request.name,
       path,
-      changedFileCount: 0,
+      workingTree: [],
       lastFetch: new Date().toISOString(),
     }
     this.repositories.push(clone)
@@ -182,6 +188,21 @@ export class MockGitDataSource implements GitDataSource {
     return sampleHistoryPage(this.repository(repoId), limit)
   }
 
+  /** The samples' history is their `commits`, newest first: the order getHistory serves. */
+  async locateCommit(repoId: string, hash: string, within: number | null): Promise<CommitLocation> {
+    const commits = this.repository(repoId).commits
+    const lookedThrough = within === null ? commits : commits.slice(0, within)
+    const index = lookedThrough.findIndex((commit) => commit.hash === hash)
+    if (index >= 0) return { kind: 'found', index }
+    return lookedThrough.length < commits.length ? { kind: 'further' } : { kind: 'absent' }
+  }
+
+  async getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
+    const { message, author, date, email, body, committer, parents } = this.commit(repoId, hash)
+    const written: Signature = { name: author, email: email ?? sampleEmail(author), date }
+    return structuredClone({ hash, subject: message, body: body ?? '', author: written, committer: committer ?? written, parents })
+  }
+
   async getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {
     return this.commit(repoId, hash).files.map(({ path, status }) => ({ path, status }))
   }
@@ -192,7 +213,16 @@ export class MockGitDataSource implements GitDataSource {
     return structuredClone(file.hunks)
   }
 
-  /** Every pair of paths gets the sample diff; the sample pair reversed gets it inverted. */
+  async getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
+    return this.repository(repoId).workingTree.map(({ diff: _diff, ...change }) => structuredClone(change))
+  }
+
+  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
+    const change = this.repository(repoId).workingTree.find((candidate) => candidate.path === path)
+    if (!change) throw new Error(noUncommittedChanges(path))
+    return structuredClone(change.diff)
+  }
+
   /**
    * The samples have no file contents, so any two different files differ by the sample diff. One order
    * gives it and the other its inverse (the sample pair's own order, SAMPLE_COMPARE_PATHS, is the forward
@@ -234,7 +264,7 @@ export class MockGitDataSource implements GitDataSource {
     if ('local' in target) {
       if (!repo.localBranches.some((branch) => branch.name === target.local)) throw new Error(`Unknown branch: ${target.local}`)
       repo.currentBranch = target.local
-      return { kind: 'switched', branch: target.local, message: switchedMessage(target.local, repo.changedFileCount) }
+      return { kind: 'switched', branch: target.local, message: switchedMessage(target.local, repo.workingTree.length) }
     }
     const remote = repo.remoteBranches.find((branch) => branch.name === target.remote)
     if (!remote) throw new Error(`Unknown branch: ${target.remote}`)
@@ -243,7 +273,7 @@ export class MockGitDataSource implements GitDataSource {
     if (repo.localBranches.some((branch) => branch.name === name)) throw new Error(`A local branch ${name} already exists`)
     repo.localBranches.push({ name, ahead: 0, behind: 0, tipHash: remote.tipHash, upstream: tracking(remote.name) })
     repo.currentBranch = name
-    return { kind: 'switched', branch: name, message: switchedMessage(name, repo.changedFileCount, remote.name) }
+    return { kind: 'switched', branch: name, message: switchedMessage(name, repo.workingTree.length, remote.name) }
   }
 
   /**
@@ -258,7 +288,7 @@ export class MockGitDataSource implements GitDataSource {
     repo.localBranches.push({ name: request.name, ahead: 0, behind: 0, tipHash, upstream: null })
     labelAsLocal(repo, request.name, tipHash)
     if (request.checkout) repo.currentBranch = request.name
-    const carried = request.checkout ? repo.changedFileCount : 0
+    const carried = request.checkout ? repo.workingTree.length : 0
     return { message: createdBranchMessage(request.name, request.start, request.checkout, carried) }
   }
 
@@ -430,8 +460,13 @@ export class MockGitDataSource implements GitDataSource {
   }
 }
 
-function summaryOf({ id, name, path, currentBranch, changedFileCount, lastFetch }: SampleRepository): Repository {
-  return { id, name, path, currentBranch, changedFileCount, lastFetch, problem: null }
+/** The samples' made-up address for a name: 'M. Okafor' → 'm.okafor@example.com'. */
+function sampleEmail(name: string): string {
+  return `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@example.com`
+}
+
+function summaryOf({ id, name, path, currentBranch, workingTree, lastFetch }: SampleRepository): Repository {
+  return { id, name, path, currentBranch, changedFileCount: workingTree.length, lastFetch, problem: null }
 }
 
 /** A sample repository's newest `limit` commits, laid out with the same function the real git source uses. */

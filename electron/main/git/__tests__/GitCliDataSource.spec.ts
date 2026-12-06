@@ -4,6 +4,8 @@ import { describeGitDataSourceContract } from '../../../../src/services/__tests_
 import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
+import { FOLDER_FILES_SHOWN } from '../workingTree'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 import {
@@ -13,7 +15,10 @@ import {
   cloneOriginInFixture,
   createMergeRepository,
   createRepositoryWithRemote,
+  createLongRepository,
   createScratchRepository,
+  createUncommittedRepository,
+  createWorkingTreeRepository,
   fixtureGit,
   gitInFixture,
   originOf,
@@ -504,6 +509,26 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     expect(commits[0]!.refs).toEqual(['main'])
     const hunks = await source.getFileDiff('configured', commits[0]!.hash, 'text.txt')
     expect(hunks[0]!.lines).toEqual([' first', ' ', '-middle', '+changed', ' ', ' last'])
+  })
+
+  it('says a diff is too large to show when git’s output for it is over the limit', async () => {
+    // A limit of a kilobyte and a file of two: the same refusal as at the real 64 MB, without writing 64 MB.
+    const folder = await createScratchRepository(fixtures, 'huge')
+    await commitInFixture(fixtures, folder, 'huge.txt', `${'x'.repeat(99)}\n`.repeat(20), 'Add a huge file')
+    await writeFile(join(folder, 'small.txt'), 'small\n')
+    const source = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: folder }]), async () => null, async () => null, 1024)
+    const { commits } = await source.getHistory('huge', 10)
+
+    await expect(source.getFileDiff('huge', commits[0]!.hash, 'huge.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+    // Two files on disk, diffed by git...
+    await expect(source.compareFiles(working('huge', 'small.txt'), working('huge', 'huge.txt'))).rejects.toThrow(DIFF_TOO_LARGE)
+    // ...and a branch's version, which is read out of git before it is diffed.
+    const onMain = { kind: 'repository' as const, repoId: 'huge', branch: 'main', path: 'huge.txt' }
+    await expect(source.compareFiles(working('huge', 'small.txt'), onMain)).rejects.toThrow(DIFF_TOO_LARGE)
+    // Without a limit of its own, the source reads the same diffs whole.
+    const unlimited = sourceFor({ id: 'huge', path: folder })
+    expect(await unlimited.getFileDiff('huge', commits[0]!.hash, 'huge.txt')).toHaveLength(1)
+    expect(await unlimited.compareFiles(working('huge', 'small.txt'), onMain)).toHaveLength(1)
   })
 
   /** The labels on main's tip, in a fresh repository with origin, after `configure` has run in it. */
@@ -1061,6 +1086,81 @@ describe('GitCliDataSource and renamed files', () => {
   })
 })
 
+describe('GitCliDataSource reading a commit’s details', () => {
+  const hashIn = async (repo: string, revision: string) => (await fixtureGit(repo, 'rev-parse', revision)).trim()
+  let folder: string
+  const source = () => sourceFor({ id: 'details', path: folder })
+  const hashOf = async (revision: string) => (await fixtureGit(folder, 'rev-parse', revision)).trim()
+
+  beforeAll(async () => {
+    folder = await createScratchRepository(fixtures, 'details')
+  })
+
+  it('gives the subject on one line and the body as written, indentation and blank lines kept', async () => {
+    // Git's own clean-up keeps one blank line of several, so the body has one.
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '--allow-empty', '-m', 'Explain the change\nin two lines', '-m', 'Why:\n  - it was slow\n\nRefs: 12')
+    const details = await source().getCommitDetails('details', await hashOf('HEAD'))
+    expect(details).toMatchObject({ subject: 'Explain the change in two lines', body: 'Why:\n  - it was slow\n\nRefs: 12' })
+    expect(details.hash).toBe(await hashOf('HEAD'))
+    expect(details.parents).toEqual([await hashOf('HEAD~1')])
+  })
+
+  it('gives an empty body for a one-line message, and no parents for the first commit', async () => {
+    const root = await hashOf('HEAD~1')
+    expect(await source().getCommitDetails('details', root)).toMatchObject({ subject: 'Start', body: '', parents: [] })
+  })
+
+  it('names the committer and the author apart, with their own addresses and times', async () => {
+    await fixtureGit(
+      folder,
+      ...['-c', 'user.name=Linus Committer', '-c', 'user.email=linus@example.com'],
+      ...['commit', '--quiet', '--allow-empty', '--author=Ada Lovelace <ada@example.com>', '--date=2026-01-02T03:04:05Z', '-m', 'Applied'],
+    )
+    const { author, committer } = await source().getCommitDetails('details', await hashOf('HEAD'))
+    expect(author).toEqual({ name: 'Ada Lovelace', email: 'ada@example.com', date: expect.stringMatching(/^2026-01-02T03:04:05/) })
+    expect(committer).toMatchObject({ name: 'Linus Committer', email: 'linus@example.com' })
+    expect(Date.parse(committer.date)).toBeGreaterThan(Date.parse(author.date))
+  })
+
+  it('gives a merge’s parents in order, the branch it was made on first', async () => {
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', 'side')
+    await commitInFixture(fixtures, folder, 'side.txt', 'side\n', 'On the side')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+    await commitInFixture(fixtures, folder, 'main.txt', 'main\n', 'On main')
+    const [onMain, onSide] = [await hashOf('main'), await hashOf('side')]
+    await gitInFixture(fixtures, folder, 'merge', '--quiet', '--no-ff', '-m', 'Merge side', 'side')
+    expect((await source().getCommitDetails('details', await hashOf('HEAD'))).parents).toEqual([onMain, onSide])
+  })
+
+  it('reads the message as UTF-8 whatever log output encoding the repository asks for', async () => {
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '--allow-empty', '-m', 'Café crème')
+    await gitInFixture(fixtures, folder, 'config', 'i18n.logOutputEncoding', 'ISO-8859-1')
+    try {
+      expect((await source().getCommitDetails('details', await hashOf('HEAD'))).subject).toBe('Café crème')
+    } finally {
+      await gitInFixture(fixtures, folder, 'config', '--unset', 'i18n.logOutputEncoding')
+    }
+  })
+
+  it('refuses, before git reads it, anything that isn’t a hash, and a hash it doesn’t have', async () => {
+    for (const hash of ['--all', 'HEAD', 'main~1', `${'a'.repeat(7)}..HEAD`]) {
+      await expect(source().getCommitDetails('details', hash)).rejects.toThrow(`Not a commit hash: ${hash}`)
+      await expect(source().locateCommit('details', hash, null)).rejects.toThrow(`Not a commit hash: ${hash}`)
+    }
+    await expect(source().getCommitDetails('details', 'f00dfeed')).rejects.toThrow('Unknown commit: f00dfeed')
+  })
+
+  it('locates a merge’s parent as far back as the history goes, looking through as many commits as it is told', async () => {
+    const long = await createLongRepository(fixtures, 'located', 30, { mergingTheFirst: true })
+    const located = sourceFor({ id: 'long', path: long })
+    const [, oldest] = (await located.getCommitDetails('long', await hashIn(long, 'HEAD'))).parents
+    expect(oldest).toBe(await hashIn(long, 'HEAD~30'))
+    expect(await located.locateCommit('long', oldest!, 30)).toEqual({ kind: 'further' })
+    expect(await located.locateCommit('long', oldest!, 31)).toEqual({ kind: 'found', index: 30 })
+    expect(await located.locateCommit('long', oldest!.toUpperCase(), null)).toEqual({ kind: 'found', index: 30 })
+  })
+})
+
 describe('GitCliDataSource adding repositories', () => {
   it('adds the repository a chosen folder is in, by its top folder', async () => {
     const result = await choosing(join(fixtures.sample, 'config')).addRepository()
@@ -1529,5 +1629,137 @@ describe('GitCliDataSource talking to a remote', () => {
   it('says when there is no remote to push to', async () => {
     const folder = await createScratchRepository(fixtures, 'nowhere-to-push')
     await expect(sourceFor({ id: 'repo', path: folder }).push('repo', 'main')).rejects.toThrow('This repository has no remote')
+  })
+})
+
+describe('GitCliDataSource reading uncommitted changes', () => {
+  let folder: string
+  const source = () => sourceFor({ id: 'tree', path: folder })
+  const changed = (lines: string[]) => lines.filter((line) => line[0] !== ' ')
+  const hunkLines = async (path: string) => {
+    const diff = await source().getWorkingTreeDiff('tree', path)
+    if (diff.kind !== 'hunks') throw new Error(`${path}: ${diff.kind}`)
+    return changed(diff.hunks.flatMap((hunk) => hunk.lines))
+  }
+
+  beforeAll(async () => {
+    folder = await createWorkingTreeRepository(fixtures, 'working-tree')
+  })
+
+  it('lists each changed path once, with how much of it is staged, and the count says as many', async () => {
+    const files = await source().getWorkingTreeFiles('tree')
+    const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false }
+    expect(files).toEqual([
+      { ...plain, path: 'changed.txt', status: 'M' },
+      { ...plain, path: 'libs/core', status: 'M', kind: 'submodule' },
+      { ...plain, path: 'moved.txt', status: 'R', oldPath: 'to-move.txt', staged: 'all' },
+      { ...plain, path: 'partly.txt', status: 'M', staged: 'part' },
+      { ...plain, path: 'removed.txt', status: 'D' },
+      { ...plain, path: 'staged.txt', status: 'M', staged: 'all' },
+      { ...plain, path: 'build/', status: 'A', kind: 'folder', untracked: true },
+      { ...plain, path: 'new.txt', status: 'A', untracked: true },
+    ])
+    const [summary] = await source().listRepositories()
+    expect(summary!.changedFileCount).toBe(files.length)
+  })
+
+  it('diffs each file against the last commit, staged and not staged together', async () => {
+    expect(await hunkLines('changed.txt')).toEqual(['+changed'])
+    expect(await hunkLines('staged.txt')).toEqual(['+staged'])
+    expect(await hunkLines('partly.txt')).toEqual(['+staged', '+not staged'])
+    expect(await hunkLines('removed.txt')).toEqual(['-removed.txt'])
+    expect(await hunkLines('new.txt')).toEqual(['+new'])
+  })
+
+  it('diffs a moved file against its old self, which is no change at all', async () => {
+    expect(await source().getWorkingTreeDiff('tree', 'moved.txt')).toEqual({ kind: 'hunks', hunks: [] })
+  })
+
+  it('lists an untracked folder’s files', async () => {
+    expect(await source().getWorkingTreeDiff('tree', 'build/')).toEqual({ kind: 'folder', files: ['build/one.txt', 'build/two.txt'], more: 0 })
+  })
+
+  it('gives a submodule’s commit before and now, and whether it has changes of its own', async () => {
+    const core = join(folder, 'libs', 'core')
+    const [now, recorded] = [(await fixtureGit(core, 'rev-parse', 'HEAD')).trim(), (await fixtureGit(core, 'rev-parse', 'HEAD@{1}')).trim()]
+    expect(await source().getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: now, changesInside: true })
+  })
+
+  describe('a submodule at the last commit’s commit, which diff-index alone shows nothing for', () => {
+    async function atRecordedCommit(name: string) {
+      const repo = await createWorkingTreeRepository(fixtures, name)
+      const core = join(repo, 'libs', 'core')
+      const recorded = (await fixtureGit(repo, 'rev-parse', 'HEAD:libs/core')).trim()
+      await gitInFixture(fixtures, core, 'checkout', '--quiet', recorded)
+      return { repo, core, recorded, source: sourceFor({ id: 'tree', path: repo }) }
+    }
+
+    it('with only files it doesn’t track inside', async () => {
+      const { recorded, source } = await atRecordedCommit('submodule-untracked-only')
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: recorded, changesInside: true })
+    })
+
+    it('staged at another commit, then checked out back', async () => {
+      const { repo, core, recorded, source } = await atRecordedCommit('submodule-staged-elsewhere')
+      await rm(join(core, 'scratch.txt'))
+      await gitInFixture(fixtures, core, 'checkout', '--quiet', 'HEAD~1')
+      await gitInFixture(fixtures, repo, 'add', 'libs/core')
+      await gitInFixture(fixtures, core, 'checkout', '--quiet', recorded)
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: recorded, changesInside: false })
+    })
+  })
+
+  it('refuses a path that has no uncommitted changes, before it reaches git as anything', async () => {
+    await expect(source().getWorkingTreeDiff('tree', 'README.md')).rejects.toThrow('README.md has no uncommitted changes')
+    await expect(source().getWorkingTreeDiff('tree', '--output=x')).rejects.toThrow('has no uncommitted changes')
+  })
+
+  it('names a folder’s first files and counts the rest', async () => {
+    const many = await createScratchRepository(fixtures, 'many-untracked')
+    await mkdir(join(many, 'out'))
+    const total = FOLDER_FILES_SHOWN + 3
+    for (let i = 0; i < total; i++) await writeFile(join(many, 'out', `${String(i).padStart(5, '0')}.txt`), '')
+    const diff = await sourceFor({ id: 'many', path: many }).getWorkingTreeDiff('many', 'out/')
+    expect(diff).toMatchObject({ kind: 'folder', more: 3 })
+    expect(diff.kind === 'folder' && diff.files.length).toBe(FOLDER_FILES_SHOWN)
+  })
+
+  it('says a diff over the limit is too large to show, for a known file and a new one', async () => {
+    const huge = await createScratchRepository(fixtures, 'huge-uncommitted')
+    await commitInFixture(fixtures, huge, 'big.txt', 'small\n', 'Small')
+    await writeFile(join(huge, 'big.txt'), 'x'.repeat(4096))
+    await writeFile(join(huge, 'new.txt'), 'y'.repeat(4096))
+    const limited = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: huge }]), async () => null, async () => null, 1024)
+    await expect(limited.getWorkingTreeDiff('huge', 'big.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+    await expect(limited.getWorkingTreeDiff('huge', 'new.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+  })
+
+  it('marks the files an unfinished merge left with conflicts, and diffs one with its conflict markers', async () => {
+    const merging = await createMergeRepository(fixtures, 'merge-left-unfinished')
+    await gitInFixture(fixtures, merging, 'merge', 'feature/login').catch(() => {})
+    const source = sourceFor({ id: 'merging', path: merging })
+    const files = await source.getWorkingTreeFiles('merging')
+    expect(files).toEqual([
+      { path: 'login.ts', status: 'A', kind: 'file', untracked: false, staged: 'all', conflicted: false },
+      { path: 'session.ts', status: 'M', kind: 'file', untracked: false, staged: 'none', conflicted: true },
+    ])
+    const diff = await source.getWorkingTreeDiff('merging', 'session.ts')
+    expect(diff.kind === 'hunks' && diff.hunks.flatMap((hunk) => hunk.lines)).toContain('+<<<<<<< HEAD')
+  })
+
+  it('diffs against nothing before the first commit', async () => {
+    const fresh = await createUncommittedRepository(fixtures, 'no-commits-yet')
+    const source = sourceFor({ id: 'fresh', path: fresh })
+    expect((await source.getWorkingTreeFiles('fresh')).map(({ path, status, staged, untracked }) => [path, status, staged, untracked])).toEqual([
+      ['staged.txt', 'A', 'all', false],
+      ['loose.txt', 'A', 'none', true],
+    ])
+    expect(await source.getWorkingTreeDiff('fresh', 'staged.txt')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+staged'] }] })
+    expect(await source.getWorkingTreeDiff('fresh', 'loose.txt')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+loose'] }] })
+  })
+
+  it('lists nothing for a clean working tree', async () => {
+    const clean = await createScratchRepository(fixtures, 'clean-tree')
+    expect(await sourceFor({ id: 'clean', path: clean }).getWorkingTreeFiles('clean')).toEqual([])
   })
 })

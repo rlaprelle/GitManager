@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   branchNamedBy,
   checkoutRefusal,
-  countStatusEntries,
   deletedTipIn,
   mergeOverwriteRefusal,
   parseBranches,
+  parseCommitDetails,
   parseCommitLog,
   parseNameStatus,
   parsePushPorcelain,
@@ -130,6 +130,31 @@ describe('parseCommitLog', () => {
   })
 })
 
+describe('parseCommitDetails', () => {
+  // Format: %H %P %an %ae %aI %cn %ce %cI %s %b separated by 0x1f; git ends the output with a newline.
+  const output = (body: string, parents = 'p'.repeat(40)) =>
+    ['h'.repeat(40), parents, 'Ada', 'ada@example.com', '2026-01-02T03:04:05Z', 'Linus', 'linus@example.com', '2026-01-03T00:00:00Z', 'Subject', body].join(UNIT) + '\n'
+
+  it('reads every field, the body without the newlines git puts around it', () => {
+    expect(parseCommitDetails(output('  indented\n\nlast\n\n'))).toEqual({
+      hash: 'h'.repeat(40),
+      subject: 'Subject',
+      body: '  indented\n\nlast',
+      author: { name: 'Ada', email: 'ada@example.com', date: '2026-01-02T03:04:05Z' },
+      committer: { name: 'Linus', email: 'linus@example.com', date: '2026-01-03T00:00:00Z' },
+      parents: ['p'.repeat(40)],
+    })
+  })
+
+  it('gives an empty body for a one-line message, and no parents for a root commit', () => {
+    expect(parseCommitDetails(output('', ''))).toMatchObject({ body: '', parents: [] })
+  })
+
+  it('keeps a body that holds the separator itself', () => {
+    expect(parseCommitDetails(output(`a${UNIT}b\n`)).body).toBe(`a${UNIT}b`)
+  })
+})
+
 describe('parseNameStatus', () => {
   it('pairs each status with its path, reading a type change as a modification', () => {
     const output = ['M', 'src/app.ts', 'A', 'docs/new file.md', 'D', 'old.txt', 'T', 'link', ''].join(NUL)
@@ -162,13 +187,6 @@ describe('parseNameStatus on output that was cut off', () => {
     expect(parseNameStatus(['M', 'README.md', 'R100'].join(NUL))).toEqual(whole)
     expect(parseNameStatus(['M', 'README.md', 'R100', 'old.txt'].join(NUL))).toEqual(whole)
     expect(parseNameStatus(['M', 'README.md', 'R100', 'old.txt', ''].join(NUL))).toEqual(whole)
-  })
-})
-
-describe('countStatusEntries', () => {
-  it('counts one entry per NUL-terminated path', () => {
-    expect(countStatusEntries([' M a.txt', '?? b.txt', 'A  c/d.txt', ''].join(NUL))).toBe(3)
-    expect(countStatusEntries('')).toBe(0)
   })
 })
 

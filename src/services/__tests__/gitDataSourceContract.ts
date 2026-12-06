@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { invertHunks } from '@/lib/diff'
+import { noUncommittedChanges } from '@/lib/workingTree'
 import type { CloneProgress, Commit, CompareSide, Hunk, Repository } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 
@@ -653,6 +654,97 @@ export function describeGitDataSourceContract(
       })
     })
 
+    it('lists as many uncommitted changes as the repository’s count says, each path once', async () => {
+      let changed = 0
+      await eachRepository(async (source, repo) => {
+        const paths = (await source.getWorkingTreeFiles(repo.id)).map((change) => change.path)
+        expect(paths, repo.name).toHaveLength(repo.changedFileCount)
+        expect(new Set(paths).size, repo.name).toBe(paths.length)
+        changed += paths.length
+      })
+      expect(changed, 'no subject repository has uncommitted changes').toBeGreaterThan(0)
+    })
+
+    it('marks each uncommitted change consistently: a folder or a file git doesn’t know is untracked and added', async () => {
+      await eachRepository(async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          const label = `${repo.name} ${change.path}`
+          expect(['A', 'M', 'D', 'R'], label).toContain(change.status)
+          if (change.status === 'R') expect(change.oldPath, label).toBeTruthy()
+          else expect(change.oldPath, label).toBeUndefined()
+          expect(change.kind === 'folder', label).toBe(change.path.endsWith('/'))
+          if (change.kind === 'folder') expect(change.untracked, label).toBe(true)
+          if (change.untracked) expect(change, label).toMatchObject({ status: 'A', staged: 'none', conflicted: false })
+        }
+      })
+    })
+
+    it('gives every uncommitted change a diff of its kind, and rejects a path that has none', async () => {
+      await eachRepository(async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          const diff = await source.getWorkingTreeDiff(repo.id, change.path)
+          const label = `${repo.name} ${change.path}`
+          expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
+          if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, change.status, label)
+          if (diff.kind === 'folder') expect(diff.files.every((file) => file.startsWith(change.path)), label).toBe(true)
+        }
+        await expect(source.getWorkingTreeDiff(repo.id, 'no/such/file.txt'), repo.name).rejects.toThrow(
+          noUncommittedChanges('no/such/file.txt'),
+        )
+      })
+      const { source } = await createSubject()
+      await expect(source.getWorkingTreeFiles('no-such-repo')).rejects.toThrow('Unknown repository')
+    })
+
+    it('gives each commit’s details, agreeing with its row in the history', async () => {
+      await eachCheckedCommit(async (source, repo, commit) => {
+        const details = await source.getCommitDetails(repo.id, commit.hash)
+        const label = `${repo.name} ${commit.hash}`
+        expect(details, label).toMatchObject({ hash: commit.hash, subject: commit.message, author: { name: commit.author } })
+        expect(Date.parse(details.author.date), label).toBe(Date.parse(commit.date))
+        for (const { name, email, date } of [details.author, details.committer]) {
+          expect(name, label).not.toBe('')
+          expect(email, label).toContain('@')
+          expect(isIsoTimestamp(date), label).toBe(true)
+        }
+        // The body is the message after the subject: nothing of git's own around it.
+        expect(details.body, label).toBe(details.body.trimEnd())
+        expect(details.body.startsWith('\n'), label).toBe(false)
+        expect(new Set(details.parents).size, label).toBe(details.parents.length)
+      })
+    })
+
+    it('finds a commit’s parents further down the history than the commit', async () => {
+      await eachRepository(async (source, repo) => {
+        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
+        for (const [index, commit] of commits.entries()) {
+          for (const parent of (await source.getCommitDetails(repo.id, commit.hash)).parents) {
+            const location = await source.locateCommit(repo.id, parent, null)
+            // A sample may stop short of its oldest commit's parent, as a shallow clone would.
+            if (location.kind === 'absent') continue
+            expect(location, `${repo.name} ${commit.hash} → ${parent}`).toMatchObject({ kind: 'found' })
+            expect((location as { index: number }).index, `${repo.name} ${commit.hash}`).toBeGreaterThan(index)
+          }
+        }
+      })
+    })
+
+    it('locates a commit where the history has it, and says when it didn’t look far enough', async () => {
+      await eachRepository(async (source, repo) => {
+        const { commits } = await source.getHistory(repo.id, WHOLE_HISTORY)
+        for (const [index, commit] of commits.slice(0, COMMITS_CHECKED_PER_REPOSITORY).entries()) {
+          const label = `${repo.name} ${commit.hash}`
+          expect(await source.locateCommit(repo.id, commit.hash, null), label).toEqual({ kind: 'found', index })
+          expect(await source.locateCommit(repo.id, commit.hash, index + 1), label).toEqual({ kind: 'found', index })
+          if (index > 0) expect(await source.locateCommit(repo.id, commit.hash, index), label).toEqual({ kind: 'further' })
+        }
+        // A commit it doesn't have: absent once the whole history was looked through, otherwise maybe further on.
+        expect(await source.locateCommit(repo.id, 'f00dfeed', null), repo.name).toEqual({ kind: 'absent' })
+        expect(await source.locateCommit(repo.id, 'f00dfeed', commits.length), repo.name).toEqual({ kind: 'absent' })
+        if (commits.length > 1) expect(await source.locateCommit(repo.id, 'f00dfeed', 1), repo.name).toEqual({ kind: 'further' })
+      })
+    })
+
     it('describes a problem only for a repository it can’t read', async () => {
       const { source } = await createSubject()
       for (const repo of await source.listRepositories()) {
@@ -681,6 +773,9 @@ export function describeGitDataSourceContract(
       await expect(source.getBranches('no-such-repository')).rejects.toThrow()
       await expect(source.getHistory('no-such-repository', 10)).rejects.toThrow()
       await expect(source.getCommitFiles(repo.id, 'f00dfeed')).rejects.toThrow()
+      await expect(source.getCommitDetails(repo.id, 'f00dfeed')).rejects.toThrow('Unknown commit')
+      await expect(source.getCommitDetails('no-such-repository', newest.hash)).rejects.toThrow()
+      await expect(source.locateCommit('no-such-repository', newest.hash, null)).rejects.toThrow()
       await expect(source.getFileDiff(repo.id, newest.hash, 'no/such/file.txt')).rejects.toThrow()
     })
 

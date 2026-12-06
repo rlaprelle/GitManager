@@ -4,11 +4,14 @@ import { expiryJobDiff, reservationConfigDiff, sampleCompareDiff, skuLookupDiff 
 import { invertHunks } from '@/lib/diff'
 import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { storefrontWorkingTree } from '@/data/sampleWorkingTree'
+import { DIFF_TOO_LARGE, LARGE_DIFF_LINES, diffSize } from '@/lib/largeDiff'
 import { noteText } from '@/lib/tracking'
 import type { Hunk } from '@/types/git'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
+import { longRepository } from './longRepository'
 
 function manager(source: GitDataSource = new MockGitDataSource()) {
   return useGitManager(source, { comparePaths: { ...SAMPLE_COMPARE_PATHS } })
@@ -74,11 +77,11 @@ describe('useGitManager', () => {
   describe('selection', () => {
     it('switching repository resets to its newest commit and current branch', async () => {
       await gm.selectCommit(3)
-      await gm.selectRepository('storefront')
-      expect(gm.repository.value?.name).toBe('storefront-web')
-      expect(gm.selectedBranch.value).toBe('develop')
-      expect(gm.commit.value?.hash).toBe('5f8c2a4')
-      expect(gm.status.value).toBe('Opened storefront-web')
+      await gm.selectRepository('pricing')
+      expect(gm.repository.value?.name).toBe('pricing-api')
+      expect(gm.selectedBranch.value).toBe('main')
+      expect(gm.commit.value?.hash).toBe('7c1d2e0')
+      expect(gm.status.value).toBe('Opened pricing-api')
     })
 
     it('says nothing in the header for a branch that is level with origin’s branch of its name', async () => {
@@ -187,7 +190,7 @@ describe('useGitManager', () => {
       await pricingCall!.release()
       await Promise.all([first, second])
       expect(slow.repository.value?.name).toBe('storefront-web')
-      expect(slow.commit.value?.hash).toBe('5f8c2a4')
+      expect(slow.uncommittedSelected.value).toBe(true)
     })
 
     it('ignores a commit’s file list that arrives after another commit was selected', async () => {
@@ -354,6 +357,8 @@ describe('useGitManager', () => {
       return { ...page, commits: page.commits.map((commit) => ({ ...commit, hash: commit.hash.padEnd(40, '0') })) }
     }
     source.getCommitFiles = async () => []
+    const getCommitDetails = source.getCommitDetails.bind(source)
+    source.getCommitDetails = async (repoId, hash) => getCommitDetails(repoId, hash.slice(0, 7))
     const full = await loadedManager(source)
     await full.selectCommit(1)
     expect(full.status.value).toBe('Viewing commit 4e7b0d9')
@@ -441,32 +446,123 @@ describe('useGitManager', () => {
     })
   })
 
-  describe('showing more history', () => {
-    /** A repository with `count` commits in a line, newest first: c<count-1> … c0. */
-    function longRepository(id: string, count: number): SampleRepository {
-      const commits = Array.from({ length: count }, (_, i) => {
-        const n = count - 1 - i
-        return {
-          hash: `c${n}`,
-          parents: n > 0 ? [`c${n - 1}`] : [],
-          message: `Commit ${n}`,
-          author: 'You',
-          date: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString(),
-          refs: [],
-          files: [],
-        }
-      })
-      return {
-        ...structuredClone(sampleRepositories[0]!),
-        id,
-        name: id,
-        currentBranch: 'main',
-        localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: commits[0]!.hash, upstream: null }],
-        remoteBranches: [],
-        commits,
-      }
+  describe('a diff too large to draw at once', () => {
+    /** A diff of one new file of `count` lines: large past LARGE_DIFF_LINES. */
+    function addedLines(count: number): Hunk[] {
+      return [{ oldStart: 0, newStart: 1, context: '', lines: Array.from({ length: count }, (_, i) => `+line ${i}`) }]
     }
 
+    const LARGE = addedLines(LARGE_DIFF_LINES + 1)
+
+    /** The mock, except that every file diff and comparison answers with `hunks`. */
+    function answering(hunks: Hunk[]) {
+      const source = new MockGitDataSource()
+      source.getFileDiff = async () => structuredClone(hunks)
+      source.compareFiles = async () => structuredClone(hunks)
+      return source
+    }
+
+    it('is summarised, with its lines added and removed and its size', async () => {
+      const large = await loadedManager(answering(LARGE))
+      expect(large.largeDiff.value).toEqual(diffSize(LARGE))
+      expect(large.diffMessage.value).toBeNull()
+    })
+
+    it('leaves a diff within the limits to be drawn', async () => {
+      const small = await loadedManager(answering(addedLines(LARGE_DIFF_LINES)))
+      expect(small.largeDiff.value).toBeNull()
+    })
+
+    it('is drawn whole once the user asks', async () => {
+      const large = await loadedManager(answering(LARGE))
+      large.showLargeDiff()
+      expect(large.largeDiff.value).toBeNull()
+      expect(large.activeHunks.value).toEqual(LARGE)
+    })
+
+    it('is summarised again for the next file or commit', async () => {
+      const large = await loadedManager(answering(LARGE))
+      large.showLargeDiff()
+      await large.selectFile(1)
+      expect(large.largeDiff.value).not.toBeNull()
+
+      large.showLargeDiff()
+      await large.selectCommit(1)
+      expect(large.largeDiff.value).not.toBeNull()
+    })
+
+    it('stays drawn when the window comes back and the comparison is read again', async () => {
+      const large = await loadedManager(answering(LARGE))
+      await large.openCompare()
+      expect(large.largeDiff.value).not.toBeNull()
+      large.showLargeDiff()
+      await large.refresh()
+      expect(large.largeDiff.value).toBeNull()
+    })
+
+    it('keeps a comparison summarised after a commit’s diff was shown whole, and the other way round', async () => {
+      const large = await loadedManager(answering(LARGE))
+      large.showLargeDiff()
+      await large.openCompare()
+      expect(large.largeDiff.value).not.toBeNull()
+
+      large.showLargeDiff()
+      await large.setRightPath('other.yml')
+      expect(large.largeDiff.value).not.toBeNull()
+
+      large.closeCompare()
+      expect(large.largeDiff.value).toBeNull()
+    })
+
+    it('is not summarised while it loads', async () => {
+      const held = heldSource(answering(LARGE))
+      held.hold('getFileDiff')
+      const slow = manager(held.source)
+      const loaded = slow.load()
+      await settle()
+      expect(slow.largeDiff.value).toBeNull()
+      await held.callsTo('getFileDiff')[0]!.release()
+      await loaded
+      expect(slow.largeDiff.value).not.toBeNull()
+    })
+  })
+
+  describe('a diff larger than git’s output may be', () => {
+    function tooLarge(): Promise<Hunk[]> {
+      return Promise.reject(new Error(DIFF_TOO_LARGE))
+    }
+
+    it('says so in the diff area and the status bar, without a toast', async () => {
+      const source = new MockGitDataSource()
+      source.getFileDiff = tooLarge
+      const large = await loadedManager(source)
+      expect(large.diffMessage.value).toBe(DIFF_TOO_LARGE)
+      expect(large.largeDiff.value).toBeNull()
+      expect(large.status.value).toBe(DIFF_TOO_LARGE)
+      expect(large.toasts.value).toEqual([])
+    })
+
+    it('says so for a comparison too', async () => {
+      const source = new MockGitDataSource()
+      source.compareFiles = tooLarge
+      const large = await loadedManager(source)
+      await large.openCompare()
+      expect(large.diffMessage.value).toBe(DIFF_TOO_LARGE)
+      expect(large.status.value).toBe(DIFF_TOO_LARGE)
+      expect(large.toasts.value).toEqual([])
+    })
+
+    it('says the next diff that fails for another reason couldn’t load', async () => {
+      const source = new MockGitDataSource()
+      source.getFileDiff = tooLarge
+      const large = await loadedManager(source)
+      source.getFileDiff = () => Promise.reject(new Error('disk error'))
+      await large.selectFile(1)
+      expect(large.diffMessage.value).toBe('Couldn’t load this diff')
+    })
+  })
+
+  describe('showing more history', () => {
     it('shows the next page on request, keeping the selected commit', async () => {
       const gm = await loadedManager(new MockGitDataSource([longRepository('long', 450)]))
       expect(gm.commits.value).toHaveLength(HISTORY_LIMIT)
@@ -605,11 +701,11 @@ describe('useGitManager', () => {
     it('updates the repository list: changed files and the checked-out branch', async () => {
       const { source, inventory } = changeableSource()
       const gm = await loadedManager(source)
-      inventory.changedFileCount = 7
+      inventory.workingTree = structuredClone(storefrontWorkingTree.slice(0, 2))
       inventory.currentBranch = 'main'
 
       await gm.refresh()
-      expect(gm.repository.value?.changedFileCount).toBe(7)
+      expect(gm.repository.value?.changedFileCount).toBe(2)
       expect(gm.headLabel.value).toBe('main')
     })
 
@@ -757,7 +853,7 @@ describe('useGitManager', () => {
       await adding.addRepository()
       expect(adding.repositories.value).toHaveLength(5)
       expect(adding.repository.value?.name).toBe('storefront-web')
-      expect(adding.commit.value?.hash).toBe('5f8c2a4')
+      expect(adding.uncommittedSelected.value).toBe(true)
       expect(adding.status.value).toBe('storefront-web is already in the list')
     })
 
@@ -837,7 +933,7 @@ describe('useGitManager', () => {
       expect(gm.currentBranch.value).toBe('main')
       expect(gm.selectedBranch.value).toBe('main')
       expect(gm.commit.value?.hash).toBe(selected)
-      expect(gm.status.value).toBe('Switched to main; 3 uncommitted changes came along')
+      expect(gm.status.value).toBe('Switched to main')
       expect(gm.operationRunning.value).toBe(false)
     })
 
@@ -852,7 +948,7 @@ describe('useGitManager', () => {
       expect(gm.commit.value?.hash).toBe(selected)
       expect(gm.branches.value.local.map((branch) => branch.name)).toContain('release/2.4')
       expect(gm.checkoutableRemotes.value).not.toContain('origin/release/2.4')
-      expect(gm.status.value).toBe('Switched to a new branch release/2.4, tracking origin/release/2.4; 3 uncommitted changes came along')
+      expect(gm.status.value).toBe('Switched to a new branch release/2.4, tracking origin/release/2.4')
     })
 
     it('runs one operation at a time, and refreshes only after it', async () => {
@@ -876,7 +972,7 @@ describe('useGitManager', () => {
       await checkingOut
       expect(busy.operationRunning.value).toBe(false)
       expect(busy.currentBranch.value).toBe('main')
-      expect(busy.status.value).toBe('Switched to main; 3 uncommitted changes came along')
+      expect(busy.status.value).toBe('Switched to main')
     })
 
     it('waits for a refresh already running before checking out', async () => {
@@ -1092,7 +1188,7 @@ describe('useGitManager creating a branch', () => {
     await gm.createBranch({ name: 'topic', start: { kind: 'commit', hash: '4e7b0d9' }, checkout: true })
     expect(gm.currentBranch.value).toBe('topic')
     expect(gm.headLabel.value).toBe('topic')
-    expect(gm.status.value).toBe('Switched to a new branch topic, from 4e7b0d9; 3 uncommitted changes came along')
+    expect(gm.status.value).toBe('Switched to a new branch topic, from 4e7b0d9')
     expect(gm.commit.value?.hash).toBe('4e7b0d9')
   })
 
@@ -1104,6 +1200,18 @@ describe('useGitManager creating a branch', () => {
     expect(gm.selectedBranch.value).toBe('topic')
     expect(gm.commit.value?.hash).toBe('9f3a1c2')
     expect(gm.compareOpen.value).toBe(true)
+  })
+
+  it('leaves the uncommitted changes for the new branch’s tip, the newest commit as much as any other', async () => {
+    const gm = await loadedManager()
+    await gm.selectRepository('storefront')
+    expect(gm.uncommittedSelected.value).toBe(true)
+    gm.openNewBranchDialog()
+    await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'develop' }, checkout: false })
+    expect(gm.selectedBranch.value).toBe('topic')
+    expect(gm.uncommittedSelected.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.files.value.map((file) => file.path)).toEqual(['.gitignore'])
   })
 
   it('keeps the selected commit when the new branch’s tip isn’t in the history on screen', async () => {
@@ -1740,7 +1848,7 @@ describe('useGitManager following the arrow keys', () => {
     await keysRest()
 
     expect(read).not.toContain('files of 2d6e914')
-    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.uncommittedSelected.value).toBe(true)
     expect(gm.files.value.length).toBeGreaterThan(0)
   })
 
@@ -1856,7 +1964,7 @@ describe('useGitManager following the arrow keys', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(opened).toEqual(['storefront'])
     expect(gm.historyLoading.value).toBe(false)
-    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(gm.uncommittedSelected.value).toBe(true)
     expect(gm.branches.value.local.map((branch) => branch.name)).toContain('develop')
     expect(gm.files.value.length).toBeGreaterThan(0)
   })
@@ -2065,5 +2173,442 @@ describe('useGitManager telling the user things', () => {
     source.compareFiles = compareFiles
     await gm.swapComparePaths()
     expect(gm.status.value).toBe('Comparing two files')
+  })
+})
+
+describe('useGitManager showing a commit’s details', () => {
+  it('loads the selected commit’s details with its files, and the next commit’s when another is picked', async () => {
+    const gm = await loadedManager()
+    expect(gm.commitDetails.value).toMatchObject({ hash: '9f3a1c2', subject: 'Add reservation expiry job', parents: ['4e7b0d9'] })
+    expect(gm.commitDetails.value?.body).toContain('Refs: INV-212')
+    expect(gm.detailsLoading.value).toBe(false)
+    await gm.selectCommit(2)
+    expect(gm.commitDetails.value).toMatchObject({ hash: 'c81f5a3', parents: ['6b2f0e1', '2d6e914'] })
+  })
+
+  it('drops details that arrive after another commit was picked', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    held.hold('getCommitDetails')
+    const first = gm.selectCommit(1)
+    const second = gm.selectCommit(2)
+    await settle()
+    expect(gm.detailsLoading.value).toBe(true)
+    expect(gm.commitDetails.value).toBeNull()
+    await held.callsTo('getCommitDetails')[1]!.release()
+    await held.callsTo('getCommitDetails')[0]!.release()
+    await Promise.all([first, second])
+    expect(gm.commitDetails.value?.hash).toBe('c81f5a3')
+  })
+
+  it('reports details that couldn’t load, empties only them, and reads them again on the next refresh', async () => {
+    const held = heldSource()
+    const gm = await loadedManager(held.source)
+    held.hold('getCommitDetails')
+    const selecting = gm.selectCommit(1)
+    await settle()
+    await held.callsTo('getCommitDetails')[0]!.fail(new Error('git crashed'))
+    await selecting
+    expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message: 'Couldn’t load commit details: git crashed', context: 'inventory-service' }])
+    expect(gm.commitDetails.value).toBeNull()
+    expect(gm.files.value.length).toBeGreaterThan(0)
+
+    held.letThrough('getCommitDetails')
+    await gm.refresh()
+    expect(gm.commitDetails.value?.hash).toBe('4e7b0d9')
+  })
+
+  it('doesn’t read details again on a refresh when they loaded: a commit never changes', async () => {
+    const source = new MockGitDataSource()
+    const gm = await loadedManager(source)
+    const details = vi.spyOn(source, 'getCommitDetails')
+    await gm.refresh()
+    expect(details).not.toHaveBeenCalled()
+    expect(gm.commitDetails.value?.hash).toBe('9f3a1c2')
+  })
+
+  it('has no details once the last repository is taken off the list', async () => {
+    const gm = await loadedManager()
+    for (const repo of [...gm.repositories.value]) await gm.removeRepository(repo.id)
+    expect(gm.commitDetails.value).toBeNull()
+  })
+
+  describe('following the arrow keys', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('reads only the details of the commit the keys stop on', async () => {
+      const source = new MockGitDataSource()
+      const gm = await loadedManager(source)
+      const details = vi.spyOn(source, 'getCommitDetails')
+      for (const index of [1, 2, 3]) {
+        void gm.moveToCommit(index)
+        expect(gm.commitDetails.value).toBeNull()
+        await vi.advanceTimersByTimeAsync(KEYS_REST_MS / 3)
+      }
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      expect(details.mock.calls.map(([, hash]) => hash)).toEqual(['2d6e914'])
+      expect(gm.commitDetails.value?.hash).toBe('2d6e914')
+    })
+  })
+
+  describe('copying the hash', () => {
+    it('puts the full hash on the clipboard and says so', async () => {
+      const copied: string[] = []
+      const gm = useGitManager(new MockGitDataSource(), {
+        comparePaths: { ...SAMPLE_COMPARE_PATHS },
+        clipboard: { writeText: async (text) => void copied.push(text) },
+      })
+      const full = '9f3a1c2d4e5f60718293a4b5c6d7e8f901234567'
+      await gm.copyHash(full)
+      expect(copied).toEqual([full])
+      expect(gm.status.value).toBe('Copied the full hash of 9f3a1c2')
+    })
+
+    it('uses the browser’s clipboard unless told otherwise', async () => {
+      const writeText = vi.fn(async () => {})
+      vi.stubGlobal('navigator', { clipboard: { writeText } })
+      try {
+        await manager().copyHash('9f3a1c2')
+        expect(writeText).toHaveBeenCalledWith('9f3a1c2')
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('reports a clipboard that refused', async () => {
+      const gm = useGitManager(new MockGitDataSource(), {
+        comparePaths: { ...SAMPLE_COMPARE_PATHS },
+        clipboard: { writeText: async () => Promise.reject(new Error('Document is not focused')) },
+      })
+      await gm.copyHash('9f3a1c2')
+      expect(gm.toasts.value).toMatchObject([{ kind: 'failure', message: 'Couldn’t copy the hash: Document is not focused' }])
+    })
+  })
+})
+
+describe('useGitManager showing the uncommitted changes', () => {
+  /** A source over copies of the samples, and storefront-web's working tree, which a test may change as the user would. */
+  function changeableSource() {
+    const repositories = structuredClone(sampleRepositories)
+    const storefront = repositories.find((repo) => repo.id === 'storefront')!
+    return { source: new MockGitDataSource(repositories), storefront }
+  }
+
+  async function openedOnStorefront(source: GitDataSource = new MockGitDataSource()) {
+    const gm = await loadedManager(source)
+    await gm.selectRepository('storefront')
+    return gm
+  }
+
+  const paths = (gm: ReturnType<typeof manager>) => gm.files.value.map((file) => file.path)
+
+  it('opens a repository with uncommitted changes on them: their files, and the first one’s diff', async () => {
+    const gm = await openedOnStorefront()
+    expect(gm.hasUncommitted.value).toBe(true)
+    expect(gm.uncommittedSelected.value).toBe(true)
+    expect(gm.commit.value).toBeUndefined()
+    expect(gm.commitDetails.value).toBeNull()
+    expect(paths(gm)).toEqual(storefrontWorkingTree.map((change) => change.path))
+    expect(gm.file.value).toMatchObject({ path: 'src/cart/CartDrawer.tsx', staged: 'part' })
+    expect(gm.activeHunks.value).toEqual(storefrontWorkingTree[0]!.diff.kind === 'hunks' && storefrontWorkingTree[0]!.diff.hunks)
+    expect(gm.status.value).toBe('Opened storefront-web')
+  })
+
+  it('opens a clean repository on its newest commit, with no row for uncommitted changes', async () => {
+    const gm = await loadedManager()
+    expect(gm.hasUncommitted.value).toBe(false)
+    expect(gm.uncommittedSelected.value).toBe(false)
+    await gm.selectUncommitted()
+    expect(gm.uncommittedSelected.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('9f3a1c2')
+  })
+
+  it('goes back to the uncommitted changes from a commit, closing compare as any selection does', async () => {
+    const gm = await openedOnStorefront()
+    await gm.selectCommit(1)
+    await gm.openCompare()
+    expect(gm.commit.value?.hash).toBe('b3e7d10')
+
+    await gm.selectUncommitted()
+    expect(gm.uncommittedSelected.value).toBe(true)
+    expect(gm.compareOpen.value).toBe(false)
+    expect(gm.selectedFileIndex.value).toBe(0)
+    expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+    expect(gm.status.value).toBe('Viewing uncommitted changes')
+  })
+
+  it('selecting a commit or a branch leaves the uncommitted changes', async () => {
+    const gm = await openedOnStorefront()
+    await gm.selectCommit(0)
+    expect(gm.uncommittedSelected.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(paths(gm)).toEqual(['.gitignore'])
+
+    await gm.selectUncommitted()
+    await gm.selectBranch('main')
+    expect(gm.uncommittedSelected.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('92d0f6c')
+  })
+
+  it('shows an untracked folder’s files and a submodule’s commits, which have no lines to draw', async () => {
+    const gm = await openedOnStorefront()
+    await gm.selectFile(paths(gm).indexOf('docs/checkout/'))
+    expect(gm.fileDiff.value).toEqual({ kind: 'folder', files: ['docs/checkout/empty-cart.png', 'docs/checkout/flow.md'], more: 0 })
+    expect(gm.activeHunks.value).toEqual([])
+    expect(gm.diffMessage.value).toBeNull()
+
+    await gm.selectFile(paths(gm).indexOf('vendor/design-tokens'))
+    expect(gm.fileDiff.value).toMatchObject({ kind: 'submodule', changesInside: true })
+    expect(gm.diffMessage.value).toBeNull()
+  })
+
+  it('reports uncommitted changes that couldn’t be read, and empties only the file list', async () => {
+    const source = new MockGitDataSource()
+    source.getWorkingTreeFiles = async () => {
+      throw new Error('index.lock exists')
+    }
+    const gm = await openedOnStorefront(source)
+    expect(gm.status.value).toBe('Couldn’t load uncommitted changes: index.lock exists')
+    expect(gm.files.value).toEqual([])
+    expect(gm.uncommittedSelected.value).toBe(true)
+    expect(gm.commits.value).toHaveLength(3)
+  })
+
+  it('makes the repository’s count agree with the changes the row read, whichever is newer', async () => {
+    const { source, storefront } = changeableSource()
+    const gm = await loadedManager(source)
+    // Committed outside the app after the list was read, before the row read them.
+    const listed = (await source.listRepositories()).find((repo) => repo.id === 'storefront')!
+    source.listRepositories = async () => [listed]
+    storefront.workingTree = storefront.workingTree.slice(0, 2)
+    await gm.selectRepository('storefront')
+    expect(paths(gm)).toHaveLength(2)
+    expect(gm.repository.value?.changedFileCount).toBe(2)
+  })
+
+  it('shows the newest commit when the changes it was about to show have all gone', async () => {
+    const { source, storefront } = changeableSource()
+    const gm = await loadedManager(source)
+    const listed = (await source.listRepositories()).find((repo) => repo.id === 'storefront')!
+    source.listRepositories = async () => [listed]
+    storefront.workingTree = []
+    await gm.selectRepository('storefront')
+    expect(gm.uncommittedSelected.value).toBe(false)
+    expect(gm.hasUncommitted.value).toBe(false)
+    expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    expect(paths(gm)).toEqual(['.gitignore'])
+  })
+
+  describe('read beside the history, which they don’t need', () => {
+    it('reads them while the history is still loading', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      held.hold('getHistory')
+      const opened = gm.selectRepository('storefront')
+      await settle()
+      expect(gm.historyLoading.value).toBe(true)
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(gm.filesLoading.value).toBe(false)
+      expect(gm.activeHunks.value).not.toEqual([])
+      await held.callsTo('getHistory')[0]!.release()
+      await opened
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+    })
+
+    it('shows them though the history couldn’t be read', async () => {
+      const source = new MockGitDataSource()
+      const getHistory = source.getHistory.bind(source)
+      source.getHistory = async (repoId, limit) => {
+        if (repoId === 'storefront') throw new Error('bad object HEAD')
+        return getHistory(repoId, limit)
+      }
+      const gm = await openedOnStorefront(source)
+      expect(gm.historyMessage.value).toBe('Couldn’t load history')
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(gm.file.value?.path).toBe('src/cart/CartDrawer.tsx')
+      expect(gm.activeHunks.value).not.toEqual([])
+    })
+
+    it('opens the newest commit once the history comes, when the changes had gone before it', async () => {
+      const { source, storefront } = changeableSource()
+      const held = heldSource(source)
+      const gm = await loadedManager(held.source)
+      const listed = (await source.listRepositories()).find((repo) => repo.id === 'storefront')!
+      source.listRepositories = async () => [listed]
+      storefront.workingTree = []
+      held.hold('getHistory')
+      const opened = gm.selectRepository('storefront')
+      await settle()
+      expect(gm.uncommittedSelected.value).toBe(false)
+      await held.callsTo('getHistory')[0]!.release()
+      await opened
+      expect(gm.commit.value?.hash).toBe('5f8c2a4')
+      expect(paths(gm)).toEqual(['.gitignore'])
+    })
+  })
+
+  describe('kept up to date by a refresh', () => {
+    it('reads the files and the selected file’s diff again, keeping that file selected by its path', async () => {
+      const { source, storefront } = changeableSource()
+      const gm = await openedOnStorefront(source)
+      await gm.selectFile(paths(gm).indexOf('src/styles/theme.css'))
+      const edited = { oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b'] }
+      storefront.workingTree = [
+        { path: 'README.md', status: 'M', kind: 'file', untracked: false, staged: 'none', conflicted: false, diff: { kind: 'hunks', hunks: [] } },
+        { ...storefront.workingTree[2]!, diff: { kind: 'hunks', hunks: [edited] } },
+      ]
+
+      await gm.refresh()
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(paths(gm)).toEqual(['README.md', 'src/styles/theme.css'])
+      expect(gm.file.value?.path).toBe('src/styles/theme.css')
+      expect(gm.activeHunks.value).toEqual([edited])
+      expect(gm.repository.value?.changedFileCount).toBe(2)
+    })
+
+    it('keeps the files on screen while they are read again', async () => {
+      const held = heldSource()
+      const gm = await openedOnStorefront(held.source)
+      const shown = paths(gm)
+      held.hold('getWorkingTreeFiles')
+      const refreshed = gm.refresh()
+      await settle()
+      expect(held.callsTo('getWorkingTreeFiles')).toHaveLength(1)
+      expect(gm.filesLoading.value).toBe(false)
+      expect(paths(gm)).toEqual(shown)
+      await held.callsTo('getWorkingTreeFiles')[0]!.release()
+      await refreshed
+    })
+
+    it('keeps a file clicked while the files are read again', async () => {
+      const held = heldSource()
+      const gm = await openedOnStorefront(held.source)
+      held.hold('getWorkingTreeFiles')
+      const refreshed = gm.refresh()
+      await settle()
+      await gm.selectFile(3)
+      await held.callsTo('getWorkingTreeFiles')[0]!.release()
+      await refreshed
+
+      expect(gm.file.value?.path).toBe('src/legacy/analytics.js')
+      expect(gm.activeHunks.value).toEqual(storefrontWorkingTree[3]!.diff.kind === 'hunks' && storefrontWorkingTree[3]!.diff.hunks)
+    })
+
+    it('summarises the first file’s large diff again when the one drawn anyway has no changes any more', async () => {
+      const { source, storefront } = changeableSource()
+      const large = Array.from({ length: LARGE_DIFF_LINES + 1 }, (_, i) => `+line ${i}`)
+      source.getWorkingTreeDiff = async () => ({ kind: 'hunks', hunks: [{ oldStart: 0, newStart: 1, context: '', lines: large }] })
+      const gm = await openedOnStorefront(source)
+      await gm.selectFile(3)
+      gm.showLargeDiff()
+      expect(gm.largeDiff.value).toBeNull()
+      storefront.workingTree = storefront.workingTree.slice(0, 2)
+
+      await gm.refresh()
+      expect(gm.file.value?.path).toBe('src/cart/CartDrawer.tsx')
+      expect(gm.largeDiff.value).not.toBeNull()
+    })
+
+    it('selects the first file when the selected one has no changes any more', async () => {
+      const { source, storefront } = changeableSource()
+      const gm = await openedOnStorefront(source)
+      await gm.selectFile(3)
+      storefront.workingTree = storefront.workingTree.slice(0, 2)
+
+      await gm.refresh()
+      expect(gm.selectedFileIndex.value).toBe(0)
+      expect(gm.file.value?.path).toBe('src/cart/CartDrawer.tsx')
+    })
+
+    it('shows the newest commit once everything is committed or discarded', async () => {
+      const { source, storefront } = changeableSource()
+      const gm = await openedOnStorefront(source)
+      storefront.workingTree = []
+
+      await gm.refresh()
+      expect(gm.hasUncommitted.value).toBe(false)
+      expect(gm.uncommittedSelected.value).toBe(false)
+      expect(gm.commit.value?.hash).toBe('5f8c2a4')
+      expect(paths(gm)).toEqual(['.gitignore'])
+    })
+
+    it('shows the newest commit when the changes went between reading the list and reading them', async () => {
+      const { source, storefront } = changeableSource()
+      const held = heldSource(source)
+      const gm = await openedOnStorefront(held.source)
+      held.hold('getWorkingTreeFiles')
+      const refreshed = gm.refresh()
+      await settle()
+      expect(gm.repository.value?.changedFileCount).toBe(storefrontWorkingTree.length)
+      storefront.workingTree = []
+      await held.callsTo('getWorkingTreeFiles')[0]!.release()
+      await refreshed
+
+      expect(gm.repository.value?.changedFileCount).toBe(0)
+      expect(gm.uncommittedSelected.value).toBe(false)
+      expect(gm.commit.value?.hash).toBe('5f8c2a4')
+    })
+
+    it('reports changes that couldn’t be read again, and reads no diff for them', async () => {
+      const held = heldSource()
+      const gm = await openedOnStorefront(held.source)
+      held.hold('getWorkingTreeFiles')
+      held.hold('getWorkingTreeDiff')
+      const refreshed = gm.refresh()
+      await settle()
+      await held.callsTo('getWorkingTreeFiles')[0]!.fail(new Error('index.lock exists'))
+      await refreshed
+
+      expect(gm.status.value).toBe('Couldn’t load uncommitted changes: index.lock exists')
+      expect(held.callsTo('getWorkingTreeDiff')).toEqual([])
+      expect(gm.uncommittedSelected.value).toBe(true)
+    })
+
+    it('shows the row for changes made outside the app, without moving the selection to it', async () => {
+      const repositories = structuredClone(sampleRepositories)
+      const inventory = repositories[0]!
+      const gm = await loadedManager(new MockGitDataSource(repositories))
+      inventory.workingTree = structuredClone(storefrontWorkingTree.slice(0, 1))
+
+      await gm.refresh()
+      expect(gm.hasUncommitted.value).toBe(true)
+      expect(gm.uncommittedSelected.value).toBe(false)
+      expect(gm.commit.value?.hash).toBe('9f3a1c2')
+    })
+  })
+
+  describe('following the arrow keys', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('moving to the row selects it at once, and reads its files only when the keys have rested', async () => {
+      const source = new MockGitDataSource()
+      const gm = await openedOnStorefront(source)
+      await gm.selectCommit(0)
+      const reads: string[] = []
+      const getWorkingTreeFiles = source.getWorkingTreeFiles.bind(source)
+      source.getWorkingTreeFiles = (repoId) => (reads.push(repoId), getWorkingTreeFiles(repoId))
+
+      void gm.moveToUncommitted()
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(gm.commit.value).toBeUndefined()
+      expect(reads).toEqual([])
+      await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
+      expect(reads).toEqual(['storefront'])
+      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+    })
   })
 })
