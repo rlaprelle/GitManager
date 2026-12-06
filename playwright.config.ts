@@ -16,7 +16,14 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
+    // Loads the app once before the specs start (e2e/warm-up.setup.ts), so their workers don't all wait
+    // for the dev server's first compile at once.
+    { name: 'warm-up', testMatch: /warm-up\.setup\.ts/, use: { ...devices['Desktop Chrome'] } },
+    {
+      name: 'desktop',
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
+      dependencies: ['warm-up'],
+    },
   ],
   webServer: {
     command: `npx vite --port ${PORT} --strictPort`,

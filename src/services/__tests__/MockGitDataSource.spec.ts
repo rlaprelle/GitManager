@@ -4,15 +4,14 @@ import type { SampleRepository } from '@/data/sampleTypes'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 
-describeGitDataSourceContract(
-  'MockGitDataSource',
-  async () => ({
+describeGitDataSourceContract('MockGitDataSource', {
+  repositories: async () => ({
     source: new MockGitDataSource(),
     comparePaths: SAMPLE_COMPARE_PATHS,
     compareBranches: { left: 'main', right: 'origin/release/2.4', path: 'pom.xml' },
   }),
   // inventory-service has feature/stock-reservations checked out, and no local release/2.4.
-  async () => ({
+  checkout: async () => ({
     source: new MockGitDataSource(),
     repoId: 'inventory',
     otherLocal: 'main',
@@ -20,9 +19,9 @@ describeGitDataSourceContract(
     remoteDefault: 'origin/main',
   }),
   // The samples live in the folder the mock "picks", so their names are taken.
-  async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
+  clone: async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
-  async () => {
+  merge: async () => {
     const source = new MockGitDataSource()
     return {
       source,
@@ -36,7 +35,7 @@ describeGitDataSourceContract(
       },
     }
   },
-)
+})
 
 /** A source on its own copy of the samples, with inventory-service (the first) changed "outside the app". */
 function sourceWithInventory(change: (inventory: SampleRepository) => void): MockGitDataSource {

@@ -10,6 +10,7 @@ const SETTINGS: MainWindowSettings = {
   icon: join('build', 'icon.ico'),
   developerTools: false,
   rendererUrl: null,
+  shown: true,
 }
 
 function opened(settings: Partial<MainWindowSettings> = {}) {
@@ -42,6 +43,14 @@ describe('openMainWindow', () => {
     expect(window.show).not.toHaveBeenCalled()
     window.becomeReadyToShow()
     expect(window.show).toHaveBeenCalledTimes(1)
+  })
+
+  it('never comes on screen when it isn’t to be shown, though it is made just the same', () => {
+    const window = opened({ shown: false })
+    window.becomeReadyToShow()
+    expect(window.show).not.toHaveBeenCalled()
+    expect(window.options).toEqual(opened().options)
+    expect(window.loadFile).toHaveBeenCalledWith(SETTINGS.rendererHtmlPath)
   })
 
   it('is titled and badged as Git Manager, with the menu bar out of the way', () => {

@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -238,6 +238,16 @@ export async function renameInFixture(
  * origin has a branch with no local twin, origin/feature/remote.
  */
 export async function createRepositoryWithRemote(fixtures: Fixtures, name: string): Promise<string> {
+  const template = await templateOf(fixtures, 'with-remote', buildRepositoryWithRemote)
+  const repo = await copyTemplate(fixtures, template, name)
+  const origin = originOf(fixtures, name)
+  await cp(originOf(fixtures, template), origin, { recursive: true })
+  // The copy's origin is its own: the template's names the template's origin.
+  await userGit(fixtures, repo, 'remote', 'set-url', 'origin', origin)
+  return repo
+}
+
+async function buildRepositoryWithRemote(fixtures: Fixtures, name: string): Promise<string> {
   const repo = await createScratchRepository(fixtures, name)
   await userGit(fixtures, repo, 'switch', '--quiet', '-c', 'feature/local')
   await commitInFixture(fixtures, repo, 'local.txt', 'local\n', 'Work locally')
@@ -245,12 +255,41 @@ export async function createRepositoryWithRemote(fixtures: Fixtures, name: strin
   await commitInFixture(fixtures, repo, 'remote.txt', 'remote\n', 'Work someone pushed')
   await userGit(fixtures, repo, 'switch', '--quiet', 'main')
 
-  const origin = join(fixtures.root, `${name}-origin.git`)
+  const origin = originOf(fixtures, name)
   await userGit(fixtures, fixtures.root, 'clone', '--quiet', '--bare', repo, origin)
   await userGit(fixtures, repo, 'remote', 'add', 'origin', origin)
   await userGit(fixtures, repo, 'fetch', '--quiet', 'origin')
   await userGit(fixtures, repo, 'branch', '--quiet', '--set-upstream-to=origin/main', 'main')
   await userGit(fixtures, repo, 'branch', '--quiet', '-D', 'feature/remote')
+  return repo
+}
+
+/**
+ * The templates each Fixtures has built so far, by kind. A repository a test may change is a copy of its
+ * kind's template: building one takes a dozen or more git processes (most of a second on Windows), and
+ * copying a folder a few hundredths of that. The template's name begins with a dot, so no test's name
+ * can be the same.
+ */
+const templates = new WeakMap<Fixtures, Map<string, Promise<string>>>()
+
+/** The name of the template of this kind, built the first time it is asked for. */
+function templateOf(fixtures: Fixtures, kind: string, build: (fixtures: Fixtures, name: string) => Promise<string>): Promise<string> {
+  const built = templates.get(fixtures) ?? new Map<string, Promise<string>>()
+  templates.set(fixtures, built)
+  const name = `.template-${kind}`
+  if (!built.has(kind)) built.set(kind, build(fixtures, name).then(() => name))
+  return built.get(kind)!
+}
+
+/**
+ * A copy of a template under the test's name. The copy's files are newer than its index says, so git is
+ * told to look at them again: a command that trusts the index without looking (diff-index) would
+ * otherwise see every file as changed.
+ */
+async function copyTemplate(fixtures: Fixtures, template: string, name: string): Promise<string> {
+  const repo = join(fixtures.root, name)
+  await cp(join(fixtures.root, template), repo, { recursive: true, errorOnExist: true, force: false })
+  await userGit(fixtures, repo, 'update-index', '-q', '--refresh')
   return repo
 }
 
@@ -291,6 +330,10 @@ export const MERGE_TEXT = {
  * It has its own user.name and user.email, as a user's repository would: the app's merge commits need them.
  */
 export async function createMergeRepository(fixtures: Fixtures, name: string): Promise<string> {
+  return copyTemplate(fixtures, await templateOf(fixtures, 'merge', buildMergeRepository), name)
+}
+
+async function buildMergeRepository(fixtures: Fixtures, name: string): Promise<string> {
   const repo = await createScratchRepository(fixtures, name)
   await userGit(fixtures, repo, 'config', 'user.name', 'Grace Hopper')
   await userGit(fixtures, repo, 'config', 'user.email', 'grace@example.com')

@@ -67,7 +67,12 @@ export function startApp<Window extends WindowLike>(electron: ElectronLike<Windo
     }
     const updates = mode.updatesItself ? startUpdateChecks(options.autoUpdater(), tellWindowsUpdateIsReady) : null
     registerIpcHandlers(ipcMain, { source, appVersion: app.getVersion(), checkGit, updates })
-    openMainWindow(BrowserWindow, { ...options.files, developerTools: mode.developerTools, rendererUrl: mode.rendererUrl })
+    openMainWindow(BrowserWindow, {
+      ...options.files,
+      developerTools: mode.developerTools,
+      rendererUrl: mode.rendererUrl,
+      shown: mode.windowShown,
+    })
   })
 
   // Windows only: closing the last window ends the app.
