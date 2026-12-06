@@ -105,7 +105,7 @@ npx playwright test --list --reporter=json > <folder>/browser.json
 npx playwright test -c playwright.electron.config.ts --list --reporter=json > <folder>/desktop.json
 ```
 
-Then `node scripts/compare-runs.ts <folder before> <folder after>` lists what was lost, and fails if anything was. It compares only the suites both folders recorded. Record both runs in the same checkout: files are matched by their path inside it. Statements are matched by where they are in the file, so a source file the change edits shows up as lost wherever its lines moved: check that one's own coverage in the run after instead.
+Then `node scripts/compare-runs.ts <folder before> <folder after>` lists what was lost, and fails if anything was. It compares only the suites both folders recorded, and fails too when they recorded none in common (a misspelt folder reads as an empty run). Record both runs in the same checkout: files are matched by their path inside it. Statements are matched by where they are in the file, so a source file the change edits shows up as lost wherever its lines moved: check that one's own coverage in the run after instead.
 
 ### Cutting a release
 

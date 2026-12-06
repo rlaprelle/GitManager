@@ -167,7 +167,9 @@ describe('comparing two recorded runs', () => {
   })
 
   it('says when the runs recorded no suite in common', () => {
-    expect(describeComparison({ unit: [], browser: [], desktop: [], coverage: [] }, [])).toContain('Compared: nothing')
+    const report = describeComparison({ unit: [], browser: [], desktop: [], coverage: [] }, [])
+    expect(report).toContain('Compared: nothing')
+    expect(report).not.toContain('Nothing lost')
   })
 
   it('lists every loss, by suite and by file', () => {
@@ -233,6 +235,13 @@ describe('reading recorded runs from their folders', () => {
     const { report, exitCode } = compareRecordedRuns(read, 'before', 'worse', fileName)
     expect(report).toContain('Unit tests lost (1):\n  a > y')
     expect(exitCode).toBe(1)
+  })
+
+  it('fails, without claiming nothing was lost, when a folder holds no recorded run (a misspelt path)', () => {
+    const { report, exitCode } = compareRecordedRuns(read, 'before', 'no-such-folder', fileName)
+    expect(report).toContain('Compared: nothing')
+    expect(report).not.toContain('Nothing lost')
+    expect(exitCode).toBe(2)
   })
 
   it('says how to use it when a folder is missing', () => {

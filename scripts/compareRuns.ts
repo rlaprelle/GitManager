@@ -146,7 +146,7 @@ function fileLoss(file: string, before: FileCoverage, after: FileCoverage): Cove
 
 /**
  * What was covered before and isn't after, file by file. Files are matched by `nameOf` their path,
- * so two runs recorded in different folders can be compared.
+ * not the path itself (coverage records absolute paths).
  */
 export function lostCoverage(before: CoverageReport, after: CoverageReport, nameOf: (path: string) => string): CoverageLoss[] {
   const afterByName = new Map(Object.entries(after).map(([path, file]) => [nameOf(path), file]))
@@ -187,7 +187,8 @@ export function describeComparison(comparison: RunComparison, compared: (keyof R
     ].filter((part) => part !== null)
     lines.push(`  ${loss.file}: ${parts.join('; ')}`)
   }
-  lines.push(nothingLost(comparison) ? 'Nothing lost.' : 'Something was lost.')
+  if (compared.length === 0) lines.push('Nothing to compare: check that both folders hold a recorded run.')
+  else lines.push(nothingLost(comparison) ? 'Nothing lost.' : 'Something was lost.')
   return lines.join('\n')
 }
 
@@ -218,8 +219,10 @@ function textOrNull(read: () => string): string | null {
 }
 
 /**
- * What the script prints and whether it succeeds, for the runs in these two folders. Files are named
- * by their path inside `projectRoot`, so runs recorded in different checkouts compare.
+ * What the script prints and its exit code, for the runs in these two folders: 0 nothing lost, 1 something
+ * lost, 2 nothing to compare (a folder missing, or no suite recorded in both). Files are matched by
+ * `nameOf` their path; the script names them by their path inside the checkout it runs in, so both runs
+ * must be recorded in the same checkout (README).
  */
 export function compareRecordedRuns(
   read: (folder: string, file: string) => string,
@@ -233,7 +236,10 @@ export function compareRecordedRuns(
   const before = recordedRun((file) => read(beforeFolder, file))
   const after = recordedRun((file) => read(afterFolder, file))
   const comparison = compareRuns(before, after, nameOf)
-  return { report: describeComparison(comparison, suitesInBoth(before, after)), exitCode: nothingLost(comparison) ? 0 : 1 }
+  const compared = suitesInBoth(before, after)
+  // Nothing compared is no evidence that nothing was lost: a misspelt folder reads as an empty run.
+  const exitCode = compared.length === 0 ? 2 : nothingLost(comparison) ? 0 : 1
+  return { report: describeComparison(comparison, compared), exitCode }
 }
 
 /** The suites both runs recorded. */
