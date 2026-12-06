@@ -2,7 +2,7 @@
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLONE_CANCELLED, cloneCancelledLeavingFiles } from '../../../../src/lib/clone'
+import { CLONE_CANCELLED, cloneCancelledGitStillRunning, cloneCancelledLeavingFiles } from '../../../../src/lib/clone'
 import { type ClonePlan, cancelledCloneError, cloneInto, planClone, removeLeftovers } from '../cloneInto'
 import { type StoppableProcess, stopProcessTree } from '../processTree'
 import { GitError, type Stopping } from '../runGit'
@@ -156,13 +156,16 @@ describe('cloneInto', () => {
       let stray: StoppableProcess | undefined
       const ignoresTheStop: Stopping = { stop: (child) => void (stray = child), exitWaitMs: 300 }
       const clone = cloneInto(parent, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal, () => {}, ignoresTheStop)
+      clone.catch(() => {})
       try {
         await gitHasStartedSsh()
 
         stop.abort()
-        await expect(clone).rejects.toThrow(cloneCancelledLeavingFiles(plan.destination))
+        await expect(clone).rejects.toThrow(cloneCancelledGitStillRunning(plan.destination))
         expect(await readdir(plan.destination)).not.toEqual([])
       } finally {
+        // Aborting is what hands this test git (ignoresTheStop), so it comes first even when the test failed early.
+        if (!stop.signal.aborted) stop.abort()
         // End git and the stand-in ssh it started, as the app's own stop does. Killing git alone would leave
         // the ssh running in this test's folder, which Windows then refuses to delete when the file's fixtures go.
         if (stray) {

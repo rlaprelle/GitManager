@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CLONE_CANCELLED,
+  cloneCancelledGitStillRunning,
   cloneCancelledLeavingFiles,
   cloneFailureMessage,
   cloneProgressLabel,
@@ -149,10 +150,12 @@ describe('cloneFailureMessage', () => {
 
 describe('isCloneCancelled', () => {
   const leftovers = cloneCancelledLeavingFiles('C:\\dev\\tools')
+  const stillRunning = cloneCancelledGitStillRunning('C:\\dev\\tools')
 
-  it('knows a cancel, with or without files left behind', () => {
+  it('knows a cancel, with or without files left behind, and while git is still running', () => {
     expect(isCloneCancelled(CLONE_CANCELLED)).toBe(true)
     expect(isCloneCancelled(leftovers)).toBe(true)
+    expect(isCloneCancelled(stillRunning)).toBe(true)
   })
 
   it('knows a failure is not a cancel, even one that mentions it', () => {
@@ -163,5 +166,7 @@ describe('isCloneCancelled', () => {
   it('names the folder in the cancel that left files, and calls it no failure', () => {
     expect(leftovers).toContain('C:\\dev\\tools')
     expect(leftovers).not.toMatch(/^Failed/)
+    expect(stillRunning).toContain('C:\\dev\\tools')
+    expect(stillRunning).toContain('once it has finished')
   })
 })

@@ -2,6 +2,7 @@ import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   CLONE_CANCELLED,
+  cloneCancelledGitStillRunning,
   cloneCancelledLeavingFiles,
   cloneFailureMessage,
   cloneUrlProblem,
@@ -87,7 +88,7 @@ export async function cloneInto(
     )
   } catch (error) {
     // Git may still be writing: removing what it made could seem to work and not last, so the user is told it's there.
-    if (signal.aborted && error instanceof GitDidntStop) throw new GitError(cloneCancelledLeavingFiles(plan.destination))
+    if (signal.aborted && error instanceof GitDidntStop) throw new GitError(cloneCancelledGitStillRunning(plan.destination))
     if (signal.aborted) throw await cancelledCloneError(plan)
     if (error instanceof GitError) throw new GitError(cloneFailureMessage(error.stderr) || error.message, error.stderr)
     throw error
