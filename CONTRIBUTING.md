@@ -52,6 +52,8 @@ Use one branch per feature or fix, named for what it does (`feature/delete-branc
 
 ### 4. Run all four checks
 
+While you work, `npm run test:affected` and `npm run typecheck` are the check: the first runs only the tests your change since `origin/dev` can affect, in all three suites, and says why it chose them ([README](README.md#development)). Before you open a pull request, run all four in full:
+
 ```powershell
 npm run typecheck
 npm run test:coverage

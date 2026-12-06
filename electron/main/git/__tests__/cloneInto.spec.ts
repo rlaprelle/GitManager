@@ -2,13 +2,15 @@
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLONE_CANCELLED } from '../../../../src/lib/clone'
-import { type ClonePlan, cloneInto, planClone, removeLeftovers } from '../cloneInto'
-import { GitError } from '../runGit'
+import { CLONE_CANCELLED, cloneCancelledGitStillRunning, cloneCancelledLeavingFiles } from '../../../../src/lib/clone'
+import { type ClonePlan, cancelledCloneError, cloneInto, planClone, removeLeftovers } from '../cloneInto'
+import { type StoppableProcess, stopProcessTree } from '../processTree'
+import { GitError, type Stopping } from '../runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
 
-// Cloning for real, with progress, is in the data-source contract (GitCliDataSource.spec). These are
-// the checks before git runs, and what a clone leaves behind when it doesn't finish.
+// Cloning for real, with progress, is in the data-source contract (its clone group, run on real git by
+// GitCliDataSource.contract.spec), and cancelling one in GitCliDataSource.reading.spec. These are the
+// checks before git runs, and what a clone leaves behind when it doesn't finish.
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
@@ -146,6 +148,54 @@ describe('cloneInto', () => {
       await expect(clone).rejects.toThrow(CLONE_CANCELLED)
       await expect(stat(plan.destination)).rejects.toThrow()
     })
+
+    // A git still running could write again after a removal: "Clone cancelled" would then be untrue.
+    it('leaves what a git that didn’t stop made, and names the folder', async () => {
+      const plan = planFor('fresh', true)
+      const stop = new AbortController()
+      let stray: StoppableProcess | undefined
+      const ignoresTheStop: Stopping = { stop: (child) => void (stray = child), exitWaitMs: 300 }
+      const clone = cloneInto(parent, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal, () => {}, ignoresTheStop)
+      clone.catch(() => {})
+      try {
+        await gitHasStartedSsh()
+
+        stop.abort()
+        await expect(clone).rejects.toThrow(cloneCancelledGitStillRunning(plan.destination))
+        expect(await readdir(plan.destination)).not.toEqual([])
+      } finally {
+        // Aborting is what hands this test git (ignoresTheStop), so it comes first even when the test failed early.
+        if (!stop.signal.aborted) stop.abort()
+        // End git and the stand-in ssh it started, as the app's own stop does. Killing git alone would leave
+        // the ssh running in this test's folder, which Windows then refuses to delete when the file's fixtures go.
+        if (stray) {
+          stopProcessTree(stray)
+          await vi.waitFor(() => expect(stray!.exitCode ?? stray!.signalCode).not.toBeNull(), { timeout: 30_000, interval: 100 })
+        }
+      }
+    })
+  })
+})
+
+describe('cancelledCloneError', () => {
+  const planFor = (name: string, createsFolder: boolean): ClonePlan => ({ url: URL, name, destination: join(parent, name), createsFolder })
+  const stillHeld = async () => {
+    throw Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), { code: 'EBUSY' })
+  }
+
+  it('says only that the clone was cancelled when everything it made is gone', async () => {
+    const plan = planFor('fresh', true)
+    await mkdir(plan.destination)
+    expect((await cancelledCloneError(plan)).message).toBe(CLONE_CANCELLED)
+    expect(await readdir(parent)).toEqual([])
+  })
+
+  it('names the folder when something it made couldn’t be removed, whichever kind of folder it was', async () => {
+    for (const plan of [planFor('fresh', true), planFor('ready', false)]) {
+      const error = await cancelledCloneError(plan, stillHeld)
+      expect(error).toBeInstanceOf(GitError)
+      expect(error.message).toBe(cloneCancelledLeavingFiles(plan.destination))
+    }
   })
 })
 

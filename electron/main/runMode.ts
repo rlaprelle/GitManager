@@ -24,18 +24,25 @@ export interface RunMode {
   userDataFolder: string | null
   /** Only the installed app updates itself: dev and test runs have no app-update.yml, and must never restart. */
   updatesItself: boolean
+  /**
+   * Whether the window comes on screen once it can paint. GIT_MANAGER_HIDDEN_WINDOW=1 keeps an unpackaged
+   * run's window off screen for its whole life, for the desktop acceptance tests: no window comes and goes
+   * on the developer's screen, takes the focus, or catches what they type. A packaged app always shows it.
+   */
+  windowShown: boolean
 }
 
 /** The page the renderer loads, in the dev server (ELECTRON_RENDERER_URL, set by `electron-vite dev`) and in the build. */
 const RENDERER_PAGE = 'desktop.html'
 
 export function runModeOf(isPackaged: boolean, env: NodeJS.ProcessEnv, appDataFolder: string): RunMode {
-  if (isPackaged) return { developerTools: false, rendererUrl: null, userDataFolder: null, updatesItself: true }
+  if (isPackaged) return { developerTools: false, rendererUrl: null, userDataFolder: null, updatesItself: true, windowShown: true }
   const devServerUrl = env['ELECTRON_RENDERER_URL']
   return {
     developerTools: env['GIT_MANAGER_NO_DEV_TOOLS'] !== '1',
     rendererUrl: devServerUrl ? new URL(RENDERER_PAGE, devServerUrl).href : null,
     userDataFolder: env['GIT_MANAGER_USER_DATA'] ?? join(appDataFolder, UNPACKAGED_DATA_FOLDER),
     updatesItself: false,
+    windowShown: env['GIT_MANAGER_HIDDEN_WINDOW'] !== '1',
   }
 }

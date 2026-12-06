@@ -1,0 +1,229 @@
+import { afterAll, beforeAll, expect, vi } from 'vitest'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { ContractGroup, ContractSubjects } from '../../../../src/services/__tests__/gitDataSourceContract'
+import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
+import {
+  type Fixtures,
+  commitInFixture,
+  createFixtures,
+  createMergeRepository,
+  createRepositoryWithRemote,
+  createScratchRepository,
+  originOf,
+  removeFixtures,
+  renameInFixture,
+} from './fixtures'
+
+// What the GitCliDataSource specs share: the fixture repositories, sources over them, and the subjects of
+// the GitDataSource contract. The specs are split by area (GitCliDataSource.<area>.spec.ts) so that they run
+// side by side; each file calls useRealGit() once, and gets fixtures of its own.
+
+export let fixtures: Fixtures
+/** A repository whose last two commits are a pure rename and a rename with an edit. */
+export let renamed: string
+
+const NOTES = Array.from({ length: 10 }, (_, i) => `note ${i + 1}`)
+
+/** Builds this file's fixtures before its tests, and removes them after. */
+export function useRealGit(): void {
+  // Every call starts a git process; on Windows that adds up across the contract's loops.
+  vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
+
+  beforeAll(async () => {
+    fixtures = await createFixtures()
+    // The app runs git with the user's own config; tests use an empty one so the developer's
+    // settings (hooks, aliases, checkout defaults) can't change what they see.
+    vi.stubEnv('GIT_CONFIG_GLOBAL', join(fixtures.root, 'empty.gitconfig'))
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+    // Likewise the shell's ssh settings: GIT_SSH_COMMAND would win over a test's stand-in core.sshCommand,
+    // and a Linux desktop's own SSH_ASKPASS(_REQUIRE) would reach the stand-in ssh as if the app had set it.
+    vi.stubEnv('GIT_SSH_COMMAND', undefined)
+    vi.stubEnv('SSH_ASKPASS', undefined)
+    vi.stubEnv('SSH_ASKPASS_REQUIRE', undefined)
+    renamed = await createScratchRepository(fixtures, 'renamed')
+    await commitInFixture(fixtures, renamed, 'GUIDE.md', '# Guide\n\nHow to use it.\n', 'Write the guide')
+    await commitInFixture(fixtures, renamed, 'notes.txt', NOTES.join('\n') + '\n', 'Take notes')
+    await renameInFixture(fixtures, renamed, 'GUIDE.md', 'docs/guide.md', 'Move the guide into docs')
+    const edited = NOTES.map((line, i) => (i === 4 ? 'note five, edited' : line))
+    await renameInFixture(fixtures, renamed, 'notes.txt', 'docs/notes.md', 'Rename and edit the notes', edited.join('\n') + '\n')
+  })
+
+  afterAll(async () => {
+    vi.unstubAllEnvs()
+    if (fixtures) await removeFixtures(fixtures)
+  })
+}
+
+let checkoutRepositories = 0
+
+/** A fresh repository with a remote (see createRepositoryWithRemote), for a test that changes it. */
+export async function checkoutRepository(): Promise<{ source: GitCliDataSource; folder: string; name: string }> {
+  const name = `checkout-${++checkoutRepositories}`
+  const folder = await createRepositoryWithRemote(fixtures, name)
+  return { source: sourceFor({ id: 'repo', path: folder }), folder, name }
+}
+
+/**
+ * Gives a repository a post-checkout hook that runs `lines` and then fails. Git's switch then exits with
+ * the hook's status, although the switch was made.
+ */
+export async function failingPostCheckoutHook(folder: string, ...lines: string[]): Promise<void> {
+  const hooks = join(folder, '.git', 'hooks')
+  await mkdir(hooks, { recursive: true })
+  await writeFile(join(hooks, 'post-checkout'), ['#!/bin/sh', ...lines, 'exit 1', ''].join('\n'), { mode: 0o755 })
+}
+
+/** The repository list in memory, behaving like RepositoryStore (which has its own tests). */
+export function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
+  let repositories = [...initial]
+  return {
+    list: async () => repositories,
+    add: async (path) => {
+      const existing = repositories.find((repo) => repo.path.toLowerCase() === path.toLowerCase())
+      if (existing) return { repository: existing, added: false }
+      const repository = { id: `added-${repositories.length}`, path }
+      repositories = [...repositories, repository]
+      return { repository, added: true }
+    },
+    remove: async (id) => {
+      repositories = repositories.filter((repo) => repo.id !== id)
+    },
+  }
+}
+
+/** A source over these repositories; `chosenFolder` is what the folder picker answers (null = cancelled). */
+export function sourceFor(...repositories: StoredRepository[]): GitCliDataSource {
+  return choosing(null, ...repositories)
+}
+
+export function choosing(chosenFolder: string | null, ...repositories: StoredRepository[]): GitCliDataSource {
+  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder)
+}
+
+/** A working-tree file of a listed repository, as one side of a comparison. */
+export const working = (repoId: string, path: string) => ({ kind: 'repository' as const, repoId, branch: null, path })
+
+export const allFixtures = (): StoredRepository[] => [
+  { id: 'sample', path: fixtures.sample },
+  { id: 'empty', path: fixtures.empty },
+  { id: 'detached', path: fixtures.detached },
+  { id: 'renamed', path: renamed },
+]
+
+let mergeRepositories = 0
+
+/** What the GitDataSource contract is run on: the fixture repositories, and fresh ones for the rules that change them. */
+export const realGitSubjects: ContractSubjects = {
+  repositories: async () => ({
+    source: sourceFor(...allFixtures()),
+    comparePaths: { left: 'config/left.yml', right: 'config/right.yml' },
+    // main has one commit origin/main lacks, which edits the README.
+    compareBranches: { left: 'main', right: 'origin/main', path: 'README.md' },
+  }),
+  checkout: async () => {
+    const { source } = await checkoutRepository()
+    return { source, repoId: 'repo', otherLocal: 'feature/local', remoteOnly: 'origin/feature/remote', remoteDefault: 'origin/main' }
+  },
+  clone: async () => {
+    const { parent, url } = await cloneSetup()
+    await mkdir(join(parent, 'taken'))
+    await writeFile(join(parent, 'taken', 'notes.txt'), 'mine\n')
+    return { source: choosing(parent), url, takenName: 'taken' }
+  },
+  merge: async () => {
+    const folder = await createMergeRepository(fixtures, `merge-contract-${++mergeRepositories}`)
+    return {
+      source: sourceFor({ id: 'repo', path: folder }),
+      repoId: 'repo',
+      conflicting: 'feature/login',
+      clean: 'feature/apart',
+      upToDate: 'feature/old',
+      fastForward: async () => 'feature/ahead',
+    }
+  },
+}
+
+/**
+ * The contract's groups that GitCliDataSource.contract.spec.ts runs on real git. Every other group runs in
+ * GitCliDataSource.contractChanges.spec.ts, so a group added to the contract runs on real git without
+ * being named anywhere.
+ */
+export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = ['reading', 'clone', 'checkout', 'creatingBranch']
+
+let cloneSetups = 0
+
+/** A bare origin to clone over file:// (the smart transport, so git reports progress) and an empty folder to clone into. */
+export async function cloneSetup(): Promise<{ parent: string; url: string }> {
+  const name = `clone-source-${++cloneSetups}`
+  await createRepositoryWithRemote(fixtures, name)
+  const parent = join(fixtures.root, `clone-into-${cloneSetups}`)
+  await mkdir(parent)
+  return { parent, url: pathToFileURL(originOf(fixtures, name)).href }
+}
+
+let hangingClones = 0
+
+export interface HangingClone {
+  clone: Promise<unknown>
+  parent: string
+  /** The stand-in ssh's latest heartbeat: it changes for as long as the ssh runs. */
+  beat: () => Promise<string>
+}
+
+/**
+ * A stand-in ssh that beats while its keep-running file exists. One that `endsWithItsInput` also ends
+ * once git's end of its input has closed, as a real ssh does when git is gone: it reads that input in
+ * a background reader (given the input as fd 3, since sh hands a background job /dev/null) and beats
+ * only while the reader lives, so it ends whichever of its parts a stop missed.
+ */
+function hangingSshScript(keepRunning: string, heartbeat: string, endsWithItsInput: boolean): string {
+  const beat = `i=$((i+1)); echo $i > '${heartbeat}'; sleep 0.1`
+  if (!endsWithItsInput) return `#!/bin/sh\ni=0\nwhile [ -e '${keepRunning}' ]; do ${beat}; done\n`
+  return [
+    '#!/bin/sh',
+    'exec 3<&0',
+    'cat <&3 >/dev/null &',
+    'reader=$!',
+    'i=0',
+    `while [ -e '${keepRunning}' ] && kill -0 $reader 2>/dev/null; do ${beat}; done`,
+    '',
+  ].join('\n')
+}
+
+/**
+ * Starts a clone over a stand-in ssh that hangs as a slow server would, cancels it once ssh is running,
+ * and hands the clone to `check`. The stand-in ends when git's end of its input closes, like a real ssh,
+ * unless it `ignoresInput`; either way it stops by itself afterwards, wherever cancelling left it running:
+ * it beats only while its keep-running file exists, which goes when this returns or when the fixtures are
+ * removed, so it can't outlive the test run even if afterAll deletes the folder before its next beat.
+ */
+export async function cancellingAHangingClone(
+  check: (hanging: HangingClone) => Promise<void>,
+  { ignoresInput = false }: { ignoresInput?: boolean } = {},
+): Promise<void> {
+  const { parent } = await cloneSetup()
+  const id = ++hangingClones
+  const heartbeat = join(fixtures.root, `hanging-ssh-${id}-heartbeat`).replaceAll('\\', '/')
+  const keepRunning = join(fixtures.root, `hanging-ssh-${id}-keep-running`).replaceAll('\\', '/')
+  const hangingSsh = join(fixtures.root, `hanging-ssh-${id}.sh`).replaceAll('\\', '/')
+  await writeFile(keepRunning, '')
+  await writeFile(hangingSsh, hangingSshScript(keepRunning, heartbeat, !ignoresInput))
+  const beat = () => readFile(heartbeat, 'utf8').catch(() => '')
+  const previous = process.env['GIT_SSH_COMMAND']
+  process.env['GIT_SSH_COMMAND'] = `sh '${hangingSsh}'`
+  try {
+    const source = choosing(parent)
+    await source.chooseCloneFolder()
+    const clone = source.cloneRepository({ url: 'ssh://git@example.invalid/team/repo.git', name: 'hanging' })
+    clone.catch(() => {})
+    await vi.waitFor(async () => expect(await beat()).not.toBe(''), { timeout: 30_000, interval: 100 })
+    await source.cancelClone()
+    await check({ clone, parent, beat })
+  } finally {
+    await rm(keepRunning, { force: true })
+    if (previous === undefined) delete process.env['GIT_SSH_COMMAND']
+    else process.env['GIT_SSH_COMMAND'] = previous
+  }
+}

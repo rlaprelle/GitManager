@@ -1,0 +1,262 @@
+import { type Locator, type Page, expect, test } from '@playwright/test'
+import { SMALLEST_DESKTOP, diffViewer, expectCommit, header, sidebar, status, useBrowserApp } from './support/browserApp'
+
+// Acceptance pass for the browser version: drives each capability through the UI, on the sample data.
+// This file: the repository list: opening, switching, adding, removing, cloning and refreshing, and the keys. The
+// others, by area, are beside it.
+
+useBrowserApp()
+
+test('opens on the first repository, its newest commit and first file', async ({ page }) => {
+  await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+  await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
+  await expect(header(page)).toContainText('↑2 vs origin')
+  await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
+  await expect(status(page)).toHaveText('Ready')
+})
+
+test('switching repository reloads branches and history', async ({ page }) => {
+  await sidebar(page).getByRole('button', { name: /^storefront-web/ }).click()
+
+  await expect(header(page).getByTestId('header-repo')).toHaveText('storefront-web')
+  await expect(page.getByText('3 commits · all branches')).toBeVisible()
+  await expect(sidebar(page).getByRole('button', { name: 'origin/develop' })).toBeVisible()
+  await expect(status(page)).toHaveText('Opened storefront-web')
+})
+
+test.describe('moving through the repositories and the branches with the keyboard', () => {
+  const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
+  const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const removeOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Remove ${name} from the list` })
+  const localBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Local branches' })
+  const remoteBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Remote branches' })
+  const branch = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true })
+  /** What has the focus among the rows of the sidebar's lists, if anything there has. */
+  const focusInLists = (page: Page) => sidebar(page).locator('[role="grid"] :focus')
+
+  test('the repositories are one Tab stop, and the arrow keys open the repository they stop on', async ({ page }) => {
+    await expect(repositories(page).getByRole('row')).toHaveCount(5)
+    await repository(page, 'inventory-service').focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(repository(page, 'pricing-api')).toBeFocused()
+    await expect(repository(page, 'pricing-api')).toHaveAttribute('aria-pressed', 'true')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-api')
+    await expect(status(page)).toHaveText('Opened pricing-api')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('main')
+    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+
+    // Tapped past two repositories to a third: that one is opened.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(repository(page, 'build-tools')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
+    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+    await expect(status(page)).toHaveText('Opened build-tools')
+
+    await page.keyboard.press('End')
+    await expect(repository(page, 'dotfiles')).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(repository(page, 'inventory-service')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+    await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
+  })
+
+  test('a repository’s Remove is reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
+    await repository(page, 'inventory-service').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(repositories(page).locator('button[tabindex="0"]')).toHaveCount(2)
+
+    await page.keyboard.press('ArrowRight')
+    await expect(removeOf(page, 'pricing-api')).toBeFocused()
+    // It is hidden until the mouse or the keyboard is on its row.
+    await expect(removeOf(page, 'pricing-api')).toHaveCSS('opacity', '1')
+    await page.keyboard.press('ArrowLeft')
+    await expect(repository(page, 'pricing-api')).toBeFocused()
+
+    await page.keyboard.press('Tab')
+    await expect(removeOf(page, 'pricing-api')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(focusInLists(page)).toHaveCount(0)
+    // Back the way it came: the row's buttons, not the repositories under it.
+    await page.keyboard.press('Shift+Tab')
+    await expect(removeOf(page, 'pricing-api')).toBeFocused()
+
+    await page.keyboard.press('Enter')
+    await expect(repository(page, 'pricing-api')).toHaveCount(0)
+    await expect(repositories(page).getByRole('row')).toHaveCount(4)
+  })
+
+  test('End and Home scroll a list under its heading, which keeps its buttons in sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
+    // At the smallest desktop size the five repositories don't fit in their pane.
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    const heading = sidebar(page).getByRole('heading', { name: 'Repositories', exact: true })
+    const add = sidebar(page).getByRole('button', { name: 'Add repository' })
+    await repository(page, 'inventory-service').focus()
+
+    await page.keyboard.press('End')
+    await expect(repository(page, 'dotfiles')).toBeFocused()
+    await expect(repository(page, 'inventory-service')).not.toBeInViewport()
+    await expect(heading).toBeInViewport({ ratio: 1 })
+    await expect(add).toBeInViewport({ ratio: 1 })
+
+    // Nothing is below the last row: the focus stays on its Remove.
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowDown')
+    await expect(removeOf(page, 'dotfiles')).toBeFocused()
+
+    await page.keyboard.press('Home')
+    await expect(repository(page, 'inventory-service')).toBeFocused()
+    await expect(repository(page, 'inventory-service')).toBeInViewport({ ratio: 1 })
+    await expect(heading).toBeInViewport({ ratio: 1 })
+  })
+
+  test('the branches are one list for the keys, Local then Remote, and moving selects the branch', async ({ page }) => {
+    await expect(localBranches(page).getByRole('row')).toHaveCount(3)
+    await expect(remoteBranches(page).getByRole('row')).toHaveCount(4)
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ }).focus()
+
+    await page.keyboard.press('ArrowDown')
+    await expect(branch(page, 'main')).toBeFocused()
+    await expect(branch(page, 'main')).toHaveAttribute('aria-pressed', 'true')
+    await expect(status(page)).toHaveText('Selected main (tip c81f5a3)')
+    await expectCommit(page, 'c81f5a3')
+    await expect(page.getByRole('listbox', { name: 'Changed files' }).getByRole('option').first()).toBeVisible()
+
+    // Down from the last local branch is the first remote one.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(branch(page, 'origin/main')).toBeFocused()
+    await expect(branch(page, 'origin/main')).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('End')
+    await expect(branch(page, 'origin/release/2.4')).toBeFocused()
+    await expectCommit(page, 'e5d9a72')
+
+    // One Tab stop for both: the selected branch's own button, and the buttons beside it.
+    await expect(sidebar(page).locator('[role="grid"][aria-label$="branches"] button[aria-pressed][tabindex="0"]')).toHaveCount(1)
+    await page.keyboard.press('Shift+Tab')
+    await expect(sidebar(page).getByRole('button', { name: 'New branch…' })).toBeFocused()
+  })
+
+  test('a branch’s Checkout and Delete are reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ }).focus()
+    await page.keyboard.press('ArrowDown')
+    const checkout = localBranches(page).getByRole('button', { name: 'Checkout', exact: true })
+    const bin = localBranches(page).getByRole('button', { name: 'Delete main' })
+
+    await page.keyboard.press('ArrowRight')
+    await expect(checkout).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(bin).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(bin).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    await expect(branch(page, 'main')).toBeFocused()
+
+    await page.keyboard.press('Tab')
+    await expect(checkout).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(bin).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(focusInLists(page)).toHaveCount(0)
+
+    // Checkout is still its own, deliberate step: Enter on the branch selects it and switches nothing.
+    await branch(page, 'main').focus()
+    await page.keyboard.press('Enter')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Enter')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('main')
+    await expect(sidebar(page).getByRole('button', { name: /^main\s*HEAD/ })).toBeVisible()
+  })
+
+  test('the row the keys are on shows the focus ring in both lists', async ({ page }) => {
+    const ring = (row: Locator) =>
+      row.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return { style: style.outlineStyle, width: style.outlineWidth }
+      })
+    await sidebar(page).getByRole('button', { name: /^feature\/stock-reservations\s*HEAD/ }).focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(branch(page, 'main')).toBeFocused()
+    expect(await ring(branch(page, 'main'))).toEqual({ style: 'solid', width: '2px' })
+
+    await repository(page, 'inventory-service').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(repository(page, 'pricing-api')).toBeFocused()
+    expect(await ring(repository(page, 'pricing-api'))).toEqual({ style: 'solid', width: '2px' })
+  })
+})
+
+test('add repository explains what to choose', async ({ page }) => {
+  await page.getByRole('button', { name: 'Add repository' }).click()
+  await expect(status(page)).toHaveText('Add repository: choose a folder that contains a .git directory')
+})
+
+test('removing a repository takes it off the sidebar, keeping the open one', async ({ page }) => {
+  await sidebar(page).getByRole('button', { name: 'Remove storefront-web from the list' }).click()
+  await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toHaveCount(0)
+  await expect(status(page)).toHaveText('Removed storefront-web from the list')
+  await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+})
+
+test('F5 refreshes the open repository without leaving the selected commit', async ({ page }) => {
+  await page.getByRole('option', { name: /Bump Spring Boot to 3\.3\.4/ }).click()
+  await page.keyboard.press('F5')
+  await expect(status(page)).toHaveText('Refreshed inventory-service')
+  await expect(diffViewer(page)).toContainText('Bump Spring Boot to 3.3.4')
+})
+
+test.describe('cloning a repository', () => {
+  const cloneDialog = (page: Page) => page.getByRole('dialog', { name: 'Clone a repository' })
+
+  async function fillCloneDialog(page: Page, url: string) {
+    await sidebar(page).getByRole('button', { name: 'Clone repository' }).click()
+    await expect(cloneDialog(page)).toBeVisible()
+    await cloneDialog(page).getByRole('button', { name: 'Browse…' }).click()
+    await expect(cloneDialog(page).getByTestId('clone-folder')).toHaveText('C:\\dev')
+    await cloneDialog(page).getByLabel('Repository URL').fill(url)
+  }
+
+  test('clones from a URL into the chosen folder, then lists and opens the clone', async ({ page }) => {
+    await fillCloneDialog(page, 'https://github.com/rlaprelle/tools.git')
+    await expect(cloneDialog(page).getByLabel('Folder name')).toHaveValue('tools')
+    await expect(cloneDialog(page).getByTestId('clone-destination')).toHaveText('C:\\dev\\tools')
+    await cloneDialog(page).getByRole('button', { name: 'Clone', exact: true }).click()
+
+    await expect(cloneDialog(page).getByRole('status')).toContainText('Cloning tools…')
+    await expect(cloneDialog(page)).toBeHidden()
+    await expect(status(page)).toHaveText('Cloned tools')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('tools')
+    await expect(sidebar(page).getByRole('button', { name: /^tools/ })).toBeVisible()
+  })
+
+  test('Cancel clone stops it, and nothing is added', async ({ page }) => {
+    await fillCloneDialog(page, 'https://github.com/rlaprelle/tools.git')
+    await cloneDialog(page).getByRole('button', { name: 'Clone', exact: true }).click()
+    await cloneDialog(page).getByRole('button', { name: 'Cancel clone' }).click()
+    await expect(status(page)).toHaveText('Clone cancelled')
+    await expect(sidebar(page).getByRole('button', { name: /^tools/ })).toHaveCount(0)
+    await cloneDialog(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(cloneDialog(page)).toBeHidden()
+  })
+
+  test('a clone that fails keeps the dialog open and says why', async ({ page }) => {
+    await fillCloneDialog(page, 'https://github.com/rlaprelle/pricing-api.git')
+    await cloneDialog(page).getByRole('button', { name: 'Clone', exact: true }).click()
+    await expect(cloneDialog(page).getByRole('alert')).toHaveText('C:\\dev\\pricing-api already exists and isn’t empty')
+    await cloneDialog(page).getByLabel('Folder name').fill('pricing-copy')
+    await cloneDialog(page).getByRole('button', { name: 'Clone', exact: true }).click()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-copy')
+  })
+
+  test('refuses a URL git could run as a command, and Esc closes the dialog', async ({ page }) => {
+    await fillCloneDialog(page, 'ext::sh -c calc')
+    await cloneDialog(page).getByLabel('Folder name').click()
+    await expect(cloneDialog(page)).toContainText('isn’t a repository URL')
+    await expect(cloneDialog(page).getByRole('button', { name: 'Clone', exact: true })).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(cloneDialog(page)).toBeHidden()
+  })
+})

@@ -2,6 +2,8 @@ import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   CLONE_CANCELLED,
+  cloneCancelledGitStillRunning,
+  cloneCancelledLeavingFiles,
   cloneFailureMessage,
   cloneUrlProblem,
   folderNameProblem,
@@ -9,7 +11,7 @@ import {
 } from '../../../src/lib/clone'
 import type { CloneProgress, CloneRequest } from '../../../src/types/git'
 import { networkAccessFor } from './network'
-import { GitError, runGit } from './runGit'
+import { GitDidntStop, GitError, STOPPING, type Stopping, runGit } from './runGit'
 
 /** How much of clone's stderr to keep for reading progress: its newest line is all that matters. */
 const PROGRESS_TAIL = 512
@@ -53,13 +55,17 @@ export async function planClone(parent: string, request: CloneRequest, listFolde
 /**
  * Runs `git clone` for a plan. It may sign in, like fetch; ext:: stays off whatever the user's config
  * says. Aborting `signal` stops git and its helpers, removes what the clone made, and rejects with
- * CLONE_CANCELLED.
+ * CLONE_CANCELLED (see cancelledCloneError). A git that doesn't stop is left alone, and the rejection
+ * names the folder it is in. An abort that comes after git has finished changes nothing: the clone is made.
+ *
+ * `stopping` is a parameter so a test can make git ignore the stop.
  */
 export async function cloneInto(
   parent: string,
   plan: ClonePlan,
   signal: AbortSignal,
   onProgress: (progress: CloneProgress) => void = () => {},
+  stopping: Stopping = STOPPING,
 ): Promise<void> {
   // Cancelled while the request was being checked: git never starts.
   if (signal.aborted) throw new GitError(CLONE_CANCELLED)
@@ -74,19 +80,32 @@ export async function cloneInto(
     onProgress(progress)
   }
   try {
-    await runGit(parent, ['-c', 'protocol.ext.allow=never', 'clone', '--progress', '--', plan.url, plan.name], {
-      network: await networkAccessFor(parent),
-      onStderr: hearStderr,
-      signal,
-    })
+    await runGit(
+      parent,
+      ['-c', 'protocol.ext.allow=never', 'clone', '--progress', '--', plan.url, plan.name],
+      { network: await networkAccessFor(parent), onStderr: hearStderr, signal },
+      stopping,
+    )
   } catch (error) {
-    if (signal.aborted) {
-      await removeLeftovers(plan)
-      throw new GitError(CLONE_CANCELLED)
-    }
+    // Git may still be writing: removing what it made could seem to work and not last, so the user is told it's there.
+    if (signal.aborted && error instanceof GitDidntStop) throw new GitError(cloneCancelledGitStillRunning(plan.destination))
+    if (signal.aborted) throw await cancelledCloneError(plan)
     if (error instanceof GitError) throw new GitError(cloneFailureMessage(error.stderr) || error.message, error.stderr)
     throw error
   }
+}
+
+/**
+ * What a cancelled clone rejects with, once it has tried to remove what it made: CLONE_CANCELLED, or,
+ * when something still held a file, a cancel that names the folder so the user can finish the job.
+ * `remove` is a parameter so a test can hold a file in a way no test machine can be relied on to.
+ */
+export async function cancelledCloneError(plan: ClonePlan, remove: (plan: ClonePlan) => Promise<void> = removeLeftovers): Promise<GitError> {
+  const removed = await remove(plan).then(
+    () => true,
+    () => false,
+  )
+  return new GitError(removed ? CLONE_CANCELLED : cloneCancelledLeavingFiles(plan.destination))
 }
 
 /**

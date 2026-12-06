@@ -86,6 +86,29 @@ export function cloneProgressLabel(name: string, progress: CloneProgress | null)
 /** What a cancelled clone rejects with; the UI says it without "Failed: ". */
 export const CLONE_CANCELLED = 'Clone cancelled'
 
+const LEFT_FILES = `${CLONE_CANCELLED}, but `
+
+/**
+ * What a cancelled clone rejects with when it couldn't remove all it had made: something it started
+ * outlived it and still held a file. Still a cancel, so it is a warning, never "Failed: ".
+ */
+export function cloneCancelledLeavingFiles(destination: string): string {
+  return `${LEFT_FILES}some files it made in ${destination} couldn’t be removed; delete them yourself`
+}
+
+/**
+ * What a cancelled clone rejects with when git didn't stop in time: nothing was removed, since git may still
+ * be writing (and on Windows holds what it writes), so the user waits for it before deleting. Still a cancel.
+ */
+export function cloneCancelledGitStillRunning(destination: string): string {
+  return `${LEFT_FILES}git didn’t stop in time; once it has finished, delete what it made in ${destination}`
+}
+
+/** Whether a clone's rejection means it was cancelled, whether or not it left files behind. */
+export function isCloneCancelled(reason: string): boolean {
+  return reason === CLONE_CANCELLED || reason.startsWith(LEFT_FILES)
+}
+
 /**
  * Why a clone failed, from git's stderr. Clone starts with "Cloning into 'x'..." and mixes in
  * progress, so the reason is the first fatal/error line rather than the first line.

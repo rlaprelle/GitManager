@@ -157,6 +157,20 @@ describe('startApp, once Electron is ready', () => {
     expect(window!.loadFile).toHaveBeenCalledWith(FILES.rendererHtmlPath)
   })
 
+  it('shows the window once it can paint, unless the run is told to keep it off screen', async () => {
+    const shown = fakeElectron()
+    await startAndBecomeReady(shown)
+    const [window] = shown.electron.BrowserWindow.getAllWindows()
+    window!.becomeReadyToShow()
+    expect(window!.show).toHaveBeenCalledTimes(1)
+
+    const hidden = fakeElectron()
+    await startAndBecomeReady(hidden, { GIT_MANAGER_HIDDEN_WINDOW: '1' })
+    const [offScreen] = hidden.electron.BrowserWindow.getAllWindows()
+    offScreen!.becomeReadyToShow()
+    expect(offScreen!.show).not.toHaveBeenCalled()
+  })
+
   it('opens the dev server’s page in a dev run, and has no DevTools in a run told to go without', async () => {
     const fake = fakeElectron()
     await startAndBecomeReady(fake, { ELECTRON_RENDERER_URL: 'http://localhost:5173', GIT_MANAGER_NO_DEV_TOOLS: '1' })
