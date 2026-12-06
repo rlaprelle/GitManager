@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLONE_CANCELLED, cloneCancelledLeavingFiles } from '../../../../src/lib/clone'
 import { type ClonePlan, cancelledCloneError, cloneInto, planClone, removeLeftovers } from '../cloneInto'
-import { GitError } from '../runGit'
+import type { StoppableProcess } from '../processTree'
+import { GitError, type Stopping } from '../runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
 
 // Cloning for real, with progress, is in the data-source contract (its clone group, run on real git by
@@ -146,6 +147,21 @@ describe('cloneInto', () => {
       stop.abort()
       await expect(clone).rejects.toThrow(CLONE_CANCELLED)
       await expect(stat(plan.destination)).rejects.toThrow()
+    })
+
+    // A git still running could write again after a removal: "Clone cancelled" would then be untrue.
+    it('leaves what a git that didn’t stop made, and names the folder', async () => {
+      const plan = planFor('fresh', true)
+      const stop = new AbortController()
+      let stray: StoppableProcess | undefined
+      const ignoresTheStop: Stopping = { stop: (child) => void (stray = child), exitWaitMs: 300 }
+      const clone = cloneInto(parent, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal, () => {}, ignoresTheStop)
+      await gitHasStartedSsh()
+
+      stop.abort()
+      await expect(clone).rejects.toThrow(cloneCancelledLeavingFiles(plan.destination))
+      expect(await readdir(plan.destination)).not.toEqual([])
+      stray?.kill()
     })
   })
 })

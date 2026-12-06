@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { StoppableProcess } from '../processTree'
-import { GitError, GitOutputTooLarge, type Stopping, runGit, runGitBytes } from '../runGit'
+import { GitDidntStop, GitError, GitOutputTooLarge, type Stopping, runGit, runGitBytes } from '../runGit'
 
 // `git hash-object --stdin` waits for its input to end, which never comes: a command that runs until stopped.
 const WAITS_FOREVER = ['hash-object', '--stdin']
@@ -46,8 +46,26 @@ describe('runGit stopping a command', () => {
       expect(await abortAfter(STILL_RUNNING, 500, stopGitOnly)).toBeLessThan(10_000)
     }, 60_000)
 
-    it('settles when aborted after git had already exited', async () => {
-      expect(await abortAfter(ALREADY_EXITED, 1_000, stopGitOnly)).toBeLessThan(10_000)
+    // Cancel pressed just as git finished: what git did stands (a clone that is whole isn't thrown away).
+    it('settles with git’s own result when aborted after git had finished, letting go of its output once the wait is over', async () => {
+      const stop = new AbortController()
+      const stopping: Stopping = { stop: vi.fn(), exitWaitMs: 300 }
+      const running = runGit(tmpdir(), ALREADY_EXITED, { signal: stop.signal }, stopping)
+      await wait(1_000)
+      const aborted = Date.now()
+      stop.abort()
+      await expect(running).resolves.toBe('')
+      expect(Date.now() - aborted).toBeLessThan(5_000)
+    }, 60_000)
+
+    it('rejects with git’s own failure when aborted after git had failed by itself', async () => {
+      const stop = new AbortController()
+      const failedLeavingOutputHeld = ['-c', 'alias.fail=!(sleep 30 &); echo "fatal: it went wrong" >&2; exit 3', 'fail']
+      const running = runGit(tmpdir(), failedLeavingOutputHeld, { signal: stop.signal }, { stop: vi.fn(), exitWaitMs: 300 })
+      running.catch(() => {})
+      await wait(1_000)
+      stop.abort()
+      await expect(running).rejects.toThrow('it went wrong')
     }, 60_000)
   })
 
@@ -60,6 +78,7 @@ describe('runGit stopping a command', () => {
     const aborted = Date.now()
     stop.abort()
     await expect(running).rejects.toThrow('Git didn’t stop when asked')
+    await expect(running).rejects.toBeInstanceOf(GitDidntStop)
     expect(Date.now() - aborted).toBeLessThan(5_000)
     stray?.kill()
   }, 60_000)
