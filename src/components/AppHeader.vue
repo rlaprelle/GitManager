@@ -60,11 +60,13 @@ const secondaryButton =
       On the desktop the names never push the buttons onto a second row: this part asks for no width of its
       own (w-0) and takes what the row leaves, on one line. A name too long for it is cut short, with the
       whole of it in the tooltip. The branch gives way, down to a few letters; the repository's name, the
-      better known of the two, keeps its width, up to half of this part. On narrow screens it wraps as
-      before, each name still cut to the width of the screen.
+      better known of the two, keeps its width, up to half of this part. In a browser between the narrow
+      layout and the desktop app's smallest window there may not be room even for that, and what doesn't
+      fit is clipped rather than drawn over the buttons. On narrow screens it wraps as before, each name
+      still cut to the width of the screen.
     -->
-    <div class="flex min-w-0 flex-auto flex-wrap items-center gap-2.5 min-[860px]:w-0 min-[860px]:flex-nowrap">
-      <span class="max-w-[50%] shrink-0 truncate text-[14px] font-semibold" :title="repoName" data-testid="header-repo">{{
+    <div class="flex min-w-0 flex-auto flex-wrap items-center gap-2.5 min-[860px]:w-0 min-[860px]:flex-nowrap min-[860px]:overflow-hidden">
+      <span class="max-w-full shrink-0 truncate text-[14px] font-semibold min-[860px]:max-w-[50%]" :title="repoName" data-testid="header-repo">{{
         repoName
       }}</span>
       <span

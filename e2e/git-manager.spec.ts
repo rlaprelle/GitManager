@@ -884,12 +884,42 @@ test('at the smallest desktop size a long checked-out branch is cut short, and t
   const push = (await header(page).getByRole('button', { name: 'Push' }).boundingBox())!
   expect(push.y).toBeLessThan(branch.y + branch.height)
   await expect(chip).toHaveAttribute('title', name)
-  await expect(header(page).getByTestId('header-repo')).toBeInViewport({ ratio: 1 })
+  // The repository's name is whole: in sight, and not cut short.
+  const repo = header(page).getByTestId('header-repo')
+  await expect(repo).toBeInViewport({ ratio: 1 })
+  expect(await repo.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
   // Room for a good part of the name, and the panes below keep theirs.
   expect(branch.width).toBeGreaterThan(80)
   await expect(diffViewer(page)).toBeInViewport({ ratio: 1 })
   const overflow = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)
   expect(overflow).toBe(0)
+})
+
+test('in a browser just wider than the narrow layout, a header note that can’t fit is clipped at the edge of its part, short of Fetch', async ({ page }) => {
+  // The longest note: the checked-out branch's remote branch deleted. At 860 wide (the desktop layout's
+  // narrowest) its words need more room than the header has left, which the app's smallest window never is.
+  await expectCommit(page, '9f3a1c2')
+  await sidebar(page).getByRole('button', { name: 'origin/feature/stock-reservations', exact: true }).click()
+  await sidebar(page).getByRole('button', { name: 'Delete origin/feature/stock-reservations', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete origin/feature/stock-reservations?' })
+    .getByRole('button', { name: 'Delete', exact: true })
+    .click()
+  const note = header(page).getByTestId('header-sync')
+  await expect(note).toHaveText('origin/feature/stock-reservations was deleted')
+
+  await page.setViewportSize({ width: 860, height: 640 })
+  const part = (await header(page).getByTestId('header-repo').locator('..').boundingBox())!
+  const noteBox = (await note.boundingBox())!
+  expect(noteBox.x + noteBox.width, 'the note runs past its part: the case this is about').toBeGreaterThan(part.x + part.width + 4)
+  // Past the edge nothing of it is drawn, so however far it runs it never lands on Fetch.
+  const drawnPastTheEdge = await page.evaluate(
+    ({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest('[data-testid="header-sync"]')),
+    { x: part.x + part.width + 4, y: noteBox.y + noteBox.height / 2 },
+  )
+  expect(drawnPastTheEdge).toBe(false)
+  const fetch = (await header(page).getByRole('button', { name: 'Fetch' }).boundingBox())!
+  expect(fetch.x).toBeGreaterThan(part.x + part.width)
 })
 
 test('at the smallest desktop size the diff stays on screen and a long history scrolls inside its pane', async ({ page }) => {
