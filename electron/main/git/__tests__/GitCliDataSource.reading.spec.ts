@@ -102,7 +102,8 @@ describe('GitCliDataSource cloning', () => {
 
   // Windows only: there, stopProcessTree ends the whole tree with taskkill /T, and an ssh it misses (its
   // snapshot can miss a process started meanwhile) ends when git's end of its input closes, as a real
-  // ssh does. Elsewhere it kills git alone (processTree.spec checks which it does on each platform).
+  // ssh does. That second way means this also passes with git alone killed: it proves the user's ssh
+  // stops, not that /T is needed (processTree.spec checks taskkill's arguments on each platform).
   it.skipIf(process.platform !== 'win32')('cancelling on Windows stops the ssh git started too', async () => {
     await cancellingAHangingClone(async ({ clone, beat }) => {
       await expect(clone).rejects.toThrow('Clone cancelled')
