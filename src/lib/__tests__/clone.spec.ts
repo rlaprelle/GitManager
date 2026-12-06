@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { cloneFailureMessage, cloneProgressLabel, cloneUrlProblem, folderNameProblem, latestCloneProgress, repositoryNameFromUrl } from '../clone'
+import {
+  CLONE_CANCELLED,
+  cloneCancelledLeavingFiles,
+  cloneFailureMessage,
+  cloneProgressLabel,
+  cloneUrlProblem,
+  folderNameProblem,
+  isCloneCancelled,
+  latestCloneProgress,
+  repositoryNameFromUrl,
+} from '../clone'
 
 describe('repositoryNameFromUrl', () => {
   it('takes the last part of the URL, without .git', () => {
@@ -134,5 +144,24 @@ describe('cloneFailureMessage', () => {
 
   it('is empty when git gave no reason', () => {
     expect(cloneFailureMessage("Cloning into 'tools'...\n")).toBe('')
+  })
+})
+
+describe('isCloneCancelled', () => {
+  const leftovers = cloneCancelledLeavingFiles('C:\\dev\\tools')
+
+  it('knows a cancel, with or without files left behind', () => {
+    expect(isCloneCancelled(CLONE_CANCELLED)).toBe(true)
+    expect(isCloneCancelled(leftovers)).toBe(true)
+  })
+
+  it('knows a failure is not a cancel, even one that mentions it', () => {
+    expect(isCloneCancelled('Failed: Clone cancelled')).toBe(false)
+    expect(isCloneCancelled('Repository not found')).toBe(false)
+  })
+
+  it('names the folder in the cancel that left files, and calls it no failure', () => {
+    expect(leftovers).toContain('C:\\dev\\tools')
+    expect(leftovers).not.toMatch(/^Failed/)
   })
 })

@@ -2,8 +2,8 @@
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLONE_CANCELLED } from '../../../../src/lib/clone'
-import { type ClonePlan, cloneInto, planClone, removeLeftovers } from '../cloneInto'
+import { CLONE_CANCELLED, cloneCancelledLeavingFiles } from '../../../../src/lib/clone'
+import { type ClonePlan, cancelledCloneError, cloneInto, planClone, removeLeftovers } from '../cloneInto'
 import { GitError } from '../runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
 
@@ -146,6 +146,28 @@ describe('cloneInto', () => {
       await expect(clone).rejects.toThrow(CLONE_CANCELLED)
       await expect(stat(plan.destination)).rejects.toThrow()
     })
+  })
+})
+
+describe('cancelledCloneError', () => {
+  const planFor = (name: string, createsFolder: boolean): ClonePlan => ({ url: URL, name, destination: join(parent, name), createsFolder })
+  const stillHeld = async () => {
+    throw Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), { code: 'EBUSY' })
+  }
+
+  it('says only that the clone was cancelled when everything it made is gone', async () => {
+    const plan = planFor('fresh', true)
+    await mkdir(plan.destination)
+    expect((await cancelledCloneError(plan)).message).toBe(CLONE_CANCELLED)
+    expect(await readdir(parent)).toEqual([])
+  })
+
+  it('names the folder when something it made couldn’t be removed, whichever kind of folder it was', async () => {
+    for (const plan of [planFor('fresh', true), planFor('ready', false)]) {
+      const error = await cancelledCloneError(plan, stillHeld)
+      expect(error).toBeInstanceOf(GitError)
+      expect(error.message).toBe(cloneCancelledLeavingFiles(plan.destination))
+    }
   })
 })
 

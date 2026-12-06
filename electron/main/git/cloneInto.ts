@@ -2,6 +2,7 @@ import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   CLONE_CANCELLED,
+  cloneCancelledLeavingFiles,
   cloneFailureMessage,
   cloneUrlProblem,
   folderNameProblem,
@@ -53,7 +54,7 @@ export async function planClone(parent: string, request: CloneRequest, listFolde
 /**
  * Runs `git clone` for a plan. It may sign in, like fetch; ext:: stays off whatever the user's config
  * says. Aborting `signal` stops git and its helpers, removes what the clone made, and rejects with
- * CLONE_CANCELLED.
+ * CLONE_CANCELLED (see cancelledCloneError).
  */
 export async function cloneInto(
   parent: string,
@@ -80,13 +81,23 @@ export async function cloneInto(
       signal,
     })
   } catch (error) {
-    if (signal.aborted) {
-      await removeLeftovers(plan)
-      throw new GitError(CLONE_CANCELLED)
-    }
+    if (signal.aborted) throw await cancelledCloneError(plan)
     if (error instanceof GitError) throw new GitError(cloneFailureMessage(error.stderr) || error.message, error.stderr)
     throw error
   }
+}
+
+/**
+ * What a cancelled clone rejects with, once it has tried to remove what it made: CLONE_CANCELLED, or,
+ * when something still held a file, a cancel that names the folder so the user can finish the job.
+ * `remove` is a parameter so a test can hold a file in a way no test machine can be relied on to.
+ */
+export async function cancelledCloneError(plan: ClonePlan, remove: (plan: ClonePlan) => Promise<void> = removeLeftovers): Promise<GitError> {
+  const removed = await remove(plan).then(
+    () => true,
+    () => false,
+  )
+  return new GitError(removed ? CLONE_CANCELLED : cloneCancelledLeavingFiles(plan.destination))
 }
 
 /**
