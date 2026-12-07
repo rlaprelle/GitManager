@@ -266,6 +266,34 @@ describe('App', () => {
       expect(names(wrapper, 'Files not staged')).toEqual(['design-tokens'])
     })
 
+    it('stages a block of a file with its button in the diff, and unstages one from the simple diff', async () => {
+      const wrapper = await onStorefront()
+      const cartIn = (list: string) => wrapper.findAll(`[aria-label="${list}"] [role="option"]`).find((row) => row.text().includes('CartDrawer.tsx'))!
+      await cartIn('Files not staged').trigger('click')
+      await flushPromises()
+      const toggles = () => wrapper.findAll('[data-testid="run-toggle"]')
+      expect(toggles().map((button) => button.attributes('aria-label'))).toEqual([
+        'Stage the block at line 13',
+        'Stage the block at line 17',
+        'Stage the block at line 20',
+        'Stage the block at line 24',
+      ])
+      await toggles()[1]!.trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Staged a block of src/cart/CartDrawer.tsx')
+      expect(cartIn('Files not staged').attributes('aria-selected')).toBe('true')
+      expect(toggles()).toHaveLength(3)
+
+      await cartIn('Staged files').trigger('click')
+      await flushPromises()
+      await buttonByText(wrapper, 'Simple diff').trigger('click')
+      expect(toggles().map((button) => button.text())).toEqual(['Unstage', 'Unstage', 'Unstage'])
+      await toggles()[0]!.trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Unstaged a block of src/cart/CartDrawer.tsx')
+      expect(toggles()).toHaveLength(2)
+    })
+
     it('commits what is staged with the message written, asking first who is committing', async () => {
       const wrapper = await onStorefront()
       await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
@@ -317,6 +345,7 @@ describe('App', () => {
       await flushPromises()
       expect(wrapper.find('[data-testid="commit-button"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="stage-toggle"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="run-toggle"]').exists()).toBe(false)
       expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toBe('Uncommitted changes')
     })
   })

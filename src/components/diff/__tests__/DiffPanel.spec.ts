@@ -5,6 +5,7 @@ import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { DiffMode } from '@/composables/useGitManager'
 import { DIFF_TOO_LARGE, type DiffSize, LONG_LINE_CHARS } from '@/lib/largeDiff'
 import type { FileDiff, Hunk, WorkingTreeChange } from '@/types/git'
+import type { PatchDirection } from '@/lib/partialStaging'
 import { sampleHistoryPage } from '@/services/MockGitDataSource'
 import PaneDivider from '../../PaneDivider.vue'
 import DiffModeToggle from '../DiffModeToggle.vue'
@@ -90,6 +91,11 @@ describe('DiffPanel in commit mode', () => {
     expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.text()).toContain('2 files changed')
     expect(wrapper.text()).toContain('ReservationExpiryJob.java')
+  })
+
+  it('has no Stage or Unstage buttons on a commit’s lines', () => {
+    expect(mountPanel().find('[data-testid="run-toggle"]').exists()).toBe(false)
+    expect(mountPanel({ diffMode: 'simple' }).find('[data-testid="run-toggle"]').exists()).toBe(false)
   })
 
   it('shows the git diff with a hunk header and added lines', () => {
@@ -434,12 +440,13 @@ describe('DiffPanel showing uncommitted changes', () => {
   function mountUncommitted(
     selectedFileIndex: number,
     fileDiff: FileDiff,
-    more: { diffMode?: DiffMode; compareOpen?: boolean; view?: Partial<UncommittedView> } = {},
+    more: { diffMode?: DiffMode; compareOpen?: boolean; view?: Partial<UncommittedView>; runAction?: PatchDirection | null } = {},
   ) {
     return mount(DiffPanel, {
       props: {
         commit: undefined,
         uncommitted: { ...VIEW, ...more.view },
+        runAction: more.runAction ?? null,
         fileDiff,
         files: ROWS,
         filesLoading: false,
@@ -540,6 +547,63 @@ describe('DiffPanel showing uncommitted changes', () => {
     const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { compareOpen: true, diffMode: 'simple' })
     expect(wrapper.text()).toContain('Back to uncommitted changes')
     expect(wrapper.find('[data-testid="untracked-folder"]').exists()).toBe(false)
+  })
+
+  describe('a Stage or Unstage button for each run of changed lines', () => {
+    /** Two runs in one hunk (a removal and an addition, then an addition alone), and a second hunk with one. */
+    const RUNS: Hunk[] = [
+      { oldStart: 3, newStart: 3, context: '', lines: [' keep', '-old', '+new', ' between', '+added', ' tail'] },
+      { oldStart: 40, newStart: 41, context: '', lines: [' x', '-gone', ' y'] },
+    ]
+    const toggles = (wrapper: ReturnType<typeof mountUncommitted>) =>
+      wrapper.findAll('[data-testid="run-toggle"]').map((button) => [button.text(), button.attributes('aria-label')])
+
+    it('puts one on the first line of each run in the git diff, named by the line it starts at', () => {
+      const wrapper = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage' })
+      expect(toggles(wrapper)).toEqual([
+        ['Stage', 'Stage the block at line 4'],
+        ['Stage', 'Stage the block at line 6'],
+        ['Stage', 'Stage the block at line 41'],
+      ])
+      const first = wrapper.get('[data-testid="run-toggle"]')
+      expect(first.attributes('title')).toBe('Stage the block at line 4')
+      expect(first.element.parentElement!.textContent).toContain('old')
+    })
+
+    it('puts one on the first row of each run in the simple diff, the same runs', () => {
+      const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: RUNS }, { runAction: 'unstage', diffMode: 'simple' })
+      expect(toggles(wrapper)).toEqual([
+        ['Unstage', 'Unstage the block at line 4'],
+        ['Unstage', 'Unstage the block at line 6'],
+        ['Unstage', 'Unstage the block at line 41'],
+      ])
+    })
+
+    it('passes on which run was pressed, by its hunk and its lines, from either view', async () => {
+      const git = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage' })
+      await git.findAll('[data-testid="run-toggle"]')[1]!.trigger('click')
+      await git.findAll('[data-testid="run-toggle"]')[2]!.trigger('click')
+      expect(git.emitted('moveRun')).toEqual([
+        [0, { start: 4, end: 5 }],
+        [1, { start: 1, end: 2 }],
+      ])
+      const simple = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', diffMode: 'simple' })
+      await simple.get('[data-testid="run-toggle"]').trigger('click')
+      expect(simple.emitted('moveRun')).toEqual([[0, { start: 1, end: 3 }]])
+    })
+
+    it('holds them while an operation runs', () => {
+      const wrapper = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', view: { busy: true } })
+      expect(wrapper.findAll('[data-testid="run-toggle"]').every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+      const simple = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', view: { busy: true }, diffMode: 'simple' })
+      expect(simple.findAll('[data-testid="run-toggle"]').every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    })
+
+    it('has none where the host offers no staging, or when the host gives no action', () => {
+      expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', view: { canStage: false } }))).toEqual([])
+      expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }))).toEqual([])
+      expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { diffMode: 'simple' }))).toEqual([])
+    })
   })
 
   it('says just Back when neither a commit nor the changes are selected', () => {

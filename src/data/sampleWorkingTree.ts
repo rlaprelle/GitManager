@@ -1,79 +1,71 @@
+import { changeFromTexts } from '@/services/mockWorkingTree'
 import type { SampleWorkingTreeChange } from './sampleTypes'
 
 // The sample repositories' uncommitted changes, each with the diff the diff area shows for it.
 
 const plain = { kind: 'file', untracked: false, staged: 'none', stagedHalf: null, unstagedHalf: null, conflicted: false } as const
 
-const CART_DRAWER_CONTEXT = 'export function CartDrawer({ open, onClose }: CartDrawerProps) {'
+/** The cart drawer as the last commit has it. */
+const CART_DRAWER_HEAD = [
+  "import { Drawer } from '@/ui/Drawer'",
+  "import { CartLine } from './CartLine'",
+  "import { formatPrice } from '@/lib/money'",
+  "import { useCart } from './useCart'",
+  '',
+  'interface CartDrawerProps {',
+  '  open: boolean',
+  '  onClose: () => void',
+  '}',
+  '',
+  'export function CartDrawer({ open, onClose }: CartDrawerProps) {',
+  '  const { items, total } = useCart()',
+  '  if (items.length === 0) return null',
+  '',
+  '  return (',
+  '    <Drawer open={open} onClose={onClose}>',
+  '      <ul className="cart-lines">',
+  '        {items.map((item) => (',
+  '          <CartLine key={item.id} item={item} />',
+  '        ))}',
+  '      </ul>',
+  '      <p className="cart-total">Total {formatPrice(total)}</p>',
+  '      <button onClick={onClose}>Close</button>',
+  '    </Drawer>',
+  '  )',
+  '}',
+]
+
+/** The empty cart is staged: its import, and the panel shown instead of nothing. */
+const CART_DRAWER_INDEX = CART_DRAWER_HEAD.flatMap((line) => {
+  if (line.includes('{ Drawer }')) return [line, "import { EmptyCart } from './EmptyCart'"]
+  return line.includes('return null') ? ['  if (items.length === 0) return <EmptyCart onClose={onClose} />'] : [line]
+})
+
+/** Then, not staged, four runs in one hunk: what `remove` takes, the drawer's title, `onRemove`, and a note under the total. */
+const CART_DRAWER_WORKING_TREE = CART_DRAWER_INDEX.flatMap((line) => {
+  if (line.includes('const { items, total }')) return ['  const { items, total, remove } = useCart()']
+  if (line.includes('<Drawer ')) return ['    <Drawer open={open} onClose={onClose} title="Your cart">']
+  if (line.includes('<CartLine ')) return ['          <CartLine key={item.id} item={item} onRemove={remove} />']
+  return line.includes('cart-total') ? [line, '      <p className="cart-note">Shipping is worked out at checkout</p>'] : [line]
+})
+
+const CART_DRAWER = {
+  head: lines(CART_DRAWER_HEAD),
+  index: lines(CART_DRAWER_INDEX),
+  workingTree: lines(CART_DRAWER_WORKING_TREE),
+}
+
+function lines(texts: string[]): string {
+  return texts.map((line) => `${line}\n`).join('')
+}
 
 /**
  * storefront-web, on develop: one change of each kind a file can have, an untracked folder, and its design
- * tokens, a submodule moved on and edited inside.
+ * tokens, a submodule moved on and edited inside. The cart drawer is partly staged, with several runs of changes in
+ * a hunk, and its texts, so that one run at a time can be staged.
  */
 export const storefrontWorkingTree: SampleWorkingTreeChange[] = [
-  {
-    ...plain,
-    path: 'src/cart/CartDrawer.tsx',
-    status: 'M',
-    staged: 'part',
-    stagedHalf: { status: 'M' },
-    unstagedHalf: { status: 'M' },
-    // The empty cart is staged; the drawer's title came after, and isn't.
-    stagedDiff: {
-      kind: 'hunks',
-      hunks: [
-        {
-          oldStart: 14,
-          newStart: 14,
-          context: CART_DRAWER_CONTEXT,
-          lines: [
-            '   const { items, total } = useCart()',
-            '-  if (items.length === 0) return null',
-            '+  if (items.length === 0) return <EmptyCart onClose={onClose} />',
-            ' ',
-            '   return (',
-            '     <Drawer open={open} onClose={onClose}>',
-          ],
-        },
-      ],
-    },
-    unstagedDiff: {
-      kind: 'hunks',
-      hunks: [
-        {
-          oldStart: 15,
-          newStart: 15,
-          context: CART_DRAWER_CONTEXT,
-          lines: [
-            '   if (items.length === 0) return <EmptyCart onClose={onClose} />',
-            ' ',
-            '   return (',
-            '-    <Drawer open={open} onClose={onClose}>',
-            '+    <Drawer open={open} onClose={onClose} title="Your cart">',
-          ],
-        },
-      ],
-    },
-    diff: {
-      kind: 'hunks',
-      hunks: [
-        {
-          oldStart: 14,
-          newStart: 14,
-          context: CART_DRAWER_CONTEXT,
-          lines: [
-            '   const { items, total } = useCart()',
-            '-  if (items.length === 0) return null',
-            '+  if (items.length === 0) return <EmptyCart onClose={onClose} />',
-            ' ',
-            '   return (',
-            '-    <Drawer open={open} onClose={onClose}>',
-            '+    <Drawer open={open} onClose={onClose} title="Your cart">',
-          ],
-        },
-      ],
-    },
-  },
+  changeFromTexts('src/cart/CartDrawer.tsx', CART_DRAWER),
   {
     ...plain,
     path: 'src/cart/useCart.ts',

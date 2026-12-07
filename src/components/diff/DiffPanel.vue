@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Commit, CommitDetails, FileChange, FileDiff, Hunk } from '@/types/git'
+import type { Commit, CommitDetails, FileChange, FileDiff, Hunk, LineRun } from '@/types/git'
 import type { CommitDraft } from '@/composables/commitDrafts'
 import type { DiffMode } from '@/composables/useGitManager'
 import type { CommitButton } from '@/lib/commit'
@@ -8,6 +8,7 @@ import { countLabel, shortHash, splitPath } from '@/lib/format'
 import type { StagingRow } from '@/lib/staging'
 import { type DiffSize, largeDiffSummary, sizeLabel } from '@/lib/largeDiff'
 import { PANE_LIMITS } from '@/lib/paneLayout'
+import type { PatchDirection } from '@/lib/partialStaging'
 import GmIcon from '../GmIcon.vue'
 import PaneDivider from '../PaneDivider.vue'
 import ChangedFileList from './ChangedFileList.vue'
@@ -68,7 +69,12 @@ const props = withDefaults(defineProps<{
   largeDiff?: DiffSize | null
   /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
-}>(), { details: null, now: () => new Date(), uncommitted: null, fileDiff: null })
+  /**
+   * What the Stage or Unstage button of each run of changed lines does, in either view, while an uncommitted file's
+   * lines are on screen; null for none. Shown only when the host offers staging (`uncommitted.canStage`).
+   */
+  runAction?: PatchDirection | null
+}>(), { details: null, now: () => new Date(), uncommitted: null, fileDiff: null, runAction: null })
 
 const emit = defineEmits<{
   selectParent: [hash: string]
@@ -91,12 +97,16 @@ const emit = defineEmits<{
   showLargeDiff: []
   /** A row's button, or Enter or Space on it: the uncommitted file goes to the other group. */
   toggleStaging: [index: number]
+  /** A run's button: its lines go to the other group. */
+  moveRun: [hunkIndex: number, run: LineRun]
   stageAll: []
   unstageAll: []
   commitDraft: [draft: CommitDraft]
   commit: []
   dismissCommitFailure: []
 }>()
+
+const runButtons = computed(() => (props.uncommitted?.canStage ? props.runAction : null))
 
 const file = computed<FileChange | undefined>(
   () => props.files[Math.min(props.selectedFileIndex, props.files.length - 1)],
@@ -276,8 +286,22 @@ const toolbarButton =
             <p class="m-0 max-w-[460px] text-[12px] text-gm-muted">Drawing all of it may hold the window up for a few seconds.</p>
             <button type="button" :class="toolbarButton" class="mt-1" @click="emit('showLargeDiff')">Show the diff anyway</button>
           </div>
-          <UnifiedDiff v-else-if="diffMode === 'git'" :hunks="hunks" />
-          <SideBySideDiff v-else :hunks="hunks" :left-label="leftLabel" :right-label="rightLabel" />
+          <UnifiedDiff
+            v-else-if="diffMode === 'git'"
+            :hunks="hunks"
+            :run-action="runButtons"
+            :busy="uncommitted?.busy"
+            @move-run="(hunkIndex, run) => emit('moveRun', hunkIndex, run)"
+          />
+          <SideBySideDiff
+            v-else
+            :hunks="hunks"
+            :left-label="leftLabel"
+            :right-label="rightLabel"
+            :run-action="runButtons"
+            :busy="uncommitted?.busy"
+            @move-run="(hunkIndex, run) => emit('moveRun', hunkIndex, run)"
+          />
         </div>
       </div>
     </div>

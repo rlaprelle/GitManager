@@ -1,12 +1,36 @@
-import type { SampleFileChange, SampleWorkingTreeChange } from '@/data/sampleTypes'
-import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
+import type { SampleFileChange, SampleTexts, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import type { FileDiff, Hunk, RunRequest, StagingGroup } from '@/types/git'
 import { NOTHING_STAGED } from '@/lib/commit'
-import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage } from '@/lib/staging'
+import { changeWithRuns, directionFrom, partialHunk, runIn } from '@/lib/partialStaging'
+import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { noUncommittedChanges } from '@/lib/workingTree'
+import { applyPatchHunk, hunksBetween } from './mockFileTexts'
 
 // What staging, unstaging and committing do to a sample repository's uncommitted changes, as git would: a change
-// is staged or unstaged whole, and its halves' diffs follow. Each function answers a new list and changes nothing
-// it is given.
+// is staged or unstaged whole, and its halves' diffs follow; a change the samples have the texts of
+// (`changeFromTexts`) may have one run of its lines staged or unstaged too. Each function answers a new list and
+// changes nothing it is given.
+
+/** A changed text file as git would list it, with its halves and diffs worked out from its three versions. */
+export function changeFromTexts(path: string, texts: SampleTexts): SampleWorkingTreeChange {
+  const stagedHalf = texts.head === texts.index ? null : ({ status: 'M' } as const)
+  const unstagedHalf = texts.index === texts.workingTree ? null : ({ status: 'M' } as const)
+  const hunks = (from: string, to: string): FileDiff => ({ kind: 'hunks', hunks: hunksBetween(from, to) })
+  return {
+    path,
+    status: 'M',
+    kind: 'file',
+    untracked: false,
+    conflicted: false,
+    staged: stagedStateOf(stagedHalf, unstagedHalf),
+    stagedHalf,
+    unstagedHalf,
+    texts,
+    diff: hunks(texts.head, texts.workingTree),
+    stagedDiff: hunks(texts.head, texts.index),
+    unstagedDiff: hunks(texts.index, texts.workingTree),
+  }
+}
 
 /** One half's diff: its own, for a change that is partly staged; otherwise all of the change. */
 export function sampleDiffOf(change: SampleWorkingTreeChange, group: StagingGroup): FileDiff {
@@ -40,6 +64,31 @@ export function commitSample(tree: SampleWorkingTreeChange[]): { files: SampleFi
   return { files, left }
 }
 
+/**
+ * One run of a file's lines staged (`group` 'unstaged') or unstaged ('staged'), or a refusal, as both sources refuse
+ * (`runIn`). The file's only run moves the whole path, as `stageSample`/`unstageSample` do; otherwise its patch is
+ * applied to the index's text.
+ */
+export function moveSampleRun(tree: SampleWorkingTreeChange[], request: RunRequest, group: StagingGroup): SampleWorkingTreeChange[] {
+  const change = changeWithRuns(tree, group, request.path) as SampleWorkingTreeChange
+  const diff = sampleDiffOf(change, group)
+  const hunks = hunksOf(diff)
+  const { hunkIndex, whole } = runIn(hunks, request)
+  if (whole) return group === 'unstaged' ? stageSample(tree, [request.path]) : unstageSample(tree, [request.path])
+  const texts = textsOf(change)
+  const { start, end } = request.run
+  const direction = directionFrom(group)
+  const patch = partialHunk(hunks[hunkIndex]!, (index) => index >= start && index < end, direction)
+  const moved = changeFromTexts(change.path, { ...texts, index: applyPatchHunk(texts.index, patch, direction) })
+  return tree.map((candidate) => (candidate === change ? moved : candidate))
+}
+
+/** Only a sample with texts has more than one run. */
+function textsOf(change: SampleWorkingTreeChange): SampleTexts {
+  if (!change.texts) throw new Error(`The samples have only the diff of ${change.path}`)
+  return change.texts
+}
+
 function changesNamed(
   tree: SampleWorkingTreeChange[],
   paths: string[],
@@ -59,6 +108,7 @@ function changesNamed(
 
 function staged(change: SampleWorkingTreeChange): SampleWorkingTreeChange[] {
   if (change.kind === 'folder') return folderFilesOf(change)
+  if (change.texts) return [changeFromTexts(change.path, { ...change.texts, index: change.texts.workingTree })]
   const { stagedDiff: _staged, unstagedDiff: _unstaged, ...whole } = change
   const half = { status: change.status, ...(change.oldPath === undefined ? {} : { oldPath: change.oldPath }) }
   const stagedWhole: SampleWorkingTreeChange = { ...whole, untracked: false, conflicted: false, staged: 'all', stagedHalf: half, unstagedHalf: null }
@@ -95,6 +145,7 @@ function folderFilesOf(folder: SampleWorkingTreeChange): SampleWorkingTreeChange
 }
 
 function unstaged(change: SampleWorkingTreeChange): SampleWorkingTreeChange[] {
+  if (change.texts) return [changeFromTexts(change.path, { ...change.texts, index: change.texts.head })]
   if (change.status === 'R') return splitMove(change)
   const { stagedDiff: _staged, unstagedDiff: _unstaged, ...whole } = change
   // A file the last commit hasn't is one git doesn't know again.
@@ -127,6 +178,7 @@ function oneSide(hunks: Hunk[], sign: '-' | '+'): FileDiff {
 
 /** Once its staged half is committed, the unstaged half is all that differs from the last commit. */
 function leftAfterCommit(change: SampleWorkingTreeChange): SampleWorkingTreeChange {
+  if (change.texts) return changeFromTexts(change.path, { ...change.texts, head: change.texts.index })
   const { stagedDiff: _staged, unstagedDiff, oldPath: _oldPath, ...rest } = change
   const half = change.unstagedHalf!
   return { ...rest, ...half, staged: 'none', stagedHalf: null, unstagedHalf: half, diff: unstagedDiff ?? change.diff }

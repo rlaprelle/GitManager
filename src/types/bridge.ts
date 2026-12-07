@@ -25,6 +25,8 @@ export type GitBridge = Pick<
   | 'getWorkingTreeDiff'
   | 'stage'
   | 'unstage'
+  | 'stageRun'
+  | 'unstageRun'
   | 'getCommitIdentity'
   | 'setCommitIdentity'
   | 'commit'

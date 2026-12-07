@@ -32,6 +32,8 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCl
   getWorkingTreeDiff: ['repo', 'build/', 'unstaged'],
   stage: ['repo', ['src/app.ts', 'build/']],
   unstage: ['repo', ['src/app.ts']],
+  stageRun: ['repo', { path: 'src/app.ts', hunk: { oldStart: 3, newStart: 3, context: '', lines: [' a', '-b', '+c'] }, run: { start: 1, end: 3 } }],
+  unstageRun: ['repo', { path: 'src/app.ts', hunk: { oldStart: 1, newStart: 1, context: 'main()', lines: ['+c'] }, run: { start: 0, end: 1 } }],
   getCommitIdentity: ['repo'],
   setCommitIdentity: ['repo', { name: 'Ada Lovelace', email: 'ada@example.com' }],
   commit: ['repo', { message: 'Fix the cart\n\nIt dropped items.', branch: 'main' }],

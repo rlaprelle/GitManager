@@ -180,6 +180,8 @@ const {
   commitFailure,
   dismissCommitFailure,
   moveToOtherGroup,
+  moveRunToOtherGroup,
+  runAction,
   stageAll,
   unstageAll,
   commitStaged,
@@ -438,6 +440,7 @@ onUnmounted(() => {
             :compare-open="compareOpen"
             :diff-mode="diffMode"
             :hunks="activeHunks"
+            :run-action="runAction"
             :diff-message="diffMessage"
             :large-diff="largeDiff"
             :compare-view="compareView"
@@ -459,6 +462,7 @@ onUnmounted(() => {
             @resize-file-list="setPaneSize('fileList', $event)"
             @reset-file-list="resetPaneSize('fileList')"
             @toggle-staging="moveToOtherGroup"
+            @move-run="moveRunToOtherGroup"
             @stage-all="stageAll"
             @unstage-all="unstageAll"
             @commit-draft="setCommitDraft"

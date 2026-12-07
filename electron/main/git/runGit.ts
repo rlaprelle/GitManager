@@ -69,10 +69,10 @@ export interface RunGitOptions {
    */
   maxOutputBytes?: number
   /**
-   * Written to git's standard input, which is then closed: a commit message for `-F -`, or paths for
-   * `--pathspec-from-file=-`, which no command line could be too long for.
+   * Written to git's standard input, which is then closed: a commit message for `-F -`, paths for
+   * `--pathspec-from-file=-`, which no command line could be too long for, or a patch, as bytes.
    */
-  input?: string
+  input?: string | Buffer
 }
 
 /** How a command that talks to a remote runs: where git and ssh ask for sign-in, and when a stalled transfer fails. */
@@ -158,7 +158,7 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
  * Hands git its input and closes it. Git may exit without reading it all (a command that fails first): the pipe's
  * error then says only that, and the call settles with git's own result.
  */
-function writeInput(child: ChildProcess, input: string): void {
+function writeInput(child: ChildProcess, input: string | Buffer): void {
   child.stdin?.on('error', ignoreClosedInput)
   child.stdin?.end(input)
 }

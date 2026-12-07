@@ -46,6 +46,12 @@ describe('parseUnifiedDiff', () => {
     expect(parseUnifiedDiff('@@ -1 +1 @@\r\n-a\r\n+b\r\n')[0]!.lines).toEqual(['-a', '+b'])
   })
 
+  it('keeps each line’s carriage return when asked for the lines exactly, still reading a header that has one', () => {
+    expect(parseUnifiedDiff('@@ -1 +1 @@ main() {\r\n-a\r\n+b\n', { exact: true })).toEqual([
+      { oldStart: 1, newStart: 1, context: 'main() {', lines: ['-a\r', '+b'] },
+    ])
+  })
+
   it('has no hunks for a binary file', () => {
     const binary = ['diff --git a/logo.png b/logo.png', 'index e69de29..0f1e2d3 100644', 'Binary files a/logo.png and b/logo.png differ', ''].join('\n')
     expect(parseUnifiedDiff(binary)).toEqual([])

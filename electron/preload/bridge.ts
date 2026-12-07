@@ -44,6 +44,8 @@ export function createBridge(ipc: IpcRendererLike): GitManagerBridge {
       getWorkingTreeDiff: (repoId, path, group) => call(IpcChannel.GetWorkingTreeDiff, repoId, path, group),
       stage: (repoId, paths) => call(IpcChannel.Stage, repoId, paths),
       unstage: (repoId, paths) => call(IpcChannel.Unstage, repoId, paths),
+      stageRun: (repoId, request) => call(IpcChannel.StageRun, repoId, request),
+      unstageRun: (repoId, request) => call(IpcChannel.UnstageRun, repoId, request),
       getCommitIdentity: (repoId) => call(IpcChannel.GetCommitIdentity, repoId),
       setCommitIdentity: (repoId, identity) => call(IpcChannel.SetCommitIdentity, repoId, identity),
       commit: (repoId, request) => call(IpcChannel.Commit, repoId, request),

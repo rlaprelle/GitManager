@@ -26,6 +26,7 @@ import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/li
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
+import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
 import { isWorkingTreeChange } from '@/lib/workingTree'
 import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
@@ -259,6 +260,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const fileHunks = computed<Hunk[]>(() => (fileDiff.value.kind === 'hunks' ? fileDiff.value.hunks : []))
 
   const activeHunks = computed<Hunk[]>(() => (compareOpen.value ? compareLoad.value.value : fileHunks.value))
+
+  /**
+   * What each run's button in the diff does: stage it, from a row not staged, or unstage it, from a staged one. Null
+   * (no buttons) unless an uncommitted change is selected and compare is closed (`runActionFor` says which files).
+   */
+  const runAction = computed<PatchDirection | null>(() => {
+    if (!uncommittedSelected.value || compareOpen.value) return null
+    return runActionFor(file.value as StagingRow | undefined)
+  })
 
   /**
    * What the diff area says instead of lines; null when it has lines, or while they load. Empty
@@ -1288,6 +1298,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     report,
     repository,
     rows: uncommittedRows,
+    selectedRow: computed(() => (uncommittedSelected.value ? (file.value as StagingRow | undefined) : undefined)),
+    hunks: fileHunks,
     unfinished: unfinishedLoad.value,
     runOperation,
     refreshFinished: () => refreshInFlight,
@@ -1375,6 +1387,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     historyMessage,
     diffMode,
     activeHunks,
+    runAction,
     diffMessage,
     largeDiff,
     // actions

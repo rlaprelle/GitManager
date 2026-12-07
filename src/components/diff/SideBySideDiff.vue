@@ -1,10 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Hunk } from '@/types/git'
+import type { Hunk, LineRun } from '@/types/git'
 import { type CellKind, toSideBySideRows } from '@/lib/diff'
+import type { PatchDirection } from '@/lib/partialStaging'
 import DiffLineText from './DiffLineText.vue'
+import RunToggle from './RunToggle.vue'
 
-const props = defineProps<{ hunks: Hunk[]; leftLabel: string; rightLabel: string }>()
+const props = withDefaults(
+  defineProps<{
+    hunks: Hunk[]
+    leftLabel: string
+    rightLabel: string
+    /** What each run's button does; null for none (a commit's diff, or a comparison). */
+    runAction?: PatchDirection | null
+    /** An operation is running: the buttons wait for it. */
+    busy?: boolean
+  }>(),
+  { runAction: null, busy: false },
+)
+
+const emit = defineEmits<{ moveRun: [hunkIndex: number, run: LineRun] }>()
 
 const rows = computed(() => toSideBySideRows(props.hunks))
 
@@ -29,7 +44,7 @@ const CELL_BG: Record<CellKind, string> = {
       <div v-if="row.kind === 'separator'" class="bg-gm-hunk px-3 py-0.5 text-[11px] text-gm-link">
         {{ row.label }}
       </div>
-      <div v-else class="grid min-h-5 grid-cols-[44px_minmax(0,1fr)_44px_minmax(0,1fr)]" data-kind="line">
+      <div v-else class="relative grid min-h-5 grid-cols-[44px_minmax(0,1fr)_44px_minmax(0,1fr)]" data-kind="line">
         <span class="pr-2 text-right text-gm-faint select-none" :class="CELL_BG[row.left.kind]">{{ row.left.no ?? '' }}</span>
         <span
           class="border-r border-gm-line pr-2.5 pl-1.5 whitespace-pre-wrap text-gm-code-text [overflow-wrap:anywhere]"
@@ -40,12 +55,19 @@ const CELL_BG: Record<CellKind, string> = {
         >
         <span class="pr-2 text-right text-gm-faint select-none" :class="CELL_BG[row.right.kind]">{{ row.right.no ?? '' }}</span>
         <span
-          class="pr-2.5 pl-1.5 whitespace-pre-wrap text-gm-code-text [overflow-wrap:anywhere]"
-          :class="CELL_BG[row.right.kind]"
+          class="pl-1.5 whitespace-pre-wrap text-gm-code-text [overflow-wrap:anywhere]"
+          :class="[CELL_BG[row.right.kind], row.run && runAction ? 'pr-[84px]' : 'pr-2.5']"
           data-side="right"
           :data-cell="row.right.kind"
           ><DiffLineText :text="row.right.text" /></span
         >
+        <RunToggle
+          v-if="row.run && runAction"
+          :action="runAction"
+          :start="row.run"
+          :busy="busy"
+          @press="emit('moveRun', row.run.hunkIndex, row.run.run)"
+        />
       </div>
     </template>
   </div>

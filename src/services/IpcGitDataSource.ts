@@ -29,6 +29,7 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  RunRequest,
   StagingGroup,
   UnfinishedOperation,
   WorkingTreeChange,
@@ -85,6 +86,15 @@ export class IpcGitDataSource implements GitDataSource {
 
   unstage(repoId: string, paths: string[]): Promise<OperationResult> {
     return this.git.unstage(repoId, [...paths])
+  }
+
+  /** A plain copy: the hunk comes from the diff on screen, which the composable holds in a ref. */
+  stageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return this.git.stageRun(repoId, plainRun(request))
+  }
+
+  unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return this.git.unstageRun(repoId, plainRun(request))
   }
 
   getCommitIdentity(repoId: string): Promise<IdentityCheck> {
@@ -213,4 +223,12 @@ function plainSide(side: CompareSide): CompareSide {
   return side.kind === 'file'
     ? { kind: 'file', fileId: side.fileId }
     : { kind: 'repository', repoId: side.repoId, branch: side.branch, path: side.path }
+}
+
+function plainRun({ path, hunk, run }: RunRequest): RunRequest {
+  return {
+    path,
+    hunk: { oldStart: hunk.oldStart, newStart: hunk.newStart, context: hunk.context, lines: [...hunk.lines] },
+    run: { start: run.start, end: run.end },
+  }
 }
