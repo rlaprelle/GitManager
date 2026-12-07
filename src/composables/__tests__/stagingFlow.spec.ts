@@ -267,6 +267,30 @@ describe('the Commit button', () => {
     gm.setCommitDraft({ summary: 'Draft', description: '' })
     expect(gm.commitButton.value.state).toEqual({ available: false, note: unfinishedCommitReason('rebase') })
   })
+
+  it('can be pressed once the last conflicted file is staged: a stage reads git’s state again', async () => {
+    const conflicted: SampleWorkingTreeChange = {
+      path: 'clash.txt',
+      status: 'M',
+      kind: 'file',
+      untracked: false,
+      staged: 'none',
+      stagedHalf: null,
+      unstagedHalf: { status: 'M' },
+      conflicted: true,
+      diff: { kind: 'hunks', hunks: [] },
+    }
+    const { source, storefront } = sampleSource({ change: (storefront) => storefront.workingTree.push(conflicted) })
+    // As git after a stash pop stopped on conflicts: 'conflicts' while any file is still conflicted.
+    source.getUnfinishedOperation = async () => (storefront.workingTree.some((change) => change.conflicted) ? 'conflicts' : null)
+    const gm = await onStorefront(source)
+    gm.setCommitDraft({ summary: 'Draft', description: '' })
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: unfinishedCommitReason('conflicts') })
+
+    await gm.moveToOtherGroup(indexOf(gm, 'unstaged', 'clash.txt'))
+    expect(rows(gm)).toContain('+ clash.txt')
+    expect(gm.commitButton.value.state).toEqual({ available: true, note: null })
+  })
 })
 
 describe('committing', () => {

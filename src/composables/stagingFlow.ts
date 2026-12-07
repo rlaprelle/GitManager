@@ -28,6 +28,8 @@ export interface StagingFlowHost {
    * once the rows are read, before that row's diff is.
    */
   rereadUncommitted(repoId: string, choose: RowChoice): Promise<void>
+  /** Reads again whether git is in the middle of something: staging the last conflicted file ends a stopped stash pop's. */
+  rereadUnfinished(repoId: string): Promise<void>
   /** The Uncommitted changes row is selected in this repository, so the message box is on screen. */
   composerShown(repo: Repository): boolean
   drafts?: CommitDrafts
@@ -121,7 +123,10 @@ export function useStagingFlow(host: StagingFlowHost) {
     await change('unstage', paths, keptRow)
   }
 
-  /** Stages or unstages, then reads the changes again: after a failure too, since something changed outside the app. */
+  /**
+   * Stages or unstages, then reads the changes again, and git's state with them (the Commit button goes by both):
+   * after a failure too, since something changed outside the app.
+   */
   async function change(kind: 'stage' | 'unstage', paths: string[], choose: RowChoice): Promise<void> {
     await host.runOperation('stage', kind === 'stage' ? 'Staging…' : 'Unstaging…', async (repo) => {
       let done = true
@@ -132,7 +137,7 @@ export function useStagingFlow(host: StagingFlowHost) {
         done = false
         report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
       }
-      await host.rereadUncommitted(repo.id, done ? choose : keptRow)
+      await Promise.all([host.rereadUncommitted(repo.id, done ? choose : keptRow), host.rereadUnfinished(repo.id)])
     })
   }
 

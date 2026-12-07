@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { createStagingRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
+import { commitInFixture, createScratchRepository, createStagingRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
 import { commitHeading, diffViewer, fixtures, launch, status, useDesktopApp, window } from './support/desktopApp'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with the installed git.
@@ -57,6 +57,31 @@ test.describe('staging and committing', () => {
     await expect(commitHeading()).toHaveText('Stage and commit from the app')
     expect(await gitInFixture(fixtures, repo, 'log', '-1', '--format=%an%n%B')).toBe('Grace Hopper\nStage and commit from the app\n\nEvery file, the folder too.\n\n')
     expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
+  })
+
+  test('staging the last conflicted file of a stash pop that stopped makes Commit available', async () => {
+    const repo = await createScratchRepository(fixtures, 'e2e-stash-conflict')
+    await gitInFixture(fixtures, repo, 'config', 'user.name', 'Grace Hopper')
+    await gitInFixture(fixtures, repo, 'config', 'user.email', 'grace@example.com')
+    await writeFile(join(repo, 'README.md'), '# stashed\n')
+    await gitInFixture(fixtures, repo, 'stash', '--quiet')
+    await commitInFixture(fixtures, repo, 'README.md', '# committed\n', 'Change the README')
+    // The stashed edit and the commit both change README's one line: the pop stops, README conflicted.
+    await gitInFixture(fixtures, repo, 'stash', 'pop', '--quiet').catch(() => {})
+    await writeFile(join(repo, 'README.md'), '# resolved\n')
+    await launch([{ id: 'stash', path: repo }])
+
+    await summary().fill('Keep the stashed README')
+    await expect(commitButton()).toHaveAttribute('aria-disabled', 'true')
+    await expect(commitButton()).toHaveAttribute('title', /^Unresolved conflicts/)
+
+    await fileRow(notStaged(), 'README.md').click()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText('Staged README.md')
+    await expect(commitButton()).not.toHaveAttribute('aria-disabled')
+    await commitButton().click()
+    await expect(status()).toHaveText(/^Committed [0-9a-f]{7} to main: Keep the stashed README$/)
+    expect(await gitInFixture(fixtures, repo, 'show', 'HEAD:README.md')).toBe('# resolved\n')
   })
 
   test('a hook that refuses the commit is named, with what it said, and the message stays', async () => {
