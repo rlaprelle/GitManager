@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { access, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RENAME_LONGEST_WAIT_MS, RENAME_TOTAL_WAIT_MS, RepositoryStore } from '../repositoryStore'
 
@@ -103,7 +103,8 @@ describe('RepositoryStore', () => {
 
   describe('saving while another program has the file open', () => {
     /** The error Windows gives a rename onto a file another handle has open. */
-    const failure = (code: string) => Object.assign(new Error(`${code}: rename failed`), { code })
+    const failure = (code: string, attempt = 1) =>
+      Object.assign(new Error(`${code}: rename failed (try ${attempt})`), { code })
 
     /** A rename that fails with each of `codes` in turn, then renames for real; it records each attempt. */
     function renameFailing(...codes: string[]) {
@@ -123,7 +124,26 @@ describe('RepositoryStore', () => {
       return { waits, wait: async (ms: number) => void waits.push(ms) }
     }
 
-    const exists = (path: string) => access(path).then(() => true, () => false)
+    /** The temporary files in the data folder. */
+    const temporaryFiles = async () => (await readdir(folder)).filter((name) => name.endsWith('.tmp'))
+
+    it('gives each save a temporary file of its own, beside the list, so two app instances never write the same one', async () => {
+      const first = renameFailing()
+      const second = renameFailing()
+      const one = new RepositoryStore(file, first.rename)
+      const other = new RepositoryStore(file, second.rename)
+      await Promise.all([one.add('C:\\dev\\api'), other.add('C:\\dev\\web')])
+      await one.add('C:\\dev\\docs')
+      // An attempt, not a save: on Windows one instance's rename may be refused while the other reads
+      // the list, and is tried again under the same name.
+      const temporaries = new Set([...first.attempts, ...second.attempts])
+      expect(temporaries.size).toBe(3)
+      for (const temporary of temporaries) {
+        expect(dirname(temporary)).toBe(folder)
+        expect(temporary).toMatch(/\.tmp$/)
+      }
+      expect(await temporaryFiles()).toEqual([])
+    })
 
     it('tries the rename again while the file is held open, and saves the list once it is let go', async () => {
       const held = renameFailing('EPERM', 'EPERM')
@@ -146,22 +166,29 @@ describe('RepositoryStore', () => {
       expect(Math.max(...timer.waits)).toBeLessThanOrEqual(RENAME_LONGEST_WAIT_MS)
     })
 
-    it('gives up with the last error once the time allowed runs out, leaving the old list and no temporary file', async () => {
+    it('gives up with the last error once the time allowed runs out, leaving the old list and only its own temporary file removed', async () => {
       const store = new RepositoryStore(file)
       await added(store, 'C:\\dev\\api')
       const before = await readFile(file, 'utf8')
+      // Another instance's save in progress, under the name every save used before saves had names of their own.
+      const anotherSave = 'repositories.json.tmp'
+      await writeFile(join(folder, anotherSave), before)
       const timer = recordedWait()
+      let tries = 0
       const never = async () => {
-        throw failure('EPERM')
+        tries += 1
+        throw failure('EPERM', tries)
       }
       const held = new RepositoryStore(file, never, timer.wait)
-      await expect(held.add('C:\\dev\\web')).rejects.toMatchObject({ code: 'EPERM' })
+      const error: unknown = await held.add('C:\\dev\\web').catch((reason: unknown) => reason)
+      expect(tries).toBeGreaterThan(1)
+      expect(error).toMatchObject({ code: 'EPERM', message: `EPERM: rename failed (try ${tries})` })
       const waited = timer.waits.reduce((sum, ms) => sum + ms, 0)
       expect(waited).toBeLessThanOrEqual(RENAME_TOTAL_WAIT_MS)
       expect(waited).toBeGreaterThan(RENAME_TOTAL_WAIT_MS - RENAME_LONGEST_WAIT_MS)
       expect(Math.max(...timer.waits)).toBe(RENAME_LONGEST_WAIT_MS)
       expect(await readFile(file, 'utf8')).toBe(before)
-      expect(await exists(`${file}.tmp`)).toBe(false)
+      expect(await temporaryFiles()).toEqual([anotherSave])
     })
 
     it('fails at once on any other error, and the next read and change still go ahead', async () => {
@@ -171,7 +198,7 @@ describe('RepositoryStore', () => {
       await expect(store.add('C:\\dev\\api')).rejects.toMatchObject({ code: 'ENOSPC' })
       expect(full.attempts).toHaveLength(1)
       expect(timer.waits).toEqual([])
-      expect(await exists(`${file}.tmp`)).toBe(false)
+      expect(await temporaryFiles()).toEqual([])
       expect(await store.list()).toEqual([])
       const api = await added(store, 'C:\\dev\\api')
       expect(await store.list()).toEqual([api])
@@ -209,8 +236,12 @@ describe('RepositoryStore', () => {
       })
       const reader = await open(file, 'r')
       const adding = added(counted, 'C:\\dev\\web')
-      await expect.poll(() => attempts.length).toBeGreaterThan(1)
-      await reader.close()
+      try {
+        await expect.poll(() => attempts.length).toBeGreaterThan(1)
+      } finally {
+        // Left open, it would make afterEach's clean-up fail too, beside the real failure.
+        await reader.close()
+      }
       const web = await adding
       expect((await new RepositoryStore(file).list()).at(-1)).toEqual(web)
     })

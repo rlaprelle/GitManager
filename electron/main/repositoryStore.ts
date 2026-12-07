@@ -108,15 +108,20 @@ export class RepositoryStore implements RepositoryCatalog {
     }
   }
 
-  /** Writes a temporary file and renames it over the old one, so a crash can't leave half a list. */
+  /**
+   * Writes a temporary file and renames it over the old one, so a crash can't leave half a list.
+   * Each save names its own: a second instance of the app saving during this one's retries would
+   * otherwise overwrite this one's file, or have it deleted by this one's tidying up.
+   */
   private async write(contents: StoreFile): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true })
-    const temporary = `${this.file}.tmp`
-    await writeFile(temporary, JSON.stringify(contents, null, 2) + '\n')
+    const temporary = `${this.file}.${randomUUID()}.tmp`
     try {
+      await writeFile(temporary, JSON.stringify(contents, null, 2) + '\n')
       await this.renameOver(temporary)
     } catch (error) {
-      // The rename's failure is the one to report, so a failure to tidy up is let go.
+      // A name is never used again, so nothing else would remove it. The failure to report is the
+      // save's, so a failure to tidy up is let go.
       await Promise.allSettled([rm(temporary, { force: true })])
       throw error
     }
