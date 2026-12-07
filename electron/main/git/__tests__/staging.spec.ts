@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { changesInsideSubmodule } from '../../../../src/lib/staging'
 import type { WorkingTreeChange } from '../../../../src/types/git'
 import {
   createMergeRepository,
@@ -45,7 +46,7 @@ describe('GitCliDataSource staging and unstaging', () => {
     expect(changeAt(changes, 'to-move.txt')).toBeUndefined()
   })
 
-  it('stages a submodule’s checked-out commit, leaving what changed inside it not staged', async () => {
+  it('stages a submodule’s checked-out commit, leaving what changed inside it not staged, and refuses to stage that', async () => {
     const { folder, source } = await workingTree()
     const core = join(folder, 'libs', 'core')
     const [now, recorded] = [(await fixtureGit(core, 'rev-parse', 'HEAD')).trim(), (await fixtureGit(folder, 'rev-parse', 'HEAD:libs/core')).trim()]
@@ -53,8 +54,12 @@ describe('GitCliDataSource staging and unstaging', () => {
     expect(changeAt(await source.getWorkingTreeFiles('tree'), 'libs/core')).toMatchObject({
       staged: 'part',
       stagedHalf: { status: 'M' },
-      unstagedHalf: { status: 'M' },
+      unstagedHalf: { status: 'M', insideSubmodule: true },
     })
+    // `git add` would pass over it saying nothing; the app says why instead, and changes nothing.
+    const before = await source.getWorkingTreeFiles('tree')
+    await expect(source.stage('tree', ['libs/core'])).rejects.toThrow(changesInsideSubmodule('libs/core'))
+    expect(await source.getWorkingTreeFiles('tree')).toEqual(before)
     expect(await source.getWorkingTreeDiff('tree', 'libs/core', 'staged')).toEqual({ kind: 'submodule', from: recorded, to: now, changesInside: false })
     expect(await source.getWorkingTreeDiff('tree', 'libs/core', 'unstaged')).toEqual({ kind: 'submodule', from: now, to: now, changesInside: true })
     await source.unstage('tree', ['libs/core'])

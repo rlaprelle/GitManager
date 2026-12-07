@@ -1,7 +1,18 @@
 import { type ComputedRef, type Ref, computed, ref } from 'vue'
 import { type CommitButton, IDENTITY_MISSING, commitButtonFor, commitMessageOf, identityProblem } from '@/lib/commit'
 import { errorMessage } from '@/lib/errorMessage'
-import { type StagingKey, type StagingRow, groupCount, keptRow, pathsToStageAll, pathsToUnstageAll, rowAfterMove } from '@/lib/staging'
+import {
+  NOTHING_TO_STAGE_ALL,
+  type StagingKey,
+  type StagingRow,
+  canMove,
+  changesInsideSubmodule,
+  groupCount,
+  keptRow,
+  pathsToStageAll,
+  pathsToUnstageAll,
+  rowAfterMove,
+} from '@/lib/staging'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import type { CommitIdentity, Repository, UnfinishedOperation } from '@/types/git'
 import { type CommitDraft, type CommitDrafts, EMPTY_DRAFT, commitDrafts } from './commitDrafts'
@@ -106,14 +117,19 @@ export function useStagingFlow(host: StagingFlowHost) {
     const before = host.rows.value
     const row = before[index]
     if (!row) return
+    // Enter or Space on a row with no button: say why, rather than have git refuse it.
+    if (!canMove(row)) return report.info(changesInsideSubmodule(row.path))
     const choose: RowChoice = (after) => rowAfterMove(before, index, after)
     await (row.group === 'staged' ? change('unstage', [row.path], choose) : change('stage', [row.path], choose))
   }
 
-  /** Stages every change not staged (but a conflicted one, which is staged one at a time, on purpose). */
+  /**
+   * Stages every change not staged that can be (but a conflicted one, which is staged one at a time, on purpose).
+   * The button is offered only when there is one.
+   */
   async function stageAll(): Promise<void> {
     const paths = pathsToStageAll(host.rows.value)
-    if (paths.length === 0) return report.info('Nothing to stage here: a conflicted file is staged on its own')
+    if (paths.length === 0) return report.info(NOTHING_TO_STAGE_ALL)
     await change('stage', paths, keptRow)
   }
 
