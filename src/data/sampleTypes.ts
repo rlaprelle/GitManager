@@ -28,6 +28,18 @@ export interface SampleWorkingTreeChange extends WorkingTreeChange {
   unstagedDiff?: FileDiff
   /** An untracked folder's files' diffs, by path: staging the folder lists them one by one. */
   folderFiles?: Record<string, FileDiff>
+  /**
+   * A changed text file's three versions, for a sample whose diffs and halves are worked out from them as git works
+   * them out (`changeFromTexts`), so that part of it can be staged. Lines end with LF.
+   */
+  texts?: SampleTexts
+}
+
+/** A text file as the last commit, the index and the working tree have it. */
+export interface SampleTexts {
+  head: string
+  index: string
+  workingTree: string
 }
 
 /**

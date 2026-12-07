@@ -390,6 +390,27 @@ export interface AmendPreview {
   onRemote: string[]
 }
 
+/**
+ * Where a run of changed lines is in its hunk: the index in `Hunk.lines` of its first line, and of the line after
+ * its last. A run is removals and additions with no context line between them; a "\" note after one of its lines
+ * is part of it.
+ */
+export interface LineRun {
+  start: number
+  end: number
+}
+
+/**
+ * One run of an uncommitted file's changes to stage (from its half not staged) or unstage (from its staged half):
+ * the hunk it is in, exactly as that half's diff showed it, and where in the hunk it is. The hunk is how the source
+ * knows the file hasn't changed since: it is refused unless the diff has it now.
+ */
+export interface RunRequest {
+  path: string
+  hunk: Hunk
+  run: LineRun
+}
+
 /** Who git records as a commit's author and committer: `user.name` and `user.email`. */
 export interface CommitIdentity {
   name: string

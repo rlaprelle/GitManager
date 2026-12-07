@@ -14,6 +14,7 @@ import type {
   ListedBranch,
   MergeRequest,
   MergeResolution,
+  RunRequest,
   StagingGroup,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
@@ -65,6 +66,8 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   )
   handle(IpcChannel.Stage, (repoId, paths) => source.stage(text(repoId), texts(paths)))
   handle(IpcChannel.Unstage, (repoId, paths) => source.unstage(text(repoId), texts(paths)))
+  handle(IpcChannel.StageRun, (repoId, request) => source.stageRun(text(repoId), runRequest(request)))
+  handle(IpcChannel.UnstageRun, (repoId, request) => source.unstageRun(text(repoId), runRequest(request)))
   handle(IpcChannel.GetCommitIdentity, (repoId) => source.getCommitIdentity(text(repoId)))
   handle(IpcChannel.SetCommitIdentity, (repoId, identity) => source.setCommitIdentity(text(repoId), commitIdentity(identity)))
   handle(IpcChannel.Commit, (repoId, request) => source.commit(text(repoId), commitRequest(request)))
@@ -150,6 +153,33 @@ function texts(value: unknown): string[] {
 
 function stagingGroup(value: unknown): StagingGroup {
   if (value !== 'staged' && value !== 'unstaged') throw new Error('Expected "staged" or "unstaged"')
+  return value
+}
+
+/**
+ * Exactly a path, a hunk and where the run is in it, rebuilt from their checked fields so nothing else reaches the
+ * source; it checks that the hunk is in the diff now, and the run one of its runs.
+ */
+function runRequest(value: unknown): RunRequest {
+  const request = plainObject(value)
+  const hunk = plainObject(request?.['hunk'])
+  const run = plainObject(request?.['run'])
+  if (request === null || hunk === null || run === null) throw new Error('Expected a run of lines: { path, hunk, run }')
+  return {
+    path: text(request['path']),
+    hunk: { oldStart: lineNumber(hunk['oldStart']), newStart: lineNumber(hunk['newStart']), context: text(hunk['context']), lines: hunkLines(hunk['lines']) },
+    run: { start: lineNumber(run['start']), end: lineNumber(run['end']) },
+  }
+}
+
+function hunkLines(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('Expected a hunk’s lines')
+  return value.map(text)
+}
+
+/** A line number, or a place in a list of lines: a whole number, 0 or more. */
+function lineNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) throw new Error('Expected a whole number, 0 or more')
   return value
 }
 

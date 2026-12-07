@@ -270,6 +270,31 @@ describe('MockGitDataSource merging', () => {
   })
 })
 
+describe('MockGitDataSource staging a block of a file', () => {
+  it('refuses one of several runs of a sample that has only its diff, with no texts to apply it to', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const storefront = repositories.find((repo) => repo.id === 'storefront')!
+    const hunk = { oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b', ' c', '-d'] }
+    storefront.workingTree = [
+      {
+        path: 'notes.txt',
+        status: 'M',
+        kind: 'file',
+        untracked: false,
+        staged: 'none',
+        stagedHalf: null,
+        unstagedHalf: { status: 'M' },
+        conflicted: false,
+        diff: { kind: 'hunks', hunks: [hunk] },
+      },
+    ]
+    const source = new MockGitDataSource(repositories)
+    await expect(source.stageRun('storefront', { path: 'notes.txt', hunk, run: { start: 3, end: 4 } })).rejects.toThrow(
+      'The samples have only the diff of notes.txt',
+    )
+  })
+})
+
 describe('MockGitDataSource amending', () => {
   it('refuses to preview an amend with no branch checked out, and on a branch the samples don’t list', async () => {
     const detached = sourceWithInventory((inventory) => (inventory.currentBranch = null))

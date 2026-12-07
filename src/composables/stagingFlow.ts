@@ -25,7 +25,7 @@ import {
   rowAfterMove,
 } from '@/lib/staging'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
-import type { AmendPreview, CommitIdentity, LocalBranch, Repository, UnfinishedOperation } from '@/types/git'
+import type { AmendPreview, CommitIdentity, Hunk, LineRun, LocalBranch, OperationResult, Repository, RunRequest, UnfinishedOperation } from '@/types/git'
 import { type CommitDraft, type CommitDrafts, EMPTY_DRAFT, commitDrafts } from './commitDrafts'
 import type { Reporter } from './reporter'
 
@@ -39,6 +39,10 @@ export interface StagingFlowHost {
   repository: ComputedRef<Repository | undefined>
   /** The uncommitted changes' rows while their row of the history is selected; empty otherwise. */
   rows: ComputedRef<StagingRow[]>
+  /** The row whose diff is on screen, while the uncommitted changes are; undefined otherwise. */
+  selectedRow: ComputedRef<StagingRow | undefined>
+  /** The hunks of the diff on screen. */
+  hunks: ComputedRef<Hunk[]>
   unfinished: Ref<UnfinishedOperation | null>
   /** The checked-out branch as the branch list has it: null when it isn't listed (no commit yet), undefined while unknown. */
   checkedOut: ComputedRef<LocalBranch | null | undefined>
@@ -49,9 +53,9 @@ export interface StagingFlowHost {
   reload(): Promise<void>
   /**
    * Reads the uncommitted changes again, kept on screen meanwhile, and selects the row `choose` picks; resolves
-   * once the rows are read, before that row's diff is.
+   * once the rows are read, before that row's diff is (`'after'`), or once the diff is read too (`'wait'`).
    */
-  rereadUncommitted(repoId: string, choose: RowChoice): Promise<void>
+  rereadUncommitted(repoId: string, choose: RowChoice, diff: 'wait' | 'after'): Promise<void>
   /** Reads again whether git is in the middle of something: staging the last conflicted file ends a stopped stash pop's. */
   rereadUnfinished(repoId: string): Promise<void>
   /** The Uncommitted changes row is selected in this repository, so the message box is on screen. */
@@ -87,7 +91,8 @@ export interface IdentityQuestion extends CommitIdentity {
 }
 
 /**
- * Staging and unstaging the uncommitted changes, and committing what is staged with the message being written.
+ * Staging and unstaging the uncommitted changes, a file or one run of its lines at a time, and committing what is
+ * staged with the message being written.
  * Each is an operation (one at a time, after a refresh already running), and each reads the changes again
  * afterwards, so what the app shows as staged is what git says, whichever of the two staged it.
  */
@@ -224,20 +229,43 @@ export function useStagingFlow(host: StagingFlowHost) {
   }
 
   /**
-   * Stages or unstages, then reads the changes again, and git's state with them (the Commit button goes by both):
-   * after a failure too, since something changed outside the app.
+   * A run's button in the diff: its lines go to the other group, the rest of the file staying where it is. The row
+   * stays selected while it has lines left in its group, and follows the file to the other group once it hasn't.
+   * Unlike a whole file's, this one runs until the diff is read again: a run is named by the hunk it was shown in,
+   * so a button pressed on the hunks still on screen would name one git no longer has.
    */
-  async function change(kind: 'stage' | 'unstage', paths: string[], choose: RowChoice): Promise<void> {
+  async function moveRunToOtherGroup(hunkIndex: number, run: LineRun): Promise<void> {
+    const row = host.selectedRow.value
+    const hunk = host.hunks.value[hunkIndex]
+    if (!row || !hunk) return
+    const request: RunRequest = { path: row.path, hunk, run }
+    const kind = row.group === 'staged' ? 'unstage' : 'stage'
+    const call = (repoId: string) => (kind === 'stage' ? source.stageRun(repoId, request) : source.unstageRun(repoId, request))
+    await change(kind, call, keptRow, 'wait')
+  }
+
+  /**
+   * Stages or unstages, then reads the changes again, and git's state with them (the Commit button goes by both):
+   * after a failure too, since something changed outside the app. The operation ends once the rows are read
+   * (`'after'`), or once the selected row's diff is too (`'wait'`).
+   */
+  async function change(
+    kind: 'stage' | 'unstage',
+    what: string[] | ((repoId: string) => Promise<OperationResult>),
+    choose: RowChoice,
+    diff: 'wait' | 'after' = 'after',
+  ): Promise<void> {
+    const call = typeof what === 'function' ? what : (repoId: string) => source[kind](repoId, what)
     await host.runOperation('stage', kind === 'stage' ? 'Staging…' : 'Unstaging…', async (repo) => {
       let done = true
       try {
         await host.refreshFinished()
-        report.info((await source[kind](repo.id, paths)).message)
+        report.info((await call(repo.id)).message)
       } catch (error) {
         done = false
         report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
       }
-      await Promise.all([host.rereadUncommitted(repo.id, done ? choose : keptRow), host.rereadUnfinished(repo.id)])
+      await Promise.all([host.rereadUncommitted(repo.id, done ? choose : keptRow, diff), host.rereadUnfinished(repo.id)])
     })
   }
 
@@ -412,6 +440,7 @@ export function useStagingFlow(host: StagingFlowHost) {
     commitFailure,
     dismissCommitFailure,
     moveToOtherGroup,
+    moveRunToOtherGroup,
     stageAll,
     unstageAll,
     commitStaged,

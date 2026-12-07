@@ -12,7 +12,8 @@ import {
   lastCommitMoved,
 } from '@/lib/commit'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
-import type { CloneProgress, Commit, CompareSide, Hunk, Repository, StagingGroup, WorkingTreeChange } from '@/types/git'
+import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
+import type { CloneProgress, Commit, CompareSide, Hunk, Repository, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 
 /**
@@ -70,7 +71,8 @@ export interface MergeSubject {
 /**
  * A repository the staging and commit rules may change: a fresh one per call, with a branch checked out and nothing
  * left unfinished. Its uncommitted changes include a file partly staged, a file only staged, a tracked file changed
- * and not staged, a file git doesn't know, and a folder git doesn't know (holding at least two files).
+ * and not staged, a file git doesn't know, and a folder git doesn't know (holding at least two files). One tracked
+ * file has at least three runs of changes not staged, with a hunk holding two or more of them.
  */
 export interface StagingSubject {
   source: GitDataSource
@@ -227,6 +229,110 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       const partly = first(await changesOf(subject), (change) => change.staged === 'part', 'partly staged file')
       const [staged, unstaged] = await Promise.all(GROUPS.map((group) => source.getWorkingTreeDiff(repoId, partly.path, group)))
       expect(staged, 'each half of a partly staged file is a diff of its own').not.toEqual(unstaged)
+    })
+
+    /** The file with a hunk of several runs not staged, its diff, and that hunk. */
+    async function fileWithRuns(subject: StagingSubject) {
+      for (const change of await changesOf(subject)) {
+        if (!change.unstagedHalf || change.kind !== 'file' || change.untracked) continue
+        const hunks = await hunksOf(subject, change.path, 'unstaged')
+        const hunk = hunks.find((candidate) => changeRuns(candidate).length > 1)
+        if (hunk && runCount(hunks) > 2) return { change, hunk }
+      }
+      throw new Error('The staging subject has no file with a hunk of several runs')
+    }
+    const hunksOf = async ({ source, repoId }: StagingSubject, path: string, group: StagingGroup) => {
+      const diff = await source.getWorkingTreeDiff(repoId, path, group)
+      return diff.kind === 'hunks' ? diff.hunks : []
+    }
+    /** The first run of a half's diff now, as the diff area names it. */
+    const firstRun = async (subject: StagingSubject, path: string, group: StagingGroup): Promise<RunRequest> => {
+      const hunk = (await hunksOf(subject, path, group)).find((candidate) => changeRuns(candidate).length > 0)!
+      return { path, hunk, run: changeRuns(hunk)[0]! }
+    }
+    const added = (hunks: Hunk[]) => hunks.flatMap((hunk) => hunk.lines.filter((line) => line.startsWith('+')))
+
+    it('stages one run of a hunk that holds several: only its lines move to the staged half', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const { change, hunk } = await fileWithRuns(subject)
+      const before = runCount(await hunksOf(subject, change.path, 'unstaged'))
+      const run = changeRuns(hunk)[1]!
+      const message = (await source.stageRun(repoId, { path: change.path, hunk, run })).message
+      expect(message).toBe(runStagedMessage(change.path))
+      expect(await changeAt(subject, change.path)).toMatchObject({ staged: 'part', stagedHalf: { status: 'M' }, unstagedHalf: { status: 'M' } })
+      expect(runCount(await hunksOf(subject, change.path, 'unstaged'))).toBe(before - 1)
+      const runAdded = hunk.lines.slice(run.start, run.end).filter((line) => line.startsWith('+'))
+      expect(added(await hunksOf(subject, change.path, 'staged'))).toEqual(expect.arrayContaining(runAdded))
+      expect(added(await hunksOf(subject, change.path, 'unstaged'))).not.toEqual(expect.arrayContaining(runAdded))
+      expect(await countOf(subject)).toBe((await changesOf(subject)).length)
+    })
+
+    it('stages every run one at a time as staging the file whole does, and unstages them all one at a time', async () => {
+      const [subject, wholly] = [await createStagingSubject({ identity: true }), await createStagingSubject({ identity: true })]
+      const { source, repoId } = subject
+      const { change } = await fileWithRuns(subject)
+      while ((await changeAt(subject, change.path))?.unstagedHalf) {
+        await source.stageRun(repoId, await firstRun(subject, change.path, 'unstaged'))
+      }
+      await wholly.source.stage(wholly.repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toEqual(await changeAt(wholly, change.path))
+      expect(await hunksOf(subject, change.path, 'staged')).toEqual(await hunksOf(wholly, change.path, 'staged'))
+      while ((await changeAt(subject, change.path))?.stagedHalf) {
+        expect((await source.unstageRun(repoId, await firstRun(subject, change.path, 'staged'))).message).toBe(runUnstagedMessage(change.path))
+      }
+      await wholly.source.unstage(wholly.repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toEqual(await changeAt(wholly, change.path))
+      expect(await hunksOf(subject, change.path, 'unstaged')).toEqual(await hunksOf(wholly, change.path, 'unstaged'))
+    })
+
+    it('stages and unstages a file’s only run as the whole file', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const change = first(await changesOf(subject), (candidate) => candidate.untracked && candidate.kind === 'file', 'untracked file')
+      expect(runCount(await hunksOf(subject, change.path, 'unstaged'))).toBe(1)
+      expect((await source.stageRun(repoId, await firstRun(subject, change.path, 'unstaged'))).message).toBe(runStagedMessage(change.path))
+      expect(await changeAt(subject, change.path)).toMatchObject({ untracked: false, staged: 'all', stagedHalf: { status: 'A' } })
+      await source.unstageRun(repoId, await firstRun(subject, change.path, 'staged'))
+      expect(await changeAt(subject, change.path)).toEqual(change)
+    })
+
+    it('refuses, staging nothing, a hunk the diff hasn’t now, lines that aren’t a run, and what has no runs to move', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const before = await changesOf(subject)
+      const { change, hunk } = await fileWithRuns(subject)
+      const run = changeRuns(hunk)[0]!
+      const request = { path: change.path, hunk, run }
+      await expect(source.stageRun(repoId, { ...request, hunk: { ...hunk, oldStart: hunk.oldStart + 1 } })).rejects.toThrow(runChanged(change.path))
+      await expect(source.stageRun(repoId, { ...request, hunk: { ...hunk, lines: [...hunk.lines, ' more'] } })).rejects.toThrow(runChanged(change.path))
+      await expect(source.stageRun(repoId, { ...request, run: { start: run.start, end: run.end + 1 } })).rejects.toThrow(notARun(change.path))
+      await expect(source.stageRun(repoId, { ...request, run: { start: run.start + 1, end: run.end } })).rejects.toThrow(notARun(change.path))
+      await expect(source.stageRun(repoId, { ...request, path: 'no/such/file.txt' })).rejects.toThrow(noUncommittedChanges('no/such/file.txt'))
+      const stagedOnly = first(before, (candidate) => candidate.staged === 'all', 'file only staged')
+      await expect(source.stageRun(repoId, { ...request, path: stagedOnly.path })).rejects.toThrow(nothingToStage(stagedOnly.path))
+      const notStagedOnly = first(before, onlyChanged, 'tracked file changed and not staged')
+      await expect(source.unstageRun(repoId, { ...request, path: notStagedOnly.path })).rejects.toThrow(nothingToUnstage(notStagedOnly.path))
+      const partly = first(before, (candidate) => candidate.staged === 'part', 'partly staged file')
+      const notStagedRun = await firstRun(subject, partly.path, 'unstaged')
+      await expect(source.unstageRun(repoId, notStagedRun), 'a run not staged, named as staged').rejects.toThrow(runChanged(partly.path))
+      const folder = first(before, (candidate) => candidate.kind === 'folder', 'untracked folder')
+      await expect(source.stageRun(repoId, { ...request, path: folder.path })).rejects.toThrow(noRunsIn(folder.path))
+      await expect(source.stageRun('no-such-repo', request)).rejects.toThrow('Unknown repository')
+      await expect(source.unstageRun('no-such-repo', request)).rejects.toThrow('Unknown repository')
+      expect(await changesOf(subject)).toEqual(before)
+    })
+
+    it('refuses a run of the changes inside a submodule, as it refuses staging them whole', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const submodule = first(await changesOf(subject), (change) => change.kind === 'submodule' && change.staged === 'none', 'submodule not staged')
+      await source.stage(repoId, [submodule.path])
+      const staged = await changesOf(subject)
+      const { hunk } = await fileWithRuns(subject)
+      const request = { path: submodule.path, hunk, run: changeRuns(hunk)[0]! }
+      await expect(source.stageRun(repoId, request)).rejects.toThrow(changesInsideSubmodule(submodule.path))
+      expect(await changesOf(subject)).toEqual(staged)
     })
 
     it('commits what is staged at the top of the history, on the checked-out branch, leaving what isn’t staged', async () => {

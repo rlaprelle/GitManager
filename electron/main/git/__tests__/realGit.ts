@@ -177,9 +177,26 @@ export const realGitSubjects: ContractSubjects = {
     // Without an identity, the contract saves one in the global config.
     if (!identity) await useOwnGlobalConfig()
     const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
+    await changeInRuns(folder)
     if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
   },
+}
+
+/**
+ * What the staging subject has beyond createStagingRepository's changes (which the desktop suite counts): runs.txt,
+ * committed, then changed in three runs not staged, the first two in one hunk (lines 3 and 5) and the third in
+ * another (line 18).
+ */
+async function changeInRuns(folder: string): Promise<void> {
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)
+  const text = (of: string[]) => of.map((line) => `${line}\n`).join('')
+  await writeFile(join(folder, 'runs.txt'), text(lines))
+  // Only runs.txt: what else is staged stays so.
+  await gitInFixture(fixtures, folder, 'add', 'runs.txt')
+  await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Number the lines', '--', 'runs.txt')
+  const changed = lines.flatMap((line, i) => (i === 2 ? ['line three'] : i === 4 ? ['line five', 'and a half'] : i === 17 ? [] : [line]))
+  await writeFile(join(folder, 'runs.txt'), text(changed))
 }
 
 /**

@@ -55,12 +55,20 @@ test.describe('uncommitted changes', () => {
     const diff = page.getByTestId('side-by-side-diff')
     await expect(diff.getByTestId('left-label')).toHaveText('CartDrawer.tsx @ HEAD')
     await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (staged)')
-    await expect(diff.locator('[data-side="right"][data-cell="add"]').first()).toContainText('<EmptyCart onClose={onClose} />')
+    await expect(diff.locator('[data-side="right"][data-cell="add"]')).toHaveText([
+      "import { EmptyCart } from './EmptyCart'",
+      '  if (items.length === 0) return <EmptyCart onClose={onClose} />',
+    ])
 
     await fileRow(page, /CartDrawer\.tsx/).click()
     await expect(diff.getByTestId('left-label')).toHaveText('CartDrawer.tsx (staged)')
     await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (working tree)')
-    await expect(diff.locator('[data-side="right"][data-cell="add"]')).toHaveText(['    <Drawer open={open} onClose={onClose} title="Your cart">'])
+    await expect(diff.locator('[data-side="right"][data-cell="add"]')).toHaveText([
+      '  const { items, total, remove } = useCart()',
+      '    <Drawer open={open} onClose={onClose} title="Your cart">',
+      '          <CartLine key={item.id} item={item} onRemove={remove} />',
+      '      <p className="cart-note">Shipping is worked out at checkout</p>',
+    ])
   })
 
   test('an untracked folder lists its files, and a submodule shows its two commits', async ({ page }) => {

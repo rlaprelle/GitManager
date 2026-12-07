@@ -28,6 +28,7 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  RunRequest,
   StagingGroup,
   UnfinishedOperation,
   WorkingTreeChange,
@@ -101,6 +102,15 @@ export interface GitDataSource {
    * A staged move is unstaged whole, both of its paths. Rejects, unstaging nothing, a path it doesn't list that way.
    */
   unstage(repoId: string, paths: string[]): Promise<OperationResult>
+  /**
+   * Stages one run of a file's changes not staged (`changeRuns`): only its lines, the rest of the file as it was in
+   * the index. The file's only run stages the whole path, as `stage` does. Rejects, staging nothing, what `stage`
+   * rejects, a conflicted file, a folder or submodule, a hunk its diff hasn't now (the file changed since it was
+   * read), and lines that aren't one of the hunk's runs.
+   */
+  stageRun(repoId: string, request: RunRequest): Promise<OperationResult>
+  /** Unstages one run of a file's staged changes, as `stageRun` stages one: the working tree is left as it is. */
+  unstageRun(repoId: string, request: RunRequest): Promise<OperationResult>
   /** Whether git knows the name and email to commit with, and what its config has for them. */
   getCommitIdentity(repoId: string): Promise<IdentityCheck>
   /** Saves the name and email in git's global config, for every repository. Rejects what `identityProblem` refuses. */

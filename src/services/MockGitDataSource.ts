@@ -26,6 +26,7 @@ import {
 import { untrackedOn } from '@/lib/tracking'
 import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
+import { runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import {
   IDENTITY_MISSING,
   amendedMessage,
@@ -73,13 +74,14 @@ import type {
   RemoteBranch,
   Repository,
   Signature,
+  RunRequest,
   StagingGroup,
   TrackedBranch,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
-import { commitSample, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
+import { commitSample, moveSampleRun, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
 const SAMPLE_REMOTE = 'origin'
@@ -239,7 +241,7 @@ export class MockGitDataSource implements GitDataSource {
 
   async getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
     return this.repository(repoId).workingTree.map(
-      ({ diff: _diff, stagedDiff: _staged, unstagedDiff: _unstaged, folderFiles: _files, ...change }) => structuredClone(change),
+      ({ diff: _diff, stagedDiff: _staged, unstagedDiff: _unstaged, folderFiles: _files, texts: _texts, ...change }) => structuredClone(change),
     )
   }
 
@@ -259,6 +261,18 @@ export class MockGitDataSource implements GitDataSource {
     const repo = this.repository(repoId)
     repo.workingTree = unstageSample(repo.workingTree, paths)
     return { message: unstagedMessage(paths) }
+  }
+
+  async stageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    repo.workingTree = moveSampleRun(repo.workingTree, request, 'unstaged')
+    return { message: runStagedMessage(request.path) }
+  }
+
+  async unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    repo.workingTree = moveSampleRun(repo.workingTree, request, 'staged')
+    return { message: runUnstagedMessage(request.path) }
   }
 
   async getCommitIdentity(repoId: string): Promise<IdentityCheck> {

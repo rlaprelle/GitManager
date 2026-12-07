@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import { changeRuns, runCount } from '@/lib/partialStaging'
 import {
   EMPTY_SUMMARY,
   IDENTITY_MISSING,
@@ -266,6 +267,110 @@ describe('staging and unstaging', () => {
     await staging
     expect(gm.runningOperation.value).toBeNull()
     expect(rows(gm)).toContain('+ src/styles/theme.css')
+  })
+})
+
+describe('staging and unstaging a block of a file', () => {
+  const CART = 'src/cart/CartDrawer.tsx'
+  /** The runs of the selected file's diff, by their hunk. */
+  const runsOnScreen = (gm: Manager) => gm.activeHunks.value.flatMap((hunk, hunkIndex) => changeRuns(hunk).map((run) => ({ hunkIndex, run })))
+
+  it('stages one block, keeping the file’s row selected, and the block is then among its staged lines', async () => {
+    const gm = await onStorefront()
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    expect(gm.runAction.value).toBe('stage')
+    const runs = runsOnScreen(gm)
+    expect(runs).toHaveLength(4)
+    await gm.moveRunToOtherGroup(runs[1]!.hunkIndex, runs[1]!.run)
+    expect(gm.status.value).toBe(`Staged a block of ${CART}`)
+    expect(selected(gm)).toBe(`- ${CART}`)
+    expect(runCount(gm.activeHunks.value)).toBe(3)
+    expect(gm.runningOperation.value).toBeNull()
+    await gm.selectFile(indexOf(gm, 'staged', CART))
+    expect(gm.runAction.value).toBe('unstage')
+    expect(runCount(gm.activeHunks.value)).toBe(3)
+    expect(gm.activeHunks.value.flatMap((hunk) => hunk.lines)).toContain('+    <Drawer open={open} onClose={onClose} title="Your cart">')
+  })
+
+  it('unstages block by block: once the last has gone the row follows the file to the other group', async () => {
+    const gm = await onStorefront()
+    await gm.selectFile(indexOf(gm, 'staged', CART))
+    const [first] = runsOnScreen(gm)
+    await gm.moveRunToOtherGroup(first!.hunkIndex, first!.run)
+    expect(gm.status.value).toBe(`Unstaged a block of ${CART}`)
+    expect(selected(gm)).toBe(`+ ${CART}`)
+    const [last, ...none] = runsOnScreen(gm)
+    expect(none).toEqual([])
+    await gm.moveRunToOtherGroup(last!.hunkIndex, last!.run)
+    expect(rows(gm)).not.toContain(`+ ${CART}`)
+    expect(selected(gm)).toBe(`- ${CART}`)
+    expect(gm.repository.value?.changedFileCount).toBe(7)
+  })
+
+  it('offers no blocks for a folder, a submodule, a commit’s file, or a comparison', async () => {
+    const gm = await onStorefront()
+    await gm.selectFile(indexOf(gm, 'unstaged', 'docs/checkout/'))
+    expect(gm.runAction.value).toBeNull()
+    await gm.selectFile(indexOf(gm, 'unstaged', 'vendor/design-tokens'))
+    expect(gm.runAction.value).toBeNull()
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    await gm.openCompare()
+    expect(gm.runAction.value).toBeNull()
+    gm.closeCompare()
+    expect(gm.runAction.value).toBe('stage')
+    await gm.selectCommit(0)
+    expect(gm.runAction.value).toBeNull()
+  })
+
+  it('reports a refusal, and reads the changes again all the same', async () => {
+    const { source, storefront } = sampleSource()
+    source.stageRun = async () => {
+      storefront.workingTree = storefront.workingTree.slice(0, 2)
+      throw new Error(`${CART} has changed since its diff was shown: look at it again`)
+    }
+    const gm = await onStorefront(source)
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    const [run] = runsOnScreen(gm)
+    await gm.moveRunToOtherGroup(run!.hunkIndex, run!.run)
+    expect(gm.status.value).toBe(`Failed: ${CART} has changed since its diff was shown: look at it again`)
+    expect(rows(gm)).toEqual([`+ ${CART}`, '+ src/cart/useCart.ts', `- ${CART}`])
+    expect(selected(gm)).toBe(`- ${CART}`)
+  })
+
+  it('runs until the diff is read again, so a second block pressed at once isn’t one of the old hunks', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    const [first, second] = runsOnScreen(gm)
+    held.hold('getWorkingTreeDiff')
+    const moving = gm.moveRunToOtherGroup(first!.hunkIndex, first!.run)
+    await settle()
+    // The rows are read again, the diff not yet: the old hunks are still on screen, so their buttons must wait.
+    expect(held.callsTo('getWorkingTreeDiff')).toHaveLength(1)
+    expect(gm.runningOperation.value).toBe('stage')
+    await gm.moveRunToOtherGroup(second!.hunkIndex, second!.run)
+    await held.callsTo('getWorkingTreeDiff')[0]!.release()
+    await moving
+    expect(gm.runningOperation.value).toBeNull()
+    expect(gm.toasts.value).toEqual([])
+    expect(gm.status.value).toBe('Staged a block of src/cart/CartDrawer.tsx')
+
+    // The diff as it is now: its next block can be pressed at once.
+    held.letThrough('getWorkingTreeDiff')
+    const [next] = runsOnScreen(gm)
+    await gm.moveRunToOtherGroup(next!.hunkIndex, next!.run)
+    expect(gm.toasts.value).toEqual([])
+    expect(runCount(gm.activeHunks.value)).toBe(2)
+  })
+
+  it('does nothing for a hunk that isn’t on screen', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('stageRun')
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    await gm.moveRunToOtherGroup(5, { start: 0, end: 1 })
+    expect(held.callsTo('stageRun')).toEqual([])
+    expect(gm.runningOperation.value).toBeNull()
   })
 })
 

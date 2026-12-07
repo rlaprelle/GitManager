@@ -2,7 +2,7 @@ import type { ChangeHalf, FileDiff, FileStatus, StagingGroup, WorkingTreeChange 
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import { halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '../../../src/lib/staging'
 import { noUncommittedChanges } from '../../../src/lib/workingTree'
-import { GitError, runGit } from './runGit'
+import { GitError, runGit, runGitBytes } from './runGit'
 
 // The uncommitted changes: what `git status` lists, read as the history's "Uncommitted changes" row shows
 // them, each in its two halves (staged, and not), and each half's diff. Nothing here writes the index, a ref
@@ -199,15 +199,16 @@ export async function workingTreeDiff(folder: string, path: string, group: Stagi
   return group === 'staged' ? stagedDiff(folder, listed, half, maxDiffBytes) : unstagedDiff(folder, listed, half, maxDiffBytes)
 }
 
-/**
- * A submodule's staged half is the commit the index records instead of the last commit's: what is inside it is
- * never staged. A renamed half needs both paths, or git sees a deletion and an addition.
- */
+/** A submodule's staged half is the commit the index records instead of the last commit's: what is inside it is never staged. */
 async function stagedDiff(folder: string, { change, inHead, inIndex }: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
   if (change.kind === 'submodule') return { kind: 'submodule', from: inHead, to: inIndex, changesInside: false }
+  return hunksOf(await runGit(folder, await stagedDiffArgs(folder, change, half), { maxOutputBytes }))
+}
+
+/** A renamed half needs both paths, or git sees a deletion and an addition. */
+async function stagedDiffArgs(folder: string, change: WorkingTreeChange, half: ChangeHalf): Promise<string[]> {
   const paths = half.oldPath === undefined ? [change.path] : [half.oldPath, change.path]
-  const base = await lastCommitOrEmptyTree(folder)
-  return hunksOf(await runGit(folder, [...DIFF_INDEX, '--cached', base, '--', ...paths], { maxOutputBytes }))
+  return [...DIFF_INDEX, '--cached', await lastCommitOrEmptyTree(folder), '--', ...paths]
 }
 
 async function unstagedDiff(folder: string, listed: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
@@ -217,6 +218,15 @@ async function unstagedDiff(folder: string, listed: ListedChange, half: ChangeHa
   const inWorkingTree = half.status !== 'D'
   if (change.conflicted) return diffOfKind(change, await sinceLastCommit(folder, change.path, maxOutputBytes), { sub, from: inHead, inWorkingTree })
   return diffOfKind(change, await sinceIndex(folder, change.path, maxOutputBytes), { sub, from: inIndex, inWorkingTree })
+}
+
+/**
+ * A file's half as git wrote it, byte for byte, for a patch made from it to give git back exactly what it read:
+ * a file's text may be in any encoding. The file must be tracked and have no conflicts, with a half in `group`.
+ */
+export async function exactFileDiff(folder: string, change: WorkingTreeChange, group: StagingGroup, maxOutputBytes: number): Promise<Buffer> {
+  const args = group === 'staged' ? await stagedDiffArgs(folder, change, halfIn(change, group)!) : sinceIndexArgs(change.path)
+  return runGitBytes(folder, args, { maxOutputBytes })
 }
 
 function diffOfKind(change: WorkingTreeChange, diff: string, submodule: SubmoduleStatus): FileDiff {
@@ -261,7 +271,11 @@ async function sinceLastCommit(folder: string, path: string, maxOutputBytes: num
 
 /** What isn't staged: `diff-files` compares the index with the working tree. */
 function sinceIndex(folder: string, path: string, maxOutputBytes: number): Promise<string> {
-  return runGit(folder, [...LITERAL_PATCH, 'diff-files', ...PATCH, '--', path], { maxOutputBytes })
+  return runGit(folder, sinceIndexArgs(path), { maxOutputBytes })
+}
+
+function sinceIndexArgs(path: string): string[] {
+  return [...LITERAL_PATCH, 'diff-files', ...PATCH, '--', path]
 }
 
 /** The last commit, or before the first one git's empty tree (in the repository's hash format), to compare with. */

@@ -28,6 +28,7 @@ import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/li
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
+import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
 import { isWorkingTreeChange } from '@/lib/workingTree'
 import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
@@ -269,6 +270,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const fileHunks = computed<Hunk[]>(() => (fileDiff.value.kind === 'hunks' ? fileDiff.value.hunks : []))
 
   const activeHunks = computed<Hunk[]>(() => (compareOpen.value ? compareLoad.value.value : fileHunks.value))
+
+  /**
+   * What each run's button in the diff does: stage it, from a row not staged, or unstage it, from a staged one. Null
+   * (no buttons) unless an uncommitted change is selected and compare is closed (`runActionFor` says which files).
+   */
+  const runAction = computed<PatchDirection | null>(() => {
+    if (!uncommittedSelected.value || compareOpen.value) return null
+    return runActionFor(file.value as StagingRow | undefined)
+  })
 
   /**
    * What the diff area says instead of lines; null when it has lines, or while they load. Empty
@@ -1303,13 +1313,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     report,
     repository,
     rows: uncommittedRows,
+    selectedRow: computed(() => (uncommittedSelected.value ? (file.value as StagingRow | undefined) : undefined)),
+    hunks: fileHunks,
     unfinished: unfinishedLoad.value,
     runOperation,
     refreshFinished: () => refreshInFlight,
     reload,
-    // Staging is done once the rows are read again: the diff of the row selected then follows, and a key pressed
-    // meanwhile (Enter on the next row) is a staging of its own rather than one refused for this one.
-    rereadUncommitted: (repoId, choose) => rereadUncommitted(repoId, choose, 'after'),
+    // A whole file's staging is done once the rows are read again: the diff of the row selected then follows, and a
+    // key pressed meanwhile (Enter on the next row) is a staging of its own rather than one refused for this one. A
+    // run's waits for the diff too (the flow says which), since its buttons name the hunks on screen.
+    rereadUncommitted,
     rereadUnfinished: async (repoId) => {
       await unfinishedLoad.refresh(() => source.getUnfinishedOperation(repoId), reportFailure('the repository’s state'))
     },
@@ -1401,6 +1414,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     historyMessage,
     diffMode,
     activeHunks,
+    runAction,
     diffMessage,
     largeDiff,
     // actions

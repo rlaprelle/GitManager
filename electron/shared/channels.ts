@@ -14,6 +14,8 @@ export const IpcChannel = {
   GetWorkingTreeDiff: 'git:get-working-tree-diff',
   Stage: 'git:stage',
   Unstage: 'git:unstage',
+  StageRun: 'git:stage-run',
+  UnstageRun: 'git:unstage-run',
   GetCommitIdentity: 'git:get-commit-identity',
   SetCommitIdentity: 'git:set-commit-identity',
   Commit: 'git:commit',

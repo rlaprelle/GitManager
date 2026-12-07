@@ -58,6 +58,7 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  RunRequest,
   StagingGroup,
   UnfinishedOperation,
   FileDiff,
@@ -70,6 +71,7 @@ import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merg
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
+import { applyRun } from './partialStaging'
 import { stagePaths, unstagePaths } from './staging'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
@@ -344,6 +346,15 @@ export class GitCliDataSource implements GitDataSource {
 
   async unstage(repoId: string, paths: string[]): Promise<OperationResult> {
     return unstagePaths(await this.folderOf(repoId), paths)
+  }
+
+  /** See `partialStaging.ts`: the hunk must be in the diff git gives now, read afresh. */
+  async stageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return applyRun(await this.folderOf(repoId), request, 'unstaged', this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  async unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return applyRun(await this.folderOf(repoId), request, 'staged', this.maxDiffBytes).catch(sayingDiffTooLarge)
   }
 
   async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
