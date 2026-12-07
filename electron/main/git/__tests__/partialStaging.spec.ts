@@ -84,6 +84,24 @@ describe('GitCliDataSource staging one run at a time', () => {
     expect((await source.getWorkingTreeFiles('runs'))[0]).toMatchObject({ staged: 'none', stagedHalf: null })
   })
 
+  // Under diff.suppressBlankEmpty, git writes a blank context line as an empty line. Read as the hunk's end, it would
+  // hide the run after it, and the run before it, then the diff's only one, would stage the whole file. runGit pins
+  // the setting off, and the parser reads an empty line as blank context too: either keeps this one passing.
+  it('stages only the run after a blank line, which the diff shows, with diff.suppressBlankEmpty in the repository’s config', async () => {
+    const { folder, source } = await repository({ 'blank.txt': text(['a', '', 'b', 'e']) }, { 'blank.txt': text(['A', '', 'b', 'E']) })
+    await gitInFixture(fixtures, folder, 'config', 'diff.suppressBlankEmpty', 'true')
+    const [hunk, ...none] = await hunksOf(source, 'blank.txt', 'unstaged')
+    expect(none).toEqual([])
+    expect(changeRuns(hunk!)).toEqual([
+      { start: 0, end: 2 },
+      { start: 4, end: 6 },
+    ])
+    await source.stageRun('runs', await nthRun(source, 'blank.txt', 'unstaged', 1))
+    expect((await indexed(folder, 'blank.txt')).toString()).toBe(text(['a', '', 'b', 'E']))
+    await source.stageRun('runs', await nthRun(source, 'blank.txt', 'unstaged', 0))
+    expect((await indexed(folder, 'blank.txt')).toString()).toBe(text(['A', '', 'b', 'E']))
+  })
+
   it('keeps CRLF line endings byte for byte', async () => {
     const { folder, source } = await repository({ 'crlf.txt': text(BEFORE, '\r\n') }, { 'crlf.txt': text(AFTER, '\r\n') })
     await source.stageRun('runs', await nthRun(source, 'crlf.txt', 'unstaged', 0))

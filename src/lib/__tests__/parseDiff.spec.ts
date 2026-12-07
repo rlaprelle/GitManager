@@ -52,6 +52,20 @@ describe('parseUnifiedDiff', () => {
     ])
   })
 
+  // git writes a blank context line as an empty line under diff.suppressBlankEmpty, which plumbing reads too.
+  it('reads an empty line inside a hunk as a blank context line, and keeps the rest of the hunk', () => {
+    const text = ['@@ -1,6 +1,6 @@', '-a', '+A', '', ' b', ' c', ' d', '-e', '+E', ''].join('\n')
+    expect(parseUnifiedDiff(text)).toEqual([{ oldStart: 1, newStart: 1, context: '', lines: ['-a', '+A', '', ' b', ' c', ' d', '-e', '+E'] }])
+    expect(parseUnifiedDiff(text, { exact: true })[0]!.lines).toEqual(['-a', '+A', '', ' b', ' c', ' d', '-e', '+E'])
+  })
+
+  it('ends a hunk by its header’s counts, taking a note after its last line but not the empty line after it', () => {
+    const text = ['@@ -3,2 +3 @@ f()', '', '-gone', '\\ No newline at end of file', '', 'diff --git a/x b/x', ''].join('\n')
+    expect(parseUnifiedDiff(text)).toEqual([{ oldStart: 3, newStart: 3, context: 'f()', lines: ['', '-gone', '\\ No newline at end of file'] }])
+    // Counts left over at a line no hunk can hold: the hunk ends there, as git never writes one short.
+    expect(parseUnifiedDiff(['@@ -1,3 +1,3 @@', ' a', 'index 1..2', ' b', ''].join('\n'))[0]!.lines).toEqual([' a'])
+  })
+
   it('has no hunks for a binary file', () => {
     const binary = ['diff --git a/logo.png b/logo.png', 'index e69de29..0f1e2d3 100644', 'Binary files a/logo.png and b/logo.png differ', ''].join('\n')
     expect(parseUnifiedDiff(binary)).toEqual([])
