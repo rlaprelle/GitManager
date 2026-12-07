@@ -90,6 +90,8 @@ test.describe('staging and committing', () => {
     await writeFile(join(repo, '.git', 'hooks', 'pre-commit'), hook, { mode: 0o755 })
     const before = await gitInFixture(fixtures, repo, 'rev-parse', 'HEAD')
     await launch([{ id: 'hook', path: repo }])
+    // Until the staged files are read, Commit refuses with "Nothing is staged" rather than running the hook.
+    await expect(commitButton()).toHaveText('Commit 2 files to main')
 
     await summary().fill('Never committed')
     await summary().press('Control+Enter')
@@ -110,6 +112,7 @@ test.describe('staging and committing', () => {
     const hook = ['#!/bin/sh', 'i=1', 'while [ $i -le 30 ]; do echo "check $i failed" >&2; i=$((i+1)); done', 'exit 1', ''].join('\n')
     await writeFile(join(repo, '.git', 'hooks', 'pre-commit'), hook, { mode: 0o755 })
     await launch([{ id: 'long', path: repo }])
+    await expect(commitButton()).toHaveText('Commit 2 files to main')
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1024, 640))
     await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(1024)
 
