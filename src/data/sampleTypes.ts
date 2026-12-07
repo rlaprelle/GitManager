@@ -21,7 +21,13 @@ export interface SampleCommit extends Omit<Commit, 'graph'> {
 
 /** An uncommitted change, with what the diff area shows for it. */
 export interface SampleWorkingTreeChange extends WorkingTreeChange {
+  /** All of it, from the last commit to the working tree: each half's diff when only one half is there. */
   diff: FileDiff
+  /** Each half's own diff, for a change that is partly staged. */
+  stagedDiff?: FileDiff
+  unstagedDiff?: FileDiff
+  /** An untracked folder's files' diffs, by path: staging the folder lists them one by one. */
+  folderFiles?: Record<string, FileDiff>
 }
 
 /**

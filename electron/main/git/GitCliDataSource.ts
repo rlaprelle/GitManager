@@ -38,7 +38,9 @@ import type {
   CloneProgress,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -47,6 +49,7 @@ import type {
   FileChange,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
   MergePreview,
   MergeRequest,
@@ -54,16 +57,19 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  StagingGroup,
   UnfinishedOperation,
   FileDiff,
   WorkingTreeChange,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
+import { commitIdentity, commitStaged, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
+import { stagePaths, unstagePaths } from './staging'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
   BRANCH_FORMAT,
@@ -325,9 +331,31 @@ export class GitCliDataSource implements GitDataSource {
     return readWorkingTree(await this.folderOf(repoId))
   }
 
-  /** See `workingTree.ts`: the path must be one git lists as changed, so nothing else reaches git. */
-  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
-    return workingTreeDiff(await this.folderOf(repoId), path, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  /** See `workingTree.ts`: the path must be one git lists with that half, so nothing else reaches git. */
+  async getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff> {
+    return workingTreeDiff(await this.folderOf(repoId), path, group, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  /** See `staging.ts`: every path must be one git lists with changes not staged. */
+  async stage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return stagePaths(await this.folderOf(repoId), paths)
+  }
+
+  async unstage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return unstagePaths(await this.folderOf(repoId), paths)
+  }
+
+  async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
+    return commitIdentity(await this.folderOf(repoId))
+  }
+
+  async setCommitIdentity(repoId: string, identity: CommitIdentity): Promise<OperationResult> {
+    return saveCommitIdentity(await this.folderOf(repoId), identity)
+  }
+
+  /** See `commit.ts`: git's own commit, hooks and signing as the user's config says. */
+  async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
+    return commitStaged(await this.folderOf(repoId), request)
   }
 
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */

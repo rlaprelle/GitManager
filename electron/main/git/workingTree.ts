@@ -1,10 +1,12 @@
-import type { FileDiff, FileStatus, StagedState, WorkingTreeChange } from '../../../src/types/git'
+import type { ChangeHalf, FileDiff, FileStatus, StagingGroup, WorkingTreeChange } from '../../../src/types/git'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
+import { halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '../../../src/lib/staging'
 import { noUncommittedChanges } from '../../../src/lib/workingTree'
 import { GitError, runGit } from './runGit'
 
 // The uncommitted changes: what `git status` lists, read as the history's "Uncommitted changes" row shows
-// them, and each one's diff against the last commit. Nothing here writes the index, a ref or the working tree.
+// them, each in its two halves (staged, and not), and each half's diff. Nothing here writes the index, a ref
+// or the working tree.
 
 /**
  * Every path that differs from the last commit, staged or not, untracked ones included (a wholly untracked
@@ -16,15 +18,17 @@ export const WORKING_TREE_STATUS = ['status', '--porcelain=v2', '-z', '--renames
 export const FOLDER_FILES_SHOWN = 1000
 
 const NUL = '\0'
-/** A mode of all zeros: the path isn't there (in the last commit, or in the working tree). */
+/** A mode of all zeros: the path isn't there (in the last commit, the index or the working tree). */
 const ABSENT = '000000'
-const NOTHING_STAGED = '.'
+/** X or Y saying that half has no change. */
+const UNCHANGED = '.'
 const SUBMODULE = 'S'
 
 /**
  * `status --porcelain=v2 -z`, one entry per changed path, in git's order. An ordinary entry is
  * `1 XY sub mH mI mW hH hI path`, a rename `2 XY sub mH mI mW hH hI Xscore path` followed by its old path
  * as a field of its own, a conflicted one `u XY sub m1 m2 m3 mW h1 h2 h3 path`, an untracked one `? path`.
+ * X is the staged half (the last commit to the index) and Y the half that isn't (the index to the working tree).
  * Ignored ones (`!`) and headers (`#`) aren't asked for, and are skipped if they come anyway.
  */
 export function parseWorkingTree(output: string): WorkingTreeChange[] {
@@ -33,12 +37,14 @@ export function parseWorkingTree(output: string): WorkingTreeChange[] {
 
 /**
  * An entry as parsed, with what a submodule's diff needs: its `sub` field (`N...`, or `S` and what changed in a
- * submodule) and the object the last commit has at the path (a submodule's commit; null when it has none).
+ * submodule), and the objects the last commit and the index have at the path (a submodule's commits; null when
+ * one has none).
  */
 interface ListedChange {
   change: WorkingTreeChange
   sub: string
   inHead: string | null
+  inIndex: string | null
 }
 
 function listChanges(output: string): ListedChange[] {
@@ -62,7 +68,7 @@ function changeIn(entry: string, nextField: () => string): ListedChange | null {
     case 'u':
       return conflicted(entry)
     case '?':
-      return { change: untracked(entry.slice(2)), sub: '', inHead: null }
+      return { change: untracked(entry.slice(2)), sub: '', inHead: null, inIndex: null }
     default:
       return null
   }
@@ -74,29 +80,65 @@ function split(entry: string, count: number): { fields: string[]; path: string }
   return { fields, path: entry.slice(fields.join(' ').length + 1) }
 }
 
-function tracked(entry: string, fieldCount: number): ListedChange {
+function tracked(entry: string, fieldCount: number, oldPath?: string): ListedChange {
   const { fields, path } = split(entry, fieldCount)
-  const [, xy = '', sub = '', modeInHead = '', , modeInWorkingTree = '', hashInHead = ''] = fields
+  const [, xy = '', sub = '', modeInHead = '', modeInIndex = '', modeInWorkingTree = '', hashInHead = '', hashInIndex = ''] = fields
+  const stagedHalf = halfOf(xy[0], oldPath)
+  const unstagedHalf = halfOf(xy[1], oldPath)
   return {
-    change: { path, status: statusFrom(modeInHead, modeInWorkingTree), kind: kindOf(sub), untracked: false, staged: stagedState(xy), conflicted: false },
+    change: {
+      path,
+      status: statusFrom(modeInHead, modeInWorkingTree),
+      kind: kindOf(sub),
+      untracked: false,
+      staged: stagedStateOf(stagedHalf, unstagedHalf),
+      stagedHalf,
+      unstagedHalf,
+      conflicted: false,
+    },
     sub,
     inHead: modeInHead === ABSENT ? null : hashInHead,
+    inIndex: modeInIndex === ABSENT ? null : hashInIndex,
   }
 }
 
 function renamed(entry: string, oldPath: string): ListedChange {
-  const listed = tracked(entry, 9)
+  const listed = tracked(entry, 9, oldPath)
   return { ...listed, change: { ...listed.change, status: 'R', oldPath } }
 }
 
-/** The second mode and hash are our side's, which is what the last commit has. */
+/**
+ * What one of XY says of its half: nothing ('.'), added, deleted, renamed (the half that moved the file has the
+ * old path), or modified (a type change, or anything else git may say).
+ */
+function halfOf(letter: string | undefined, oldPath: string | undefined): ChangeHalf | null {
+  if (letter === UNCHANGED) return null
+  if (letter === 'R' && oldPath !== undefined) return { status: 'R', oldPath }
+  return { status: letter === 'A' || letter === 'D' ? letter : 'M' }
+}
+
+/**
+ * The second mode and hash are our side's, which is what the last commit has. The index holds the conflict, not
+ * a version, so nothing is staged: the whole change is the half that isn't, measured from the last commit.
+ */
 function conflicted(entry: string): ListedChange {
   const { fields, path } = split(entry, 10)
   const [, , sub = '', , modeOurs = '', , modeInWorkingTree = '', , hashOurs = ''] = fields
+  const status = statusFrom(modeOurs, modeInWorkingTree)
   return {
-    change: { path, status: statusFrom(modeOurs, modeInWorkingTree), kind: kindOf(sub), untracked: false, staged: 'none', conflicted: true },
+    change: {
+      path,
+      status,
+      kind: kindOf(sub),
+      untracked: false,
+      staged: 'none',
+      stagedHalf: null,
+      unstagedHalf: { status },
+      conflicted: true,
+    },
     sub,
     inHead: modeOurs === ABSENT ? null : hashOurs,
+    inIndex: null,
   }
 }
 
@@ -105,19 +147,22 @@ function kindOf(sub: string): 'file' | 'submodule' {
 }
 
 function untracked(path: string): WorkingTreeChange {
-  return { path, status: 'A', kind: path.endsWith('/') ? 'folder' : 'file', untracked: true, staged: 'none', conflicted: false }
+  return {
+    path,
+    status: 'A',
+    kind: path.endsWith('/') ? 'folder' : 'file',
+    untracked: true,
+    staged: 'none',
+    stagedHalf: null,
+    unstagedHalf: { status: 'A' },
+    conflicted: false,
+  }
 }
 
 /** Added when the last commit hasn't the path, deleted when the working tree hasn't it, modified otherwise. */
 function statusFrom(inHead: string, inWorkingTree: string): Exclude<FileStatus, 'R'> {
   if (inHead === ABSENT) return inWorkingTree === ABSENT ? 'D' : 'A'
   return inWorkingTree === ABSENT ? 'D' : 'M'
-}
-
-/** X is the staged change and Y the change since: staged in full when only X says something. */
-function stagedState([staged = NOTHING_STAGED, since = NOTHING_STAGED]: string): StagedState {
-  if (staged === NOTHING_STAGED) return 'none'
-  return since === NOTHING_STAGED ? 'all' : 'part'
 }
 
 /** Whether a submodule's `sub` field says its own files have changes (`M`) or files it doesn't track (`U`). */
@@ -131,18 +176,44 @@ export async function readWorkingTree(folder: string): Promise<WorkingTreeChange
 }
 
 /**
- * One uncommitted change's diff against the last commit (against nothing, before the first commit).
- * `path` must be one `readWorkingTree` lists, so nothing the renderer sends reaches git unless git listed it.
- * Rejects with git's GitOutputTooLarge past `maxDiffBytes`.
+ * One half of an uncommitted change's diff: the staged half from the last commit (from nothing, before the first
+ * commit) to the index, or the other from the index to the working tree; an untracked or conflicted path, which
+ * has only the second, from the last commit. `path` must be one `readWorkingTree` lists with that half, so nothing
+ * the renderer sends reaches git unless git listed it. Rejects with git's GitOutputTooLarge past `maxDiffBytes`.
  */
-export async function workingTreeDiff(folder: string, path: string, maxDiffBytes: number): Promise<FileDiff> {
+export async function workingTreeDiff(folder: string, path: string, group: StagingGroup, maxDiffBytes: number): Promise<FileDiff> {
   const listed = listChanges(await runGit(folder, WORKING_TREE_STATUS)).find(({ change }) => change.path === path)
   if (!listed) throw new GitError(noUncommittedChanges(path))
-  const { change, sub, inHead } = listed
-  if (change.kind === 'folder') return untrackedFolder(folder, path)
-  if (change.untracked) return { kind: 'hunks', hunks: parseUnifiedDiff(await newFileDiff(folder, path, maxDiffBytes)) }
-  const diff = await trackedDiff(folder, change, maxDiffBytes)
-  if (change.kind === 'submodule') return submoduleChange(diff, { sub, inHead, inWorkingTree: change.status !== 'D' })
+  const half = halfIn(listed.change, group)
+  if (!half) throw new GitError(group === 'staged' ? nothingToUnstage(path) : nothingToStage(path))
+  return group === 'staged' ? stagedDiff(folder, listed, half, maxDiffBytes) : unstagedDiff(folder, listed, half, maxDiffBytes)
+}
+
+/**
+ * A submodule's staged half is the commit the index records instead of the last commit's: what is inside it is
+ * never staged. A renamed half needs both paths, or git sees a deletion and an addition.
+ */
+async function stagedDiff(folder: string, { change, inHead, inIndex }: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
+  if (change.kind === 'submodule') return { kind: 'submodule', from: inHead, to: inIndex, changesInside: false }
+  const paths = half.oldPath === undefined ? [change.path] : [half.oldPath, change.path]
+  const base = await lastCommitOrEmptyTree(folder)
+  return hunksOf(await runGit(folder, [...DIFF_INDEX, '--cached', base, '--', ...paths], { maxOutputBytes }))
+}
+
+async function unstagedDiff(folder: string, listed: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
+  const { change, sub, inHead, inIndex } = listed
+  if (change.kind === 'folder') return untrackedFolder(folder, change.path)
+  if (change.untracked) return hunksOf(await newFileDiff(folder, change.path, maxOutputBytes))
+  const inWorkingTree = half.status !== 'D'
+  if (change.conflicted) return diffOfKind(change, await sinceLastCommit(folder, change.path, maxOutputBytes), { sub, from: inHead, inWorkingTree })
+  return diffOfKind(change, await sinceIndex(folder, change.path, maxOutputBytes), { sub, from: inIndex, inWorkingTree })
+}
+
+function diffOfKind(change: WorkingTreeChange, diff: string, submodule: SubmoduleStatus): FileDiff {
+  return change.kind === 'submodule' ? submoduleChange(diff, submodule) : hunksOf(diff)
+}
+
+function hunksOf(diff: string): FileDiff {
   return { kind: 'hunks', hunks: parseUnifiedDiff(diff) }
 }
 
@@ -161,16 +232,26 @@ function newFileDiff(folder: string, path: string, maxOutputBytes: number): Prom
 }
 
 /**
- * `diff-index` compares the last commit with the working tree, staged or not; being plumbing, it ignores the
- * user's diff settings (prefixes, colour) that would change its output. A renamed file needs both paths, or
- * git sees a deletion and an addition. Literal, so a name like '[id].txt' is a file name, not a wildcard.
- * `--ignore-submodules=none`, as `status` reads them: otherwise a submodule with only untracked files in it,
- * which `status` lists, has no diff.
+ * Plumbing, which ignores the user's diff settings (prefixes, colour) that would change its output. Literal, so a
+ * name like '[id].txt' is a file name, not a wildcard. `--ignore-submodules=none`, as `status` reads them:
+ * otherwise a submodule with only untracked files in it, which `status` lists, has no diff.
  */
-async function trackedDiff(folder: string, change: WorkingTreeChange, maxOutputBytes: number): Promise<string> {
-  const paths = change.oldPath ? [change.oldPath, change.path] : [change.path]
+const LITERAL_PATCH = ['--literal-pathspecs']
+const PATCH = ['-p', '--no-ext-diff', '--ignore-submodules=none']
+const DIFF_INDEX = [...LITERAL_PATCH, 'diff-index', ...PATCH, '-M']
+
+/**
+ * A conflicted path, from the last commit to the working tree: the index holds the conflict, with nothing in
+ * between to compare with.
+ */
+async function sinceLastCommit(folder: string, path: string, maxOutputBytes: number): Promise<string> {
   const base = await lastCommitOrEmptyTree(folder)
-  return runGit(folder, ['--literal-pathspecs', 'diff-index', '-p', '--no-ext-diff', '--ignore-submodules=none', '-M', base, '--', ...paths], { maxOutputBytes })
+  return runGit(folder, [...DIFF_INDEX, base, '--', path], { maxOutputBytes })
+}
+
+/** What isn't staged: `diff-files` compares the index with the working tree. */
+function sinceIndex(folder: string, path: string, maxOutputBytes: number): Promise<string> {
+  return runGit(folder, [...LITERAL_PATCH, 'diff-files', ...PATCH, '--', path], { maxOutputBytes })
 }
 
 /** The last commit, or before the first one git's empty tree (in the repository's hash format), to compare with. */
@@ -181,17 +262,22 @@ async function lastCommitOrEmptyTree(folder: string): Promise<string> {
 
 const CHECKED_OUT_LINE = /^\+Subproject commit ([0-9a-f]+)/
 
-/** What `status` says of a submodule: what changed in it, its commit in the last commit, and whether it is there now. */
+/**
+ * What `status` says of a submodule: what changed in it, the commit its half is measured from (the index's for
+ * what isn't staged; the last commit's for a conflicted one, whose index holds the conflict), and whether it is
+ * there now.
+ */
 export interface SubmoduleStatus {
   sub: string
-  inHead: string | null
+  from: string | null
   inWorkingTree: boolean
 }
 
 /**
- * The last commit's side is the commit `status` gave. The checked-out one is the diff's `+Subproject commit <hash>`
- * line (with `-dirty` when it has changes); a submodule at the last commit's commit has no such line (only its
- * own files changed, or it was staged elsewhere and checked out back), and is there at that commit.
+ * The commit the half starts from is the one `status` gave. The checked-out one is the diff's
+ * `+Subproject commit <hash>` line (with `-dirty` when it has changes); a submodule at the commit it is measured
+ * from has no such line (only its own files changed, or it was staged elsewhere and checked out back), and is
+ * there at that commit.
  */
 export function submoduleChange(diff: string, status: SubmoduleStatus): FileDiff {
   const checkedOut = parseUnifiedDiff(diff)
@@ -200,8 +286,8 @@ export function submoduleChange(diff: string, status: SubmoduleStatus): FileDiff
     .find(Boolean)
   return {
     kind: 'submodule',
-    from: status.inHead,
-    to: status.inWorkingTree ? (checkedOut ?? status.inHead) : null,
+    from: status.from,
+    to: status.inWorkingTree ? (checkedOut ?? status.from) : null,
     changesInside: changesInsideSubmodule(status.sub),
   }
 }

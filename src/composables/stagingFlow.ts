@@ -1,0 +1,246 @@
+import { type ComputedRef, type Ref, computed, ref } from 'vue'
+import { type CommitButton, IDENTITY_MISSING, commitButtonFor, commitMessageOf, identityProblem } from '@/lib/commit'
+import { errorMessage } from '@/lib/errorMessage'
+import { type StagingKey, type StagingRow, groupCount, keptRow, pathsToStageAll, pathsToUnstageAll, rowAfterMove } from '@/lib/staging'
+import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
+import type { CommitIdentity, Repository, UnfinishedOperation } from '@/types/git'
+import { type CommitDraft, type CommitDrafts, EMPTY_DRAFT, commitDrafts } from './commitDrafts'
+import type { Reporter } from './reporter'
+
+/** Picks the row to select among the uncommitted changes just read; `shown` is the one selected when they arrived. */
+export type RowChoice = (after: StagingRow[], shown: StagingKey | undefined) => number
+
+/** What staging and committing need from useGitManager. */
+export interface StagingFlowHost {
+  source: GitDataSource
+  report: Reporter
+  repository: ComputedRef<Repository | undefined>
+  /** The uncommitted changes' rows while their row of the history is selected; empty otherwise. */
+  rows: ComputedRef<StagingRow[]>
+  unfinished: Ref<UnfinishedOperation | null>
+  runOperation(name: RepositoryOperation, progress: string, work: (repo: Repository) => Promise<void>): Promise<void>
+  /** Resolves when a refresh already running has finished, so what it read can't land after the change. */
+  refreshFinished(): Promise<void> | null
+  /** Re-reads everything, as a refresh does. */
+  reload(): Promise<void>
+  /**
+   * Reads the uncommitted changes again, kept on screen meanwhile, and selects the row `choose` picks; resolves
+   * once the rows are read, before that row's diff is.
+   */
+  rereadUncommitted(repoId: string, choose: RowChoice): Promise<void>
+  /** The Uncommitted changes row is selected in this repository, so the message box is on screen. */
+  composerShown(repo: Repository): boolean
+  drafts?: CommitDrafts
+}
+
+/** Why the last commit in a repository failed (a hook's refusal, with what it said), shown under the message. */
+export interface CommitFailure {
+  repoId: string
+  reason: string
+}
+
+/** The questions asked when git doesn't know who is committing, started from what its config has. */
+export interface IdentityQuestion extends CommitIdentity {
+  /** Why the last answer wasn't taken; null until there is one. */
+  error: string | null
+}
+
+/**
+ * Staging and unstaging the uncommitted changes, and committing what is staged with the message being written.
+ * Each is an operation (one at a time, after a refresh already running), and each reads the changes again
+ * afterwards, so what the app shows as staged is what git says, whichever of the two staged it.
+ */
+export function useStagingFlow(host: StagingFlowHost) {
+  const { source, report } = host
+  const store = host.drafts ?? commitDrafts()
+
+  /** Drafts written this session, by repository; the others are read from storage when first wanted. */
+  const drafts = ref<Record<string, CommitDraft>>({})
+  const failure = ref<CommitFailure | null>(null)
+  const identityQuestion = ref<IdentityQuestion | null>(null)
+
+  /** The open repository's commit message as far as it is written. */
+  const commitDraft = computed<CommitDraft>(() => {
+    const repoId = host.repository.value?.id
+    if (!repoId) return EMPTY_DRAFT
+    return drafts.value[repoId] ?? store.load(repoId)
+  })
+
+  /** What the Commit button says, and whether it can be pressed now. */
+  const commitButton = computed<CommitButton>(() =>
+    commitButtonFor({
+      branch: host.repository.value?.currentBranch ?? null,
+      stagedCount: groupCount(host.rows.value, 'staged'),
+      summary: commitDraft.value.summary,
+      unfinished: host.unfinished.value,
+    }),
+  )
+
+  /** Why the open repository's last commit failed, until the next is tried or it is dismissed. */
+  const commitFailure = computed(() => (failure.value?.repoId === host.repository.value?.id ? failure.value!.reason : null))
+
+  function setCommitDraft(draft: CommitDraft): void {
+    const repoId = host.repository.value?.id
+    if (!repoId) return
+    drafts.value = { ...drafts.value, [repoId]: { ...draft } }
+    store.save(repoId, draft)
+  }
+
+  /** A repository taken off the list takes its half-written message with it. */
+  function forgetCommitDraft(repoId: string): void {
+    const { [repoId]: _forgotten, ...kept } = drafts.value
+    drafts.value = kept
+    store.clear(repoId)
+  }
+
+  function dismissCommitFailure(): void {
+    failure.value = null
+  }
+
+  // ---- staging ----
+
+  /** A row's button, or Enter or Space on it: the file goes to the other group, and the selection stays in this one. */
+  async function moveToOtherGroup(index: number): Promise<void> {
+    const before = host.rows.value
+    const row = before[index]
+    if (!row) return
+    const choose: RowChoice = (after) => rowAfterMove(before, index, after)
+    await (row.group === 'staged' ? change('unstage', [row.path], choose) : change('stage', [row.path], choose))
+  }
+
+  /** Stages every change not staged (but a conflicted one, which is staged one at a time, on purpose). */
+  async function stageAll(): Promise<void> {
+    const paths = pathsToStageAll(host.rows.value)
+    if (paths.length === 0) return report.info('Nothing to stage here: a conflicted file is staged on its own')
+    await change('stage', paths, keptRow)
+  }
+
+  async function unstageAll(): Promise<void> {
+    const paths = pathsToUnstageAll(host.rows.value)
+    if (paths.length === 0) return
+    await change('unstage', paths, keptRow)
+  }
+
+  /** Stages or unstages, then reads the changes again: after a failure too, since something changed outside the app. */
+  async function change(kind: 'stage' | 'unstage', paths: string[], choose: RowChoice): Promise<void> {
+    await host.runOperation('stage', kind === 'stage' ? 'Staging…' : 'Unstaging…', async (repo) => {
+      let done = true
+      try {
+        await host.refreshFinished()
+        report.info((await source[kind](repo.id, paths)).message)
+      } catch (error) {
+        done = false
+        report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
+      }
+      await host.rereadUncommitted(repo.id, done ? choose : keptRow)
+    })
+  }
+
+  // ---- committing ----
+
+  /**
+   * Commits what is staged with the message written. An unavailable button says why instead. Git must know
+   * who is committing: when it doesn't, the user is asked first, and the commit goes ahead once they answer.
+   */
+  async function commitStaged(): Promise<void> {
+    const button = commitButton.value.state
+    if (!button.available) return report.info(button.note)
+    await host.runOperation('commit', 'Committing…', async (repo) => {
+      failure.value = null
+      await host.refreshFinished()
+      const identity = await askedIdentity(repo)
+      if (identity === null) return
+      if (!identity.ready) return askForIdentity(identity)
+      await commitDraftIn(repo)
+    })
+  }
+
+  /** What git's config says of the identity; null, with the failure reported, when even that couldn't be read. */
+  async function askedIdentity(repo: Repository) {
+    try {
+      return await source.getCommitIdentity(repo.id)
+    } catch (error) {
+      reportCommitFailure(repo, errorMessage(error))
+      return null
+    }
+  }
+
+  function askForIdentity({ name, email }: CommitIdentity): void {
+    identityQuestion.value = { name, email, error: null }
+    report.info(IDENTITY_MISSING)
+  }
+
+  async function commitDraftIn(repo: Repository): Promise<void> {
+    const draft = drafts.value[repo.id] ?? store.load(repo.id)
+    try {
+      const request = { message: commitMessageOf(draft.summary, draft.description), branch: repo.currentBranch ?? '' }
+      report.info((await source.commit(repo.id, request)).message)
+    } catch (error) {
+      reportCommitFailure(repo, errorMessage(error))
+      // A hook that failed may have changed files (a formatter) before it did.
+      await host.reload()
+      return
+    }
+    forgetCommitDraft(repo.id)
+    await host.reload()
+  }
+
+  /** The message stays, and so does the reason: under the message when it is on screen, as a toast when it isn't. */
+  function reportCommitFailure(repo: Repository, reason: string): void {
+    const shown = host.composerShown(repo)
+    failure.value = { repoId: repo.id, reason }
+    report.failure(`Failed: ${reason}`, { repository: repo.name, alreadyShown: shown })
+  }
+
+  /** Saves the name and email in git's global config, then makes the commit they were asked for. */
+  async function saveIdentity(identity: CommitIdentity): Promise<void> {
+    const question = identityQuestion.value
+    if (!question) return
+    const problem = identityProblem(identity)
+    if (problem) {
+      identityQuestion.value = { ...identity, error: problem }
+      return
+    }
+    await host.runOperation('commit', 'Saving your name and email…', async (repo) => {
+      try {
+        report.info((await source.setCommitIdentity(repo.id, identity)).message)
+      } catch (error) {
+        const reason = errorMessage(error)
+        identityQuestion.value = { ...identity, error: reason }
+        report.failure(`Failed: ${reason}`, { repository: repo.name, alreadyShown: true })
+        return
+      }
+      identityQuestion.value = null
+      await commitDraftIn(repo)
+    })
+  }
+
+  /** Closes the questions, committing nothing; the message stays. */
+  function cancelIdentity(): void {
+    if (!identityQuestion.value) return
+    identityQuestion.value = null
+    report.info('Nothing was committed')
+  }
+
+  /** Another repository opened: the questions were about the one before. */
+  function resetStaging(): void {
+    identityQuestion.value = null
+  }
+
+  return {
+    commitDraft,
+    setCommitDraft,
+    forgetCommitDraft,
+    commitButton,
+    commitFailure,
+    dismissCommitFailure,
+    moveToOtherGroup,
+    stageAll,
+    unstageAll,
+    commitStaged,
+    identityQuestion,
+    saveIdentity,
+    cancelIdentity,
+    resetStaging,
+  }
+}

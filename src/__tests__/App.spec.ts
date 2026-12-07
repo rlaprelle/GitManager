@@ -210,9 +210,10 @@ describe('App', () => {
     const row = wrapper.get('[data-testid="uncommitted-row"]')
     expect(row.attributes('aria-selected')).toBe('true')
     expect(row.text()).toContain('7 files')
-    expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toContain('7 files changed on develop')
+    expect(wrapper.get('[data-testid="commit-button"]').text()).toBe('Commit 2 files to develop')
     expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
-    expect(wrapper.findAll('[aria-label="Changed files"] [role="option"]')).toHaveLength(7)
+    expect(wrapper.findAll('[aria-label="Staged files"] [role="option"]')).toHaveLength(2)
+    expect(wrapper.findAll('[aria-label="Files not staged"] [role="option"]')).toHaveLength(6)
 
     await rowByText(wrapper, 'checkout/').trigger('click')
     await flushPromises()
@@ -227,6 +228,97 @@ describe('App', () => {
     await flushPromises()
     expect(statusText(wrapper)).toBe('Viewing uncommitted changes')
     expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('EmptyCart')
+  })
+
+  describe('staging and committing', () => {
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.open = true
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.open = false
+      })
+    })
+    afterEach(() => localStorage.clear())
+
+    async function onStorefront(source: GitDataSource = new MockGitDataSource()) {
+      const wrapper = await mountApp(source)
+      await buttonByText(wrapper, 'storefront-web').trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    const names = (wrapper: Awaited<ReturnType<typeof mountApp>>, list: string) =>
+      wrapper.findAll(`[aria-label="${list}"] [role="option"]`).map((row) => row.find('.truncate').text())
+
+    it('moves a file between the groups with its row’s button, and the whole of one with its heading’s', async () => {
+      const wrapper = await onStorefront()
+      await rowByText(wrapper, 'theme.css').get('[data-testid="stage-toggle"]').trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Staged src/styles/theme.css')
+      expect(names(wrapper, 'Staged files')).toContain('theme.css')
+
+      await buttonByText(wrapper, 'Unstage all').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[aria-label="Staged files"]').exists()).toBe(false)
+      await buttonByText(wrapper, 'Stage all').trigger('click')
+      await flushPromises()
+      expect(names(wrapper, 'Files not staged')).toEqual(['design-tokens'])
+    })
+
+    it('commits what is staged with the message written, asking first who is committing', async () => {
+      const wrapper = await onStorefront()
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
+      await wrapper.get('[data-testid="commit-button"]').trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('dialog[aria-labelledby="identity-title"]')
+      expect((dialog.element as HTMLDialogElement).open).toBe(true)
+
+      await dialog.get('input[type="text"]').setValue('Ada Lovelace')
+      await dialog.get('input[type="email"]').setValue('ada@example.com')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+      expect((dialog.element as HTMLDialogElement).open).toBe(false)
+      expect(statusText(wrapper)).toBe('Committed cc00001 to develop: Show the empty cart')
+      expect(rowByText(wrapper, 'Show the empty cart').exists()).toBe(true)
+      expect(wrapper.find('[aria-label="Staged files"]').exists()).toBe(false)
+      expect((wrapper.get('input[aria-label="Commit summary"]').element as HTMLInputElement).value).toBe('')
+    })
+
+    it('shows a refused commit under the message, which stays', async () => {
+      const source = new MockGitDataSource(undefined, undefined, { name: 'Ada', email: 'ada@example.com' })
+      source.commit = async () => {
+        throw new Error('The pre-commit hook refused the commit:\nlint failed')
+      }
+      const wrapper = await onStorefront(source)
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
+      await wrapper.get('input[aria-label="Commit summary"]').trigger('keydown', { key: 'Enter', ctrlKey: true })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="commit-failure"]').text()).toContain('lint failed')
+      expect((wrapper.get('input[aria-label="Commit summary"]').element as HTMLInputElement).value).toBe('Show the empty cart')
+      await wrapper.get('[data-testid="commit-failure"] button').trigger('click')
+      expect(wrapper.find('[data-testid="commit-failure"]').exists()).toBe(false)
+    })
+
+    it('cancels the questions, committing nothing', async () => {
+      const wrapper = await onStorefront()
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
+      await wrapper.get('[data-testid="commit-button"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('dialog[aria-labelledby="identity-title"]').findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Nothing was committed')
+    })
+
+    it('offers neither where the host doesn’t', async () => {
+      const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] } })
+      await flushPromises()
+      await buttonByText(wrapper, 'storefront-web').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="commit-button"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="stage-toggle"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toBe('Uncommitted changes')
+    })
   })
 
   it('checks out a branch and moves HEAD to it', async () => {

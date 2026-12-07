@@ -4,7 +4,9 @@ import type {
   CloneProgress,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   CreateBranchRequest,
   DeleteBranchRequest,
@@ -17,6 +19,7 @@ import type {
   FileDiff,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
   MergePreview,
   MergeRequest,
@@ -24,12 +27,23 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  StagingGroup,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
 
 /** The operations that change a repository; a host shows the buttons only for those it offers. */
-export type RepositoryOperation = 'checkout' | 'createBranch' | 'deleteBranch' | 'fetch' | 'pull' | 'push' | 'clone' | 'merge'
+export type RepositoryOperation =
+  | 'checkout'
+  | 'createBranch'
+  | 'deleteBranch'
+  | 'fetch'
+  | 'pull'
+  | 'push'
+  | 'clone'
+  | 'merge'
+  | 'stage'
+  | 'commit'
 
 export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
   'checkout',
@@ -40,6 +54,8 @@ export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
   'push',
   'clone',
   'merge',
+  'stage',
+  'commit',
 ]
 
 /**
@@ -67,10 +83,34 @@ export interface GitDataSource {
    */
   getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]>
   /**
-   * One uncommitted change against the last commit (against nothing, before the first commit): a file's hunks,
-   * an untracked folder's files, or a submodule's commits. Rejects a path getWorkingTreeFiles doesn't list now.
+   * One half of an uncommitted change, as its row in `group` shows it: what is staged, from the last commit (from
+   * nothing, before the first commit) to the index; or what isn't, from the index to the working tree (an
+   * untracked or conflicted path from the last commit). A file's hunks, an untracked folder's files, or a
+   * submodule's commits. Rejects a path getWorkingTreeFiles doesn't list now with that half.
    */
-  getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff>
+  getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff>
+  /**
+   * Stages each path, which getWorkingTreeFiles must list with changes not staged: all of a file's changes, an
+   * untracked folder whole (its files are then listed one by one), a submodule's checked-out commit. Rejects,
+   * staging nothing, a path it doesn't list that way.
+   */
+  stage(repoId: string, paths: string[]): Promise<OperationResult>
+  /**
+   * Unstages each path, which getWorkingTreeFiles must list with staged changes, leaving the working tree as it is.
+   * A staged move is unstaged whole, both of its paths. Rejects, unstaging nothing, a path it doesn't list that way.
+   */
+  unstage(repoId: string, paths: string[]): Promise<OperationResult>
+  /** Whether git knows the name and email to commit with, and what its config has for them. */
+  getCommitIdentity(repoId: string): Promise<IdentityCheck>
+  /** Saves the name and email in git's global config, for every repository. Rejects what `identityProblem` refuses. */
+  setCommitIdentity(repoId: string, identity: CommitIdentity): Promise<OperationResult>
+  /**
+   * Commits what is staged on the checked-out branch, running the repository's hooks and signing as the user's git
+   * config says. Rejects, committing nothing, a message with no summary, nothing staged, another branch checked out
+   * than `request.branch` (or none), a merge, rebase or the like left unfinished, no name or email, and whatever
+   * git or a hook refuses.
+   */
+  commit(repoId: string, request: CommitRequest): Promise<OperationResult>
   /**
    * Diff of two files, each in a listed repository (working tree or a branch; paths relative to the
    * repository) or picked on disk. Rejects an unknown repository, branch or picked file, and a

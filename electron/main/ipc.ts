@@ -6,12 +6,15 @@ import type {
   CheckoutOptions,
   CheckoutTarget,
   CloneRequest,
+  CommitIdentity,
+  CommitRequest,
   CompareSide,
   CreateBranchRequest,
   DeleteBranchRequest,
   ListedBranch,
   MergeRequest,
   MergeResolution,
+  StagingGroup,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
 import type { UpdateChecks } from './updates'
@@ -56,7 +59,14 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.GetCommitFiles, (repoId, hash) => source.getCommitFiles(text(repoId), text(hash)))
   handle(IpcChannel.GetFileDiff, (repoId, hash, path) => source.getFileDiff(text(repoId), text(hash), text(path)))
   handle(IpcChannel.GetWorkingTreeFiles, (repoId) => source.getWorkingTreeFiles(text(repoId)))
-  handle(IpcChannel.GetWorkingTreeDiff, (repoId, path) => source.getWorkingTreeDiff(text(repoId), text(path)))
+  handle(IpcChannel.GetWorkingTreeDiff, (repoId, path, group) =>
+    source.getWorkingTreeDiff(text(repoId), text(path), stagingGroup(group)),
+  )
+  handle(IpcChannel.Stage, (repoId, paths) => source.stage(text(repoId), texts(paths)))
+  handle(IpcChannel.Unstage, (repoId, paths) => source.unstage(text(repoId), texts(paths)))
+  handle(IpcChannel.GetCommitIdentity, (repoId) => source.getCommitIdentity(text(repoId)))
+  handle(IpcChannel.SetCommitIdentity, (repoId, identity) => source.setCommitIdentity(text(repoId), commitIdentity(identity)))
+  handle(IpcChannel.Commit, (repoId, request) => source.commit(text(repoId), commitRequest(request)))
   handle(IpcChannel.CompareFiles, (left, right) => source.compareFiles(compareSide(left), compareSide(right)))
   handle(IpcChannel.ChooseCompareFile, () => source.chooseCompareFile())
   handle(IpcChannel.ListBranchFiles, (repoId, branch) => source.listBranchFiles(text(repoId), text(branch)))
@@ -128,6 +138,31 @@ function cloneRequest(value: unknown): CloneRequest {
 function text(value: unknown): string {
   if (typeof value !== 'string') throw new Error(`Expected text, got ${typeof value}`)
   return value
+}
+
+/** A list of text: the paths to stage or unstage, which the source checks against what git lists. */
+function texts(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('Expected a list of paths')
+  return value.map(text)
+}
+
+function stagingGroup(value: unknown): StagingGroup {
+  if (value !== 'staged' && value !== 'unstaged') throw new Error('Expected "staged" or "unstaged"')
+  return value
+}
+
+/** Exactly a name and an email, as text; the source checks what they say. */
+function commitIdentity(value: unknown): CommitIdentity {
+  const identity = plainObject(value)
+  if (identity === null) throw new Error('Expected a name and an email: { name, email }')
+  return { name: text(identity['name']), email: text(identity['email']) }
+}
+
+/** Exactly a message and the branch it is for, as text. */
+function commitRequest(value: unknown): CommitRequest {
+  const request = plainObject(value)
+  if (request === null) throw new Error('Expected a commit: { message, branch }')
+  return { message: text(request['message']), branch: text(request['branch']) }
 }
 
 const NOT_A_CHECKOUT_TARGET = 'Expected a branch to check out: { local } or { remote }'

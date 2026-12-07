@@ -57,7 +57,7 @@ describe('registerIpcHandlers', () => {
     expect(await invoke(IpcChannel.GetHistory, 'inventory', 1e9)).toEqual({ ok: false, message: 'Expected a count from 1 to 1000000' })
     expect(await invoke(IpcChannel.GetFileDiff, 'inventory', '9f3a1c2')).toEqual({ ok: false, message: 'Expected text, got undefined' })
     expect(await invoke(IpcChannel.GetWorkingTreeFiles, ['inventory'])).toEqual({ ok: false, message: 'Expected text, got object' })
-    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'inventory', 7)).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'inventory', 7, 'staged')).toEqual({ ok: false, message: 'Expected text, got number' })
     expect(await invoke(IpcChannel.RemoveRepository, 7)).toEqual({ ok: false, message: 'Expected text, got number' })
   })
 
@@ -389,5 +389,61 @@ describe('registerIpcHandlers', () => {
     expect(await invoke(IpcChannel.Push, 7, 'main')).toEqual({ ok: false, message: 'Expected text, got number' })
     expect(await invoke(IpcChannel.Push, 'inventory', true)).toEqual({ ok: false, message: 'Expected text, got boolean' })
     expect(received).toEqual([])
+  })
+
+  it('gives each half of an uncommitted change its diff, stages and unstages, and commits', async () => {
+    const invoke = registeredHandlers()
+    const diff = { ok: true, value: { kind: 'hunks', hunks: expect.any(Array) } }
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'src/cart/CartDrawer.tsx', 'staged')).toEqual(diff)
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'src/cart/CartDrawer.tsx', 'unstaged')).toEqual(diff)
+    expect(await invoke(IpcChannel.Stage, 'storefront', ['src/styles/theme.css'])).toEqual({ ok: true, value: { message: 'Staged src/styles/theme.css' } })
+    expect(await invoke(IpcChannel.Unstage, 'storefront', ['src/styles/theme.css'])).toEqual({
+      ok: true,
+      value: { message: 'Unstaged src/styles/theme.css' },
+    })
+    expect(await invoke(IpcChannel.GetCommitIdentity, 'storefront')).toEqual({ ok: true, value: { ready: false, name: '', email: '' } })
+    expect(await invoke(IpcChannel.SetCommitIdentity, 'storefront', { name: 'Ada', email: 'ada@example.com' })).toMatchObject({ ok: true })
+    expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix the cart', branch: 'develop' })).toMatchObject({
+      ok: true,
+      value: { message: expect.stringContaining('to develop: Fix the cart') },
+    })
+  })
+
+  it('passes the source only well-formed paths, halves, identities and commits, rebuilt from their checked fields', async () => {
+    const received: unknown[][] = []
+    const source = new MockGitDataSource()
+    const record = async (...args: unknown[]) => (received.push(args), { message: 'done' })
+    source.getWorkingTreeDiff = async (...args: unknown[]) => (received.push(args), { kind: 'hunks', hunks: [] })
+    source.stage = record
+    source.unstage = record
+    source.setCommitIdentity = record
+    source.commit = record
+    const invoke = registeredHandlers(source)
+    const notAList = { ok: false, message: 'Expected a list of paths' }
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt')).toEqual({ ok: false, message: 'Expected "staged" or "unstaged"' })
+    expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt', 'both')).toEqual({ ok: false, message: 'Expected "staged" or "unstaged"' })
+    expect(await invoke(IpcChannel.Stage, 'storefront', 'a.txt')).toEqual(notAList)
+    expect(await invoke(IpcChannel.Unstage, 'storefront', { 0: 'a.txt' })).toEqual(notAList)
+    expect(await invoke(IpcChannel.Stage, 'storefront', ['a.txt', 7])).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.Unstage, 7, ['a.txt'])).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.GetCommitIdentity, null)).toEqual({ ok: false, message: 'Expected text, got object' })
+    expect(await invoke(IpcChannel.SetCommitIdentity, 'storefront', 'Ada')).toEqual({ ok: false, message: 'Expected a name and an email: { name, email }' })
+    expect(await invoke(IpcChannel.SetCommitIdentity, 'storefront', { name: 'Ada' })).toEqual({ ok: false, message: 'Expected text, got undefined' })
+    expect(await invoke(IpcChannel.Commit, 'storefront', null)).toEqual({ ok: false, message: 'Expected a commit: { message, branch }' })
+    expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 1 })).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(received).toEqual([])
+
+    await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt', 'staged')
+    await invoke(IpcChannel.Stage, 'storefront', ['a.txt', 'b/'])
+    await invoke(IpcChannel.Unstage, 'storefront', [])
+    await invoke(IpcChannel.SetCommitIdentity, 'storefront', { name: 'Ada', email: 'ada@example.com', extra: true })
+    await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 'develop', noVerify: true })
+    expect(received).toEqual([
+      ['storefront', 'a.txt', 'staged'],
+      ['storefront', ['a.txt', 'b/']],
+      ['storefront', []],
+      ['storefront', { name: 'Ada', email: 'ada@example.com' }],
+      ['storefront', { message: 'Fix', branch: 'develop' }],
+    ])
   })
 })

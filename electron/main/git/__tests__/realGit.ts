@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, vi } from 'vitest'
+import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,6 +11,7 @@ import {
   createMergeRepository,
   createRepositoryWithRemote,
   createScratchRepository,
+  createStagingRepository,
   originOf,
   removeFixtures,
   renameInFixture,
@@ -113,6 +114,24 @@ export const allFixtures = (): StoredRepository[] => [
 ]
 
 let mergeRepositories = 0
+let stagingRepositories = 0
+
+/**
+ * Points git's global config at a fresh, empty file of this test's own until it finishes: what the test saves
+ * there (a name and email for committing) reaches no other test.
+ */
+export async function useOwnGlobalConfig(): Promise<string> {
+  const own = join(fixtures.root, `global-${++ownGlobalConfigs}.gitconfig`)
+  await writeFile(own, '')
+  const previous = process.env['GIT_CONFIG_GLOBAL']
+  process.env['GIT_CONFIG_GLOBAL'] = own
+  onTestFinished(() => {
+    process.env['GIT_CONFIG_GLOBAL'] = previous
+  })
+  return own
+}
+
+let ownGlobalConfigs = 0
 
 /** What the GitDataSource contract is run on: the fixture repositories, and fresh ones for the rules that change them. */
 export const realGitSubjects: ContractSubjects = {
@@ -142,6 +161,12 @@ export const realGitSubjects: ContractSubjects = {
       upToDate: 'feature/old',
       fastForward: async () => 'feature/ahead',
     }
+  },
+  staging: async ({ identity }) => {
+    // Without an identity, the contract saves one in the global config.
+    if (!identity) await useOwnGlobalConfig()
+    const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
+    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main' }
   },
 }
 

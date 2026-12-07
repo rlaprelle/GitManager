@@ -130,7 +130,8 @@ async function planMerge(folder: string, branches: BranchLists, branch: string):
   }
 }
 
-async function checkedOutBranch(folder: string): Promise<string | null> {
+/** The checked-out branch, read as a full ref; null when HEAD is detached. */
+export async function checkedOutBranch(folder: string): Promise<string | null> {
   return branchNamedBy(await git(folder, ['symbolic-ref', '--quiet', 'HEAD'], [1]))
 }
 

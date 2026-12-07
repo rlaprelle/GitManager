@@ -9,8 +9,11 @@ useBrowserApp()
 test.describe('uncommitted changes', () => {
   const commits = (page: Page) => page.getByRole('listbox', { name: 'Commits' })
   const row = (page: Page) => commits(page).getByTestId('uncommitted-row')
-  const changedFiles = (page: Page) => page.getByRole('listbox', { name: 'Changed files' })
-  const fileRow = (page: Page, name: RegExp) => changedFiles(page).getByRole('option', { name })
+  const staged = (page: Page) => page.getByRole('listbox', { name: 'Staged files' })
+  const notStaged = (page: Page) => page.getByRole('listbox', { name: 'Files not staged' })
+  /** Every row of the two groups: a partly staged file is in each. */
+  const allRows = (page: Page) => page.getByRole('option').filter({ has: page.getByTestId('stage-toggle') })
+  const fileRow = (page: Page, name: RegExp) => notStaged(page).getByRole('option', { name })
   const details = (page: Page) => diffViewer(page).getByTestId('uncommitted-details')
 
   test.beforeEach(async ({ page }) => {
@@ -26,31 +29,38 @@ test.describe('uncommitted changes', () => {
     await expect(row(page)).toHaveText(/^Uncommitted changes\s*7 files\s*Not committed yet$/)
 
     await expect(details(page).getByRole('heading', { level: 2 })).toHaveText('Uncommitted changes')
-    await expect(details(page)).toContainText('7 files changed on develop since its last commit')
+    await expect(details(page).getByRole('button', { name: 'Commit 2 files to develop' })).toBeVisible()
     await expect(diffViewer(page).getByTestId('commit-details')).toHaveCount(0)
     await expect(diffViewer(page).getByTestId('commit-hash')).toHaveCount(0)
   })
 
-  test('lists each change once, marked by how much is staged and what kind of path it is', async ({ page }) => {
-    await expect(changedFiles(page).getByRole('option')).toHaveCount(7)
+  test('lists what is staged and what isn’t, a partly staged file in both, marked by what kind of path it is', async ({ page }) => {
+    await expect(staged(page).getByRole('option')).toHaveCount(2)
+    await expect(notStaged(page).getByRole('option')).toHaveCount(6)
     const marks = (name: RegExp) => fileRow(page, name).getByTestId('change-mark')
     await expect(marks(/CartDrawer\.tsx/)).toHaveText(['partly staged'])
-    await expect(marks(/useCart\.ts/)).toHaveText(['staged'])
-    await expect(fileRow(page, /useCart\.ts/)).toContainText('renamed from useBasket.ts')
+    await expect(staged(page).getByRole('option', { name: /CartDrawer\.tsx/ }).getByTestId('change-mark')).toHaveText(['partly staged'])
+    await expect(staged(page).getByRole('option', { name: /useCart\.ts/ })).toContainText('renamed from useBasket.ts')
     await expect(marks(/theme\.css/)).toHaveCount(0)
     await expect(marks(/design-tokens/)).toHaveText(['submodule'])
     await expect(marks(/checkout\//)).toHaveText(['untracked'])
     await expect(fileRow(page, /\.env\.example/)).toContainText('?')
   })
 
-  test('a change’s diff shows in both views, against the last commit', async ({ page }) => {
+  test('each half of a change has its diff in both views: the staged one against the last commit, the rest against it', async ({ page }) => {
+    await expect(staged(page).getByRole('option').first()).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('unified-diff')).toContainText('return <EmptyCart onClose={onClose} />')
 
     await diffViewer(page).getByRole('button', { name: 'Simple diff' }).click()
     const diff = page.getByTestId('side-by-side-diff')
     await expect(diff.getByTestId('left-label')).toHaveText('CartDrawer.tsx @ HEAD')
-    await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (working tree)')
+    await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (staged)')
     await expect(diff.locator('[data-side="right"][data-cell="add"]').first()).toContainText('<EmptyCart onClose={onClose} />')
+
+    await fileRow(page, /CartDrawer\.tsx/).click()
+    await expect(diff.getByTestId('left-label')).toHaveText('CartDrawer.tsx (staged)')
+    await expect(diff.getByTestId('right-label')).toHaveText('CartDrawer.tsx (working tree)')
+    await expect(diff.locator('[data-side="right"][data-cell="add"]')).toHaveText(['    <Drawer open={open} onClose={onClose} title="Your cart">'])
   })
 
   test('an untracked folder lists its files, and a submodule shows its two commits', async ({ page }) => {
@@ -80,7 +90,7 @@ test.describe('uncommitted changes', () => {
     await page.keyboard.press('ArrowUp')
     await expect(row(page)).toBeFocused()
     await expect(row(page)).toHaveAttribute('aria-selected', 'true')
-    await expect(changedFiles(page).getByRole('option')).toHaveCount(7)
+    await expect(allRows(page)).toHaveCount(8)
   })
 
   test('at the smallest desktop size the row, its files and the diff fit without page scroll', async ({ page }) => {

@@ -68,6 +68,11 @@ export interface RunGitOptions {
    * MAX_GIT_OUTPUT_BYTES unless given: tests give a small one rather than make git write 64 MB.
    */
   maxOutputBytes?: number
+  /**
+   * Written to git's standard input, which is then closed: a commit message for `-F -`, or paths for
+   * `--pathspec-from-file=-`, which no command line could be too long for.
+   */
+  input?: string
 }
 
 /** How a command that talks to a remote runs: where git and ssh ask for sign-in, and when a stalled transfer fails. */
@@ -139,6 +144,7 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
       },
     )
     if (options.onStderr) child.stderr?.on('data', (chunk: string) => options.onStderr!(chunk))
+    if (options.input !== undefined) writeInput(child, options.input)
     const stopAndSettle = () => {
       stopping.stop(child)
       settleWhenStopped(child, stopping.exitWaitMs, reject)
@@ -147,6 +153,17 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
     else options.signal?.addEventListener('abort', stopAndSettle, { once: true })
   })
 }
+
+/**
+ * Hands git its input and closes it. Git may exit without reading it all (a command that fails first): the pipe's
+ * error then says only that, and the call settles with git's own result.
+ */
+function writeInput(child: ChildProcess, input: string): void {
+  child.stdin?.on('error', ignoreClosedInput)
+  child.stdin?.end(input)
+}
+
+function ignoreClosedInput(): void {}
 
 /**
  * Rejects an aborted call once git itself has exited, letting go of its pipes so that nothing it started

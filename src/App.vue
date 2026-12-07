@@ -25,7 +25,8 @@ import PaneDivider from '@/components/PaneDivider.vue'
 import RepositoryList from '@/components/RepositoryList.vue'
 import StatusBar from '@/components/StatusBar.vue'
 import ToastStack from '@/components/ToastStack.vue'
-import DiffPanel from '@/components/diff/DiffPanel.vue'
+import DiffPanel, { type UncommittedView } from '@/components/diff/DiffPanel.vue'
+import IdentityDialog from '@/components/IdentityDialog.vue'
 import BranchFileDialog from '@/components/diff/BranchFileDialog.vue'
 
 const props = withDefaults(
@@ -173,6 +174,18 @@ const {
   discardMerge,
   confirmDiscardMerge,
   cancelDiscardMerge,
+  commitDraft,
+  setCommitDraft,
+  commitButton,
+  commitFailure,
+  dismissCommitFailure,
+  moveToOtherGroup,
+  stageAll,
+  unstageAll,
+  commitStaged,
+  identityQuestion,
+  saveIdentity,
+  cancelIdentity,
   toasts,
   dismissToast,
   // The data source is a service, not state: unwrap it in case a parent passed it in reactive props.
@@ -188,9 +201,19 @@ const uncommittedRow = computed(() =>
   hasUncommitted.value ? { count: repository.value!.changedFileCount, lane: uncommittedLane(commits.value, currentBranch.value) } : null,
 )
 
-/** What the diff area heads the uncommitted changes with, while their row is selected. */
-const uncommittedHeader = computed(() =>
-  uncommittedSelected.value ? { count: repository.value?.changedFileCount ?? 0, head: headLabel.value } : null,
+/** What the diff area needs for the uncommitted changes while their row is selected: the commit being written. */
+const uncommittedView = computed<UncommittedView | null>(() =>
+  uncommittedSelected.value
+    ? {
+        draft: commitDraft.value,
+        button: commitButton.value,
+        failure: commitFailure.value,
+        committing: runningOperation.value === 'commit',
+        busy: operationRunning.value,
+        canStage: props.operations.includes('stage'),
+        canCommit: props.operations.includes('commit'),
+      }
+    : null,
 )
 
 /** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
@@ -403,7 +426,7 @@ onUnmounted(() => {
             :class="paneSizes.diff !== null && sizedDiff"
             :file-list-sized="paneSizes.fileList !== null"
             :commit="commit"
-            :uncommitted="uncommittedHeader"
+            :uncommitted="uncommittedView"
             :file-diff="fileDiff"
             :details="commitDetails"
             :now="now"
@@ -435,6 +458,12 @@ onUnmounted(() => {
             @swap="swapComparePaths"
             @resize-file-list="setPaneSize('fileList', $event)"
             @reset-file-list="resetPaneSize('fileList')"
+            @toggle-staging="moveToOtherGroup"
+            @stage-all="stageAll"
+            @unstage-all="unstageAll"
+            @commit-draft="setCommitDraft"
+            @commit="commitStaged"
+            @dismiss-commit-failure="dismissCommitFailure"
           />
         </main>
       </div>
@@ -476,6 +505,13 @@ onUnmounted(() => {
         :selected-commit="commit?.hash ?? null"
         @create="createBranch"
         @close="closeNewBranchDialog"
+      />
+
+      <IdentityDialog
+        :question="identityQuestion"
+        :saving="runningOperation === 'commit'"
+        @save="saveIdentity"
+        @cancel="cancelIdentity"
       />
 
       <MergeDialog

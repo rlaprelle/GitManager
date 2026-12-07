@@ -25,12 +25,16 @@ import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
+import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
+import { isWorkingTreeChange } from '@/lib/workingTree'
+import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
 import { type LatestLoad, latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useMergeFlow } from './mergeFlow'
 import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
+import { type RowChoice, useStagingFlow } from './stagingFlow'
 
 export type DiffMode = 'git' | 'simple'
 
@@ -66,6 +70,8 @@ export interface GitManagerOptions {
   canMerge?: boolean
   /** Where Copy puts a hash; the browser's clipboard unless a test says otherwise. */
   clipboard?: ClipboardLike
+  /** Where half-written commit messages are kept across restarts; localStorage unless a test says otherwise. */
+  commitDrafts?: CommitDrafts
 }
 
 /** The part of the browser's clipboard the app uses. */
@@ -195,7 +201,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    */
   const hasUncommitted = computed(() => Boolean(repository.value?.changedFileCount))
 
-  const files = computed(() => filesLoad.value.value)
+  /** The uncommitted changes, each path once, while their row is selected; empty otherwise. */
+  const workingTreeChanges = computed(() => (uncommittedSelected.value ? filesLoad.value.value.filter(isWorkingTreeChange) : []))
+
+  /** The uncommitted changes as their list shows them, staged rows first; empty unless their row is selected. */
+  const uncommittedRows = computed<StagingRow[]>(() => stagingRows(workingTreeChanges.value))
+
+  /**
+   * The rows of the file list: the selected commit's files, or the uncommitted changes' rows (a partly staged
+   * file twice, once in each group). `selectedFileIndex` is a place among these.
+   */
+  const files = computed<FileChange[]>(() => (uncommittedSelected.value ? uncommittedRows.value : filesLoad.value.value))
 
   const file = computed<FileChange | undefined>(() => {
     const list = files.value
@@ -318,6 +334,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     deleting.resetDelete()
     resetNewBranchDialog()
     merging.resetMerge()
+    staging.resetStaging()
     historyLimit.value = HISTORY_LIMIT
     parents.resetParentSearch()
     // A repository with uncommitted changes opens on them. They don't need the history, so they are read beside
@@ -412,8 +429,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * read. With none left (they were committed or discarded since the count), the newest commit is shown instead.
    */
   async function showReadWorkingTree(repo: Repository): Promise<void> {
-    agreeOnCount(repo.id, files.value.length)
-    if (files.value.length === 0) return showNewestCommit()
+    agreeOnCount(repo.id, workingTreeChanges.value.length)
+    if (workingTreeChanges.value.length === 0) return showNewestCommit()
     await openFile()
   }
 
@@ -433,9 +450,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     await start(diffLoad, restMs, diffReader(repo, shown, changed), reportDiffFailure)
   }
 
-  /** Reads one file's diff: an uncommitted change's against the last commit, or a commit's file's against its parent. */
+  /** Reads one file's diff: the half of an uncommitted change its row is in, or a commit's file's against its parent. */
   function diffReader(repo: Repository, shown: Commit | typeof UNCOMMITTED, changed: FileChange): () => Promise<FileDiff> {
-    if (shown === UNCOMMITTED) return () => source.getWorkingTreeDiff(repo.id, changed.path)
+    if (shown === UNCOMMITTED) return () => source.getWorkingTreeDiff(repo.id, changed.path, (changed as StagingRow).group)
     return async () => ({ kind: 'hunks', hunks: await source.getFileDiff(repo.id, shown.hash, changed.path) })
   }
 
@@ -1030,6 +1047,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     }, repositoryWithId(id))
     if (!removed) return
     merging.forgetSavedMerge(id)
+    staging.forgetCommitDraft(id)
     repositories.value = repositories.value.filter((repo) => repo.id !== id)
     if (wasOpen) await openFirstRepositoryOrClose()
   }
@@ -1139,26 +1157,30 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /**
    * Unlike a commit, the uncommitted changes change outside the app: their files and the file on screen are
-   * read again, kept on screen meanwhile, and the file stays selected while it is still changed. The file is
-   * the one selected when they arrive, in the list that stayed on screen, so a click made meanwhile is kept.
+   * read again, kept on screen meanwhile, and the row stays selected, by its group and path, while it is still
+   * there (`choose` may pick another: the row after one moved to the other group). The row is the one selected
+   * when they arrive, in the list that stayed on screen, so a click made meanwhile is kept.
    */
-  async function rereadUncommitted(repoId: string): Promise<void> {
+  async function rereadUncommitted(repoId: string, choose: RowChoice = keptRow, diff: 'wait' | 'after' = 'wait'): Promise<void> {
     if (!hasUncommitted.value) return showNewestCommit()
-    const shown = files.value
+    const shown = uncommittedRows.value
     const loaded = await filesLoad.refresh(() => source.getWorkingTreeFiles(repoId), reportFailure('uncommitted changes'))
     const repo = repository.value
     if (!loaded || !uncommittedSelected.value || repo?.id !== repoId) return
-    const keepPath = shown[selectedFileIndex.value]?.path
-    agreeOnCount(repoId, files.value.length)
-    if (files.value.length === 0) return showNewestCommit()
-    const kept = files.value.findIndex((candidate) => candidate.path === keepPath)
-    // The file has gone: the first one is opened as a click would open it, so a large diff is summarised again.
-    if (kept < 0) {
-      selectedFileIndex.value = 0
-      return openFile()
-    }
-    selectedFileIndex.value = kept
-    await diffLoad.refresh(() => source.getWorkingTreeDiff(repoId, files.value[kept]!.path), reportDiffFailure)
+    const shownRow = shown[selectedFileIndex.value]
+    agreeOnCount(repoId, workingTreeChanges.value.length)
+    if (workingTreeChanges.value.length === 0) return showNewestCommit()
+    const rows = uncommittedRows.value
+    const chosen = Math.min(choose(rows, shownRow && keyOf(shownRow)), rows.length - 1)
+    selectedFileIndex.value = chosen
+    const row = rows[chosen]!
+    // Another row (the selected one has gone, or moved): opened as a click would open it, so a large diff is
+    // summarised again. The same row: its diff read again, kept on screen meanwhile.
+    const reading =
+      row.group !== shownRow?.group || row.path !== shownRow.path
+        ? openFile()
+        : diffLoad.refresh(() => source.getWorkingTreeDiff(repoId, row.path, row.group), reportDiffFailure)
+    if (diff === 'wait') await reading
   }
 
   /**
@@ -1259,6 +1281,24 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     showHistoryUpTo,
   })
 
+  // ---- staging and committing (see stagingFlow.ts) ----
+
+  const staging = useStagingFlow({
+    source,
+    report,
+    repository,
+    rows: uncommittedRows,
+    unfinished: unfinishedLoad.value,
+    runOperation,
+    refreshFinished: () => refreshInFlight,
+    reload,
+    // Staging is done once the rows are read again: the diff of the row selected then follows, and a key pressed
+    // meanwhile (Enter on the next row) is a staging of its own rather than one refused for this one.
+    rereadUncommitted: (repoId, choose) => rereadUncommitted(repoId, choose, 'after'),
+    composerShown: (repo) => uncommittedSelected.value && repository.value?.id === repo.id,
+    drafts: options.commitDrafts,
+  })
+
   // ---- deleting branches (see deleteFlow.ts) ----
 
   const deleting = useDeleteFlow({
@@ -1277,6 +1317,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   return {
     ...merging,
     ...deleting,
+    ...staging,
     ...parents,
     toasts,
     dismissToast,
@@ -1324,6 +1365,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     commit,
     hasUncommitted,
     files,
+    uncommittedRows,
     file,
     fileDiff,
     currentBranch,

@@ -24,6 +24,20 @@ export interface FileChange {
 /** How much of a change is staged (in the index, ready to commit): none of it, all of it, or some of it. */
 export type StagedState = 'none' | 'all' | 'part'
 
+/** The two groups the uncommitted changes are listed in: what is staged (ready to commit), and what isn't. */
+export type StagingGroup = 'staged' | 'unstaged'
+
+/**
+ * One half of an uncommitted change: what is staged (the last commit to the index) or what isn't (the index to
+ * the working tree). Each half has its own status: a file added and staged, then edited, is added in the first
+ * and modified in the second.
+ */
+export interface ChangeHalf {
+  status: FileStatus
+  /** Where a renamed half ('R') was before; absent for every other status. */
+  oldPath?: string
+}
+
 /**
  * One row of the uncommitted changes: a path that differs from the last commit, listed once however much of
  * it is staged. `status` and `oldPath` are as a commit's, measured from the last commit to the working tree.
@@ -36,7 +50,15 @@ export interface WorkingTreeChange extends FileChange {
   kind: 'file' | 'folder' | 'submodule'
   /** Git doesn't know the path yet: it is in no commit and not staged. */
   untracked: boolean
+  /** Agrees with the two halves: 'all' with only a staged half, 'part' with both, 'none' with only an unstaged one. */
   staged: StagedState
+  /** What is staged, the last commit to the index; null when none of it is. */
+  stagedHalf: ChangeHalf | null
+  /**
+   * What isn't staged, the index to the working tree; null when all of it is. An untracked path, and a conflicted
+   * one (whose index holds the conflict, not a version), are this half whole, measured from the last commit.
+   */
+  unstagedHalf: ChangeHalf | null
   /** Left with conflicts by a merge, rebase, cherry-pick or the like that isn't finished. */
   conflicted: boolean
 }
@@ -338,6 +360,28 @@ export interface CloneProgress {
 export type CompareSide =
   | { kind: 'repository'; repoId: string; branch: string | null; path: string }
   | { kind: 'file'; fileId: string }
+
+/** A commit to make of what is staged. */
+export interface CommitRequest {
+  /** The whole message: the summary, then a blank line and the description when there is one. */
+  message: string
+  /** The checked-out branch the user saw: the commit is refused if another is checked out by then. */
+  branch: string
+}
+
+/** Who git records as a commit's author and committer: `user.name` and `user.email`. */
+export interface CommitIdentity {
+  name: string
+  email: string
+}
+
+/**
+ * Whether git knows who is committing. `name` and `email` are what git's config has ('' where it has nothing),
+ * to start the questions from when it doesn't.
+ */
+export interface IdentityCheck extends CommitIdentity {
+  ready: boolean
+}
 
 /** A file picked on disk for comparing: its id for compareFiles, and its path to show. */
 export interface PickedFile {

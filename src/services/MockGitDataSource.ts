@@ -25,6 +25,16 @@ import {
 } from '@/lib/remoteOperations'
 import { untrackedOn } from '@/lib/tracking'
 import { noUncommittedChanges } from '@/lib/workingTree'
+import { stagedMessage, unstagedMessage } from '@/lib/staging'
+import {
+  EMPTY_SUMMARY,
+  IDENTITY_MISSING,
+  branchChangedSince,
+  committedMessage,
+  identityProblem,
+  identitySavedMessage,
+  subjectOf,
+} from '@/lib/commit'
 import { layoutLanes, primaryBranchTip } from '@/lib/laneLayout'
 import type {
   AddRepositoryResult,
@@ -36,7 +46,9 @@ import type {
   BranchStart,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -46,6 +58,7 @@ import type {
   FileDiff,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
   LocalBranch,
   LocalCopy,
@@ -58,11 +71,13 @@ import type {
   RemoteBranch,
   Repository,
   Signature,
+  StagingGroup,
   TrackedBranch,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
+import { commitSample, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
 const SAMPLE_REMOTE = 'origin'
@@ -100,6 +115,11 @@ export class MockGitDataSource implements GitDataSource {
     private readonly repositories: SampleRepository[] = structuredClone(sampleRepositories),
     /** How long each step of a pretend clone takes: long enough to see, and to cancel. Tests pass 0. */
     private readonly cloneStepMs = 150,
+    /**
+     * Who commits, as git's global config would say. None at first, as on a new installation, so that the first
+     * commit asks: the samples have no config of their own.
+     */
+    private identity: CommitIdentity | null = null,
   ) {}
 
   /** The folder chooseCloneFolder "picked"; null until it is called. */
@@ -111,6 +131,8 @@ export class MockGitDataSource implements GitDataSource {
   private clones = 0
 
   private merges = 0
+
+  private commitsMade = 0
 
   async listRepositories(): Promise<Repository[]> {
     return this.listed().map(summaryOf)
@@ -198,29 +220,85 @@ export class MockGitDataSource implements GitDataSource {
   }
 
   async getCommitDetails(repoId: string, hash: string): Promise<CommitDetails> {
-    const { message, author, date, email, body, committer, parents } = this.commit(repoId, hash)
+    const { message, author, date, email, body, committer, parents } = this.sampleCommit(repoId, hash)
     const written: Signature = { name: author, email: email ?? sampleEmail(author), date }
     return structuredClone({ hash, subject: message, body: body ?? '', author: written, committer: committer ?? written, parents })
   }
 
   async getCommitFiles(repoId: string, hash: string): Promise<FileChange[]> {
-    return this.commit(repoId, hash).files.map(({ path, status }) => ({ path, status }))
+    return this.sampleCommit(repoId, hash).files.map(({ path, status }) => ({ path, status }))
   }
 
   async getFileDiff(repoId: string, hash: string, path: string): Promise<Hunk[]> {
-    const file = this.commit(repoId, hash).files.find((candidate) => candidate.path === path)
+    const file = this.sampleCommit(repoId, hash).files.find((candidate) => candidate.path === path)
     if (!file) throw new Error(`${path} is not changed in ${hash}`)
     return structuredClone(file.hunks)
   }
 
   async getWorkingTreeFiles(repoId: string): Promise<WorkingTreeChange[]> {
-    return this.repository(repoId).workingTree.map(({ diff: _diff, ...change }) => structuredClone(change))
+    return this.repository(repoId).workingTree.map(
+      ({ diff: _diff, stagedDiff: _staged, unstagedDiff: _unstaged, folderFiles: _files, ...change }) => structuredClone(change),
+    )
   }
 
-  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
+  async getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff> {
     const change = this.repository(repoId).workingTree.find((candidate) => candidate.path === path)
     if (!change) throw new Error(noUncommittedChanges(path))
-    return structuredClone(change.diff)
+    return sampleDiffOf(change, group)
+  }
+
+  async stage(repoId: string, paths: string[]): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    repo.workingTree = stageSample(repo.workingTree, paths)
+    return { message: stagedMessage(paths) }
+  }
+
+  async unstage(repoId: string, paths: string[]): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    repo.workingTree = unstageSample(repo.workingTree, paths)
+    return { message: unstagedMessage(paths) }
+  }
+
+  async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
+    this.repository(repoId)
+    return { ready: this.identity !== null, name: this.identity?.name ?? '', email: this.identity?.email ?? '' }
+  }
+
+  async setCommitIdentity(repoId: string, identity: CommitIdentity): Promise<OperationResult> {
+    this.repository(repoId)
+    const problem = identityProblem(identity)
+    if (problem) throw new Error(problem)
+    this.identity = { name: identity.name.trim(), email: identity.email.trim() }
+    return { message: identitySavedMessage(identity) }
+  }
+
+  /** A new commit at the top of the sample history, on the checked-out branch, of what is staged. */
+  async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
+    if (repo.currentBranch !== request.branch) throw new Error(branchChangedSince(request.branch, repo.currentBranch))
+    const subject = subjectOf(request.message)
+    if (!subject) throw new Error(EMPTY_SUMMARY)
+    const { files, left } = commitSample(repo.workingTree)
+    if (!this.identity) throw new Error(IDENTITY_MISSING)
+    const local = this.localBranch(repo, repo.currentBranch)
+    const hash = `cc${String(++this.commitsMade).padStart(5, '0')}`
+    repo.commits.unshift({
+      hash,
+      message: subject,
+      body: request.message.trim().slice(subject.length).trim(),
+      author: this.identity.name,
+      email: this.identity.email,
+      date: new Date().toISOString(),
+      refs: [],
+      parents: [local.tipHash],
+      files,
+    })
+    repo.workingTree = left
+    local.tipHash = hash
+    if (local.upstream && !local.upstream.gone) local.ahead += 1
+    moveLabel(repo, local.name, hash)
+    return { message: committedMessage(hash, local.name, request.message) }
   }
 
   /**
@@ -453,7 +531,7 @@ export class MockGitDataSource implements GitDataSource {
     return repo
   }
 
-  private commit(repoId: string, hash: string): SampleCommit {
+  private sampleCommit(repoId: string, hash: string): SampleCommit {
     const commit = this.repository(repoId).commits.find((candidate) => candidate.hash === hash)
     if (!commit) throw new Error(`Unknown commit: ${hash}`)
     return commit

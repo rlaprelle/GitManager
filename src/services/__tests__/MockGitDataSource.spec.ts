@@ -35,6 +35,12 @@ describeGitDataSourceContract('MockGitDataSource', {
       },
     }
   },
+  // storefront-web has one uncommitted change of each kind, some staged, on develop.
+  staging: async ({ identity }) => ({
+    source: new MockGitDataSource(undefined, 0, identity ? { name: 'Sam Rivera', email: 'sam@example.com' } : null),
+    repoId: 'storefront',
+    branch: 'develop',
+  }),
 })
 
 /** A source on its own copy of the samples, with inventory-service (the first) changed "outside the app". */

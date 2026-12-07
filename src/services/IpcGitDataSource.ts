@@ -9,7 +9,9 @@ import type {
   CloneProgress,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -19,6 +21,7 @@ import type {
   FileDiff,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
   MergePreview,
   MergeRequest,
@@ -26,6 +29,7 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  StagingGroup,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
@@ -70,8 +74,30 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.getWorkingTreeFiles(repoId)
   }
 
-  getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
-    return this.git.getWorkingTreeDiff(repoId, path)
+  getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff> {
+    return this.git.getWorkingTreeDiff(repoId, path, group)
+  }
+
+  /** A plain copy: the composable may hold the paths in a ref, whose proxy IPC can't clone. */
+  stage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return this.git.stage(repoId, [...paths])
+  }
+
+  unstage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return this.git.unstage(repoId, [...paths])
+  }
+
+  getCommitIdentity(repoId: string): Promise<IdentityCheck> {
+    return this.git.getCommitIdentity(repoId)
+  }
+
+  /** Plain copies here too: the questions keep what is typed in refs. */
+  setCommitIdentity(repoId: string, { name, email }: CommitIdentity): Promise<OperationResult> {
+    return this.git.setCommitIdentity(repoId, { name, email })
+  }
+
+  commit(repoId: string, { message, branch }: CommitRequest): Promise<OperationResult> {
+    return this.git.commit(repoId, { message, branch })
   }
 
   /** Plain copies: the composable keeps the sides in refs, whose proxies IPC can't clone. */
