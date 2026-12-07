@@ -111,6 +111,18 @@ describe('choosing the tests a change can affect', () => {
     expect(choose('electron/main/git/__tests__/fixtures.ts')).toMatchObject({ unit: { kind: 'changed' }, browser: { kind: 'none' }, desktop: { kind: 'all' } })
   })
 
+  it('runs the unit tests of a desktop-suite helper that has some, beside the whole desktop suite', () => {
+    expect(choose('e2e-electron/support/machineLock.ts')).toMatchObject({ unit: { kind: 'changed' }, browser: { kind: 'none' }, desktop: { kind: 'all' } })
+  })
+
+  it('runs only unit tests for a desktop-suite helper’s own unit test, which no acceptance test imports', () => {
+    expect(choose('e2e-electron/support/__tests__/machineLock.spec.ts')).toMatchObject({
+      unit: { kind: 'changed' },
+      browser: { kind: 'none' },
+      desktop: { kind: 'none' },
+    })
+  })
+
   // startApp.spec reads electron-builder.yml and ico.spec the committed icon: read, not imported, so
   // `vitest --changed` can't find them from the import graph.
   it('runs every unit test for a file some unit test reads rather than imports', () => {
