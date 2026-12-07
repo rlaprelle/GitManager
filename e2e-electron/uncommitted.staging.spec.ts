@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { commitInFixture, createScratchRepository, createStagingRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
-import { commitHeading, diffViewer, fixtures, launch, status, useDesktopApp, window } from './support/desktopApp'
+import { app, commitHeading, diffViewer, fixtures, launch, status, useDesktopApp, window } from './support/desktopApp'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with the installed git.
 // This file: staging the uncommitted changes and committing them, part of the uncommitted area.
@@ -102,6 +102,37 @@ test.describe('staging and committing', () => {
 
     await failure.getByRole('button', { name: 'Dismiss' }).click()
     await expect(failure).toHaveCount(0)
+  })
+
+  test('at the smallest window, a long refusal scrolls to its last line, with Dismiss in view', async () => {
+    const repo = await createStagingRepository(fixtures, 'e2e-long-refusal', { identity: true })
+    // More lines than the refusal keeps: it keeps the last, where a hook's verdict is.
+    const hook = ['#!/bin/sh', 'i=1', 'while [ $i -le 30 ]; do echo "check $i failed" >&2; i=$((i+1)); done', 'exit 1', ''].join('\n')
+    await writeFile(join(repo, '.git', 'hooks', 'pre-commit'), hook, { mode: 0o755 })
+    await launch([{ id: 'long', path: repo }])
+    await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1024, 640))
+    await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(1024)
+
+    await summary().fill('Never committed')
+    await diffViewer().getByRole('button', { name: 'Description' }).click()
+    await summary().press('Control+Enter')
+    const failure = diffViewer().getByTestId('commit-failure')
+    await expect(failure).toContainText('check 30 failed')
+    await expect(failure.getByRole('button', { name: 'Dismiss' })).toBeInViewport({ ratio: 1 })
+    // The text is wholly inside what is on screen, and scrolled to its end shows the last line there.
+    const text = failure.locator('p')
+    await expect(text).toBeInViewport({ ratio: 1 })
+    const lastLine = await text.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      const range = document.createRange()
+      const node = element.firstChild!
+      range.setStart(node, node.textContent!.lastIndexOf('check 30 failed'))
+      range.setEnd(node, node.textContent!.length)
+      const line = range.getBoundingClientRect()
+      const box = element.getBoundingClientRect()
+      return { inside: line.top >= box.top && line.bottom <= box.bottom + 0.5, onScreen: line.bottom <= globalThis.innerHeight }
+    })
+    expect(lastLine).toEqual({ inside: true, onScreen: true })
   })
 
   test('asks who is committing when git doesn’t know, and saves the answer in the global config', async () => {
