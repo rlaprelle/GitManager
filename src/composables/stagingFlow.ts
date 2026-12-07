@@ -1,9 +1,20 @@
 import { type ComputedRef, type Ref, computed, ref } from 'vue'
-import { type CommitButton, IDENTITY_MISSING, commitButtonFor, commitMessageOf, identityProblem } from '@/lib/commit'
+import {
+  type CommitButton,
+  IDENTITY_MISSING,
+  amendAvailability,
+  commitButtonFor,
+  commitMessageOf,
+  draftOfMessage,
+  identityProblem,
+  pushedAmendWarning,
+} from '@/lib/commit'
 import { errorMessage } from '@/lib/errorMessage'
+import { shortHash } from '@/lib/format'
+import type { ButtonState } from '@/lib/remoteButtons'
 import { type StagingKey, type StagingRow, groupCount, keptRow, pathsToStageAll, pathsToUnstageAll, rowAfterMove } from '@/lib/staging'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
-import type { CommitIdentity, Repository, UnfinishedOperation } from '@/types/git'
+import type { AmendPreview, CommitIdentity, LocalBranch, Repository, UnfinishedOperation } from '@/types/git'
 import { type CommitDraft, type CommitDrafts, EMPTY_DRAFT, commitDrafts } from './commitDrafts'
 import type { Reporter } from './reporter'
 
@@ -18,6 +29,8 @@ export interface StagingFlowHost {
   /** The uncommitted changes' rows while their row of the history is selected; empty otherwise. */
   rows: ComputedRef<StagingRow[]>
   unfinished: Ref<UnfinishedOperation | null>
+  /** The checked-out branch as the branch list has it: null when it isn't listed (no commit yet), undefined while unknown. */
+  checkedOut: ComputedRef<LocalBranch | null | undefined>
   runOperation(name: RepositoryOperation, progress: string, work: (repo: Repository) => Promise<void>): Promise<void>
   /** Resolves when a refresh already running has finished, so what it read can't land after the change. */
   refreshFinished(): Promise<void> | null
@@ -30,6 +43,10 @@ export interface StagingFlowHost {
   rereadUncommitted(repoId: string, choose: RowChoice): Promise<void>
   /** The Uncommitted changes row is selected in this repository, so the message box is on screen. */
   composerShown(repo: Repository): boolean
+  /** Selects the Uncommitted changes row, which amend mode shows even when nothing has changed. */
+  openUncommittedRow(): Promise<void>
+  /** Amend mode has ended: with nothing changed, the Uncommitted changes row goes, and the newest commit is shown. */
+  amendEnded(): Promise<void>
   drafts?: CommitDrafts
 }
 
@@ -37,6 +54,13 @@ export interface StagingFlowHost {
 export interface CommitFailure {
   repoId: string
   reason: string
+}
+
+/** Amend mode, in one repository: the commit it makes again, and the message being written for it. */
+export interface AmendMode {
+  repoId: string
+  preview: AmendPreview
+  draft: CommitDraft
 }
 
 /** The questions asked when git doesn't know who is committing, started from what its config has. */
@@ -58,12 +82,41 @@ export function useStagingFlow(host: StagingFlowHost) {
   const drafts = ref<Record<string, CommitDraft>>({})
   const failure = ref<CommitFailure | null>(null)
   const identityQuestion = ref<IdentityQuestion | null>(null)
+  /** Amend mode, while it is on; the draft of a new commit is set aside meanwhile, and comes back after. */
+  const amend = ref<AmendMode | null>(null)
+  /** The last commit is being read to turn amend mode on. */
+  let amendStarting = false
 
-  /** The open repository's commit message as far as it is written. */
+  /** Amend mode in the open repository, or null. */
+  const amending = computed<AmendMode | null>(() => (amend.value && amend.value.repoId === host.repository.value?.id ? amend.value : null))
+
+  /** The checked-out branch's last commit: null before its first, undefined while the branches aren't known. */
+  const lastCommit = computed(() => {
+    const checkedOut = host.checkedOut.value
+    return checkedOut === undefined ? undefined : (checkedOut?.tipHash ?? null)
+  })
+
+  /** Whether "Amend last commit" (and the commit header's Amend…) can be used now, and why not. */
+  const amendToggle = computed<ButtonState>(() =>
+    amendAvailability({ branch: host.repository.value?.currentBranch ?? null, lastCommit: lastCommit.value, unfinished: host.unfinished.value }),
+  )
+
+  /** Said while amending a commit a remote branch already has: pushing afterwards needs a force push. */
+  const amendWarning = computed<string | null>(() => {
+    const mode = amending.value
+    const branch = host.repository.value?.currentBranch
+    if (!mode || !branch || mode.preview.onRemote.length === 0) return null
+    return pushedAmendWarning(mode.preview.hash, branch, mode.preview.onRemote, host.checkedOut.value?.upstream?.name ?? null)
+  })
+
+  /** Amending with nothing staged: only the message will change. */
+  const rewordOnly = computed(() => amending.value !== null && groupCount(host.rows.value, 'staged') === 0)
+
+  /** The open repository's commit message as far as it is written: amend mode's while it is on. */
   const commitDraft = computed<CommitDraft>(() => {
     const repoId = host.repository.value?.id
     if (!repoId) return EMPTY_DRAFT
-    return drafts.value[repoId] ?? store.load(repoId)
+    return amending.value?.draft ?? drafts.value[repoId] ?? store.load(repoId)
   })
 
   /** What the Commit button says, and whether it can be pressed now. */
@@ -73,6 +126,8 @@ export function useStagingFlow(host: StagingFlowHost) {
       stagedCount: groupCount(host.rows.value, 'staged'),
       summary: commitDraft.value.summary,
       unfinished: host.unfinished.value,
+      amending: amending.value?.preview.hash ?? null,
+      lastCommit: lastCommit.value,
     }),
   )
 
@@ -82,6 +137,10 @@ export function useStagingFlow(host: StagingFlowHost) {
   function setCommitDraft(draft: CommitDraft): void {
     const repoId = host.repository.value?.id
     if (!repoId) return
+    if (amending.value) {
+      amend.value = { ...amending.value, draft: { ...draft } }
+      return
+    }
     drafts.value = { ...drafts.value, [repoId]: { ...draft } }
     store.save(repoId, draft)
   }
@@ -170,18 +229,21 @@ export function useStagingFlow(host: StagingFlowHost) {
     report.info(IDENTITY_MISSING)
   }
 
+  /** Commits, or amends in amend mode; afterwards the message written is done with, and the draft set aside comes back. */
   async function commitDraftIn(repo: Repository): Promise<void> {
-    const draft = drafts.value[repo.id] ?? store.load(repo.id)
+    const mode = amend.value?.repoId === repo.id ? amend.value : null
+    const draft = mode?.draft ?? drafts.value[repo.id] ?? store.load(repo.id)
     try {
       const request = { message: commitMessageOf(draft.summary, draft.description), branch: repo.currentBranch ?? '' }
-      report.info((await source.commit(repo.id, request)).message)
+      report.info((await source.commit(repo.id, mode ? { ...request, amend: mode.preview.hash } : request)).message)
     } catch (error) {
       reportCommitFailure(repo, errorMessage(error))
       // A hook that failed may have changed files (a formatter) before it did.
       await host.reload()
       return
     }
-    forgetCommitDraft(repo.id)
+    if (mode) amend.value = null
+    else forgetCommitDraft(repo.id)
     await host.reload()
   }
 
@@ -222,9 +284,65 @@ export function useStagingFlow(host: StagingFlowHost) {
     report.info('Nothing was committed')
   }
 
-  /** Another repository opened: the questions were about the one before. */
+  // ---- amending ----
+
+  /**
+   * "Amend last commit" ticked or unticked. Ticked, the last commit's message fills the box (the draft written
+   * before is set aside); unticked, that draft comes back.
+   */
+  async function setAmend(on: boolean): Promise<void> {
+    if (on) await startAmend()
+    else await stopAmend()
+  }
+
+  /** The commit header's Amend…: amend mode on, on the Uncommitted changes row, even with nothing changed. */
+  async function amendLastCommit(): Promise<void> {
+    if (!(await startAmend())) return
+    await host.openUncommittedRow()
+    // Opening the row says it is viewing the changes: what matters here is what the box now holds.
+    sayAmending(amending.value!.preview.hash)
+  }
+
+  function sayAmending(hash: string): void {
+    report.info(`Amending ${shortHash(hash)}: its message is in the box`)
+  }
+
+  /** Reads the last commit and turns amend mode on with its message; resolves whether amend mode is on. */
+  async function startAmend(): Promise<boolean> {
+    const repo = host.repository.value
+    const toggle = amendToggle.value
+    if (!repo || amendStarting) return false
+    if (!toggle.available) {
+      report.info(toggle.note)
+      return false
+    }
+    if (amending.value) return true
+    amendStarting = true
+    try {
+      const preview = await source.previewAmend(repo.id)
+      amend.value = { repoId: repo.id, preview, draft: draftOfMessage(preview.message) }
+      failure.value = null
+      sayAmending(preview.hash)
+      return true
+    } catch (error) {
+      report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
+      return false
+    } finally {
+      amendStarting = false
+    }
+  }
+
+  async function stopAmend(): Promise<void> {
+    if (!amending.value) return
+    amend.value = null
+    report.info('Not amending: the message you were writing is back')
+    await host.amendEnded()
+  }
+
+  /** Another repository opened: the questions, and amend mode, were about the one before. */
   function resetStaging(): void {
     identityQuestion.value = null
+    amend.value = null
   }
 
   return {
@@ -238,6 +356,13 @@ export function useStagingFlow(host: StagingFlowHost) {
     stageAll,
     unstageAll,
     commitStaged,
+    amending,
+    lastCommit,
+    amendToggle,
+    amendWarning,
+    rewordOnly,
+    setAmend,
+    amendLastCommit,
     identityQuestion,
     saveIdentity,
     cancelIdentity,

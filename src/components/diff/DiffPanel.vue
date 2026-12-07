@@ -4,6 +4,7 @@ import type { Commit, CommitDetails, FileChange, FileDiff, Hunk } from '@/types/
 import type { CommitDraft } from '@/composables/commitDrafts'
 import type { DiffMode } from '@/composables/useGitManager'
 import type { CommitButton } from '@/lib/commit'
+import type { ButtonState } from '@/lib/remoteButtons'
 import { countLabel, shortHash, splitPath } from '@/lib/format'
 import type { StagingRow } from '@/lib/staging'
 import { type DiffSize, largeDiffSummary, sizeLabel } from '@/lib/largeDiff'
@@ -11,7 +12,7 @@ import { PANE_LIMITS } from '@/lib/paneLayout'
 import GmIcon from '../GmIcon.vue'
 import PaneDivider from '../PaneDivider.vue'
 import ChangedFileList from './ChangedFileList.vue'
-import CommitComposer from './CommitComposer.vue'
+import CommitComposer, { type AmendView } from './CommitComposer.vue'
 import CommitDetailsHeader from './CommitDetailsHeader.vue'
 import ComparePathInputs, { type CompareView } from './ComparePathInputs.vue'
 import DiffModeToggle from './DiffModeToggle.vue'
@@ -33,6 +34,7 @@ export interface UncommittedView {
   /** The host offers staging and committing (`operations`): without them the changes are only shown. */
   canStage: boolean
   canCommit: boolean
+  amend: AmendView
 }
 
 const props = withDefaults(defineProps<{
@@ -47,6 +49,8 @@ const props = withDefaults(defineProps<{
   fileDiff?: FileDiff | null
   /** The commit's whole message, author, committer and parents; null while they load. */
   details?: CommitDetails | null
+  /** Amend… in the commit's header: set for the checked-out branch's last commit only. */
+  commitAmend?: ButtonState | null
   /** What the commit's dates are told against ('Today 11:42'). */
   now?: Date
   /** Shown instead of files and diff when there's no commit ('No commits yet'). */
@@ -68,7 +72,7 @@ const props = withDefaults(defineProps<{
   largeDiff?: DiffSize | null
   /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
-}>(), { details: null, now: () => new Date(), uncommitted: null, fileDiff: null })
+}>(), { details: null, commitAmend: null, now: () => new Date(), uncommitted: null, fileDiff: null })
 
 const emit = defineEmits<{
   selectParent: [hash: string]
@@ -96,6 +100,10 @@ const emit = defineEmits<{
   commitDraft: [draft: CommitDraft]
   commit: []
   dismissCommitFailure: []
+  /** "Amend last commit" ticked or unticked. */
+  setAmend: [on: boolean]
+  /** Amend… in the last commit's header. */
+  amendLastCommit: []
 }>()
 
 const file = computed<FileChange | undefined>(
@@ -168,9 +176,11 @@ const toolbarButton =
           :failure="uncommitted.failure"
           :committing="uncommitted.committing"
           :busy="uncommitted.busy"
+          :amend="uncommitted.amend"
           @draft="emit('commitDraft', $event)"
           @commit="emit('commit')"
           @dismiss-failure="emit('dismissCommitFailure')"
+          @amend="emit('setAmend', $event)"
         />
         <h2 v-else-if="uncommitted" data-testid="uncommitted-details" class="m-0 flex flex-auto items-center gap-2 text-[14px] leading-8 font-semibold">
           <GmIcon name="pencil" :size="15" class="flex-none text-gm-warn" />
@@ -182,8 +192,10 @@ const toolbarButton =
           :commit="commit"
           :details="details"
           :now="now"
+          :amend="commitAmend"
           @select-parent="emit('selectParent', $event)"
           @copy-hash="emit('copyHash', $event)"
+          @amend="emit('amendLastCommit')"
         />
         <button type="button" :class="toolbarButton" class="ml-auto flex-none" @click="emit('openCompare')">
           <GmIcon name="compare" :size="15" />

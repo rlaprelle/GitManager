@@ -29,6 +29,31 @@ function mountHeader(details: CommitDetails | null = detailsOf()) {
   return mount(CommitDetailsHeader, { props: { commit, details, now: NOW } })
 }
 
+describe('CommitDetailsHeader Amend…', () => {
+  it('is offered only when asked for, and emits when pressed', async () => {
+    const header = mountHeader()
+    expect(header.find('[data-testid="amend-commit"]').exists()).toBe(false)
+    await header.setProps({ amend: { available: true, note: null } })
+    const amend = header.get('[data-testid="amend-commit"]')
+    expect(amend.text()).toBe('Amend…')
+    expect(amend.attributes('aria-disabled')).toBeUndefined()
+    expect(amend.attributes('title')).toBe('Reword this commit, or add what is staged to it')
+    await amend.trigger('click')
+    expect(header.emitted('amend')).toEqual([[]])
+  })
+
+  it('says why it can’t be used, and still emits when pressed so the app can say so', async () => {
+    const header = mountHeader()
+    const reason = 'A rebase is in progress here, started outside Git Manager: finish or abort it in a terminal first'
+    await header.setProps({ amend: { available: false, note: reason } })
+    const amend = header.get('[data-testid="amend-commit"]')
+    expect(amend.attributes('aria-disabled')).toBe('true')
+    expect(amend.attributes('title')).toBe(reason)
+    await amend.trigger('click')
+    expect(header.emitted('amend')).toEqual([[]])
+  })
+})
+
 const LONG_BODY = ['One.', 'Two.', 'Three.', 'Four.', 'Five.'].join('\n')
 
 describe('CommitDetailsHeader', () => {

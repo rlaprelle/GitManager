@@ -14,6 +14,12 @@ export const EMPTY_SUMMARY = 'Write a summary of the commit first'
 /** Why Amend can't run on a branch with no commit yet. */
 export const NO_COMMIT_YET = 'There is no commit to amend yet'
 
+/** What the diff area says in amend mode when nothing has changed since the last commit. */
+export const NOTHING_CHANGED = 'Nothing has changed since the last commit'
+
+/** What the message box says in amend mode with nothing staged: the amend is a reword. */
+export const REWORD_ONLY = 'Nothing is staged, so amending changes only the message'
+
 /** Git can't make a commit without knowing who makes it. */
 export const IDENTITY_MISSING = 'Git needs your name and email before it can commit'
 
