@@ -161,6 +161,8 @@ describe('commitRefusal', () => {
     expect(refusal({ ...everything, expected: 'develop' })).toBe(unfinishedCommitReason('merge'))
     expect(refusal({ lastCommit: 'ffffffffffff', summary: '' })).toBe(lastCommitMoved('develop', 'a1b2c3d4e5f6'))
     expect(refusal({ lastCommit: null, summary: '' })).toBe(NO_COMMIT_YET)
+    // An empty hash is still an amend (the sources run --amend for it), of a commit that isn't the last.
+    expect(refusal({ amending: '', stagedCount: 2 })).toBe(lastCommitMoved('develop', ''))
     expect(refusal({ summary: ' ' })).toBe(EMPTY_SUMMARY)
     expect(refusal({})).toBeNull()
   })

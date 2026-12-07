@@ -442,6 +442,13 @@ describe('registerIpcHandlers', () => {
       ok: false,
       message: 'Expected text, got object',
     })
+    // Its presence alone makes the commit an amend, so it must be a hash, never empty or anything git could read otherwise.
+    for (const amend of ['', 'HEAD', '--no-verify', 'a1b2c3d~1']) {
+      expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 'develop', amend })).toEqual({
+        ok: false,
+        message: `Not a commit hash: ${amend}`,
+      })
+    }
     expect(received).toEqual([])
 
     await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt', 'staged')

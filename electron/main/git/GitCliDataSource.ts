@@ -143,7 +143,7 @@ const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix
 const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
 
 /** Full or abbreviated commit hash. Checked so a "hash" can never be read as a git option. */
-const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
+export const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
 
 /**
  * Reads repositories with the user's installed git; switches, creates and deletes branches, fetches,

@@ -17,6 +17,7 @@ import type {
   StagingGroup,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
+import { COMMIT_HASH } from './git/GitCliDataSource'
 import type { UpdateChecks } from './updates'
 
 /** The part of ipcMain the handlers need, so they can be tested without Electron. */
@@ -164,7 +165,14 @@ function commitRequest(value: unknown): CommitRequest {
   const request = plainObject(value)
   if (request === null) throw new Error('Expected a commit: { message, branch, amend? }')
   const made = { message: text(request['message']), branch: text(request['branch']) }
-  return request['amend'] === undefined ? made : { ...made, amend: text(request['amend']) }
+  return request['amend'] === undefined ? made : { ...made, amend: commitHash(request['amend']) }
+}
+
+/** A commit's hash, as text: its presence alone makes a commit an amend, so it can't be empty, or anything but hex. */
+function commitHash(value: unknown): string {
+  const hash = text(value)
+  if (!COMMIT_HASH.test(hash)) throw new Error(`Not a commit hash: ${hash}`)
+  return hash
 }
 
 const NOT_A_CHECKOUT_TARGET = 'Expected a branch to check out: { local } or { remote }'

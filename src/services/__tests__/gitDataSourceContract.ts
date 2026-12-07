@@ -373,6 +373,16 @@ function describeAmendingRules(name: string, createStagingSubject: (options: Sta
       expect(await source.getHistory(repoId, 5)).toEqual(history)
     })
 
+    it('takes an empty amend hash for an amend of a commit that isn’t the last, never for a new commit, rewriting nothing', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const history = await source.getHistory(repoId, 5)
+      const changes = await changesOf(subject)
+      await expect(source.commit(repoId, { message: 'Rewritten', branch, amend: '' })).rejects.toThrow(lastCommitMoved(branch, ''))
+      expect(await source.getHistory(repoId, 5)).toEqual(history)
+      expect(await changesOf(subject)).toEqual(changes)
+    })
+
     it('names the remote branch that has the commit, which keeps it after the amend, and the branch then diverges from it', async () => {
       const subject = await createStagingSubject({ identity: true })
       const { source, repoId, branch } = subject

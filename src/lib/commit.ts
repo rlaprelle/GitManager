@@ -88,7 +88,7 @@ export function commitButtonFor(commit: CommitState): CommitButton {
 }
 
 function commitLabel({ branch, stagedCount, amending }: CommitState): string {
-  if (amending) return `Amend ${shortHash(amending)}`
+  if (isAmend(amending)) return `Amend ${shortHash(amending)}`
   const files = stagedCount > 0 ? ` ${pluralize(stagedCount, 'file', 'files')}` : ''
   return branch ? `Commit${files} to ${branch}` : `Commit${files}`
 }
@@ -120,10 +120,18 @@ function placeRefusal({ branch, expected, unfinished }: Pick<CommitState, 'branc
  * the commit it was opened on must still be the branch's last. Asked only once the branch is known to be checked out.
  */
 function contentRefusal({ branch, stagedCount, amending, lastCommit }: CommitState): string | null {
-  if (!amending) return stagedCount === 0 ? NOTHING_STAGED : null
+  if (!isAmend(amending)) return stagedCount === 0 ? NOTHING_STAGED : null
   if (lastCommit === null) return NO_COMMIT_YET
   if (lastCommit !== undefined && lastCommit !== amending) return lastCommitMoved(branch!, amending)
   return null
+}
+
+/**
+ * Whether a commit is an amend: by whether a hash is there, never by whether it is empty, as the sources decide which
+ * git command runs. An empty one is an amend of a commit that isn't the last, and refused as one.
+ */
+function isAmend(amending: string | null | undefined): amending is string {
+  return amending !== undefined && amending !== null
 }
 
 function summaryRefusal({ summary }: CommitState): string | null {
