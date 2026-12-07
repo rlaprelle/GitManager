@@ -46,8 +46,9 @@ test.describe('amending the last commit', () => {
     await gitInFixture(fixtures, repo, 'config', 'user.email', 'grace@example.com')
     const before = (await gitInFixture(fixtures, repo, 'rev-parse', 'HEAD')).trim().slice(0, 7)
     await launch([{ id: 'pushed', path: repo }])
-    // The newest commit is feature/local's: Amend… is offered only on the checked-out branch's last commit.
-    await expect(commitHeading()).toHaveText('Work locally')
+    // The newest commit is a feature branch's (which one depends on the clock): Amend… is offered only on the
+    // checked-out branch's last commit.
+    await expect(commitHeading()).toHaveText(/^Work (locally|someone pushed)$/)
     await expect(diffViewer().getByTestId('amend-commit')).toHaveCount(0)
     await window.getByRole('listbox', { name: 'Commits' }).getByRole('option', { name: /Start/ }).click()
     await expect(commitHeading()).toHaveText('Start')
