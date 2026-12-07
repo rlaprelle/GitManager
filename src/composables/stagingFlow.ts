@@ -104,13 +104,15 @@ export function useStagingFlow(host: StagingFlowHost) {
    * Kept when another repository opens, as a draft is: a stale one is refused by the branch or its last commit.
    */
   const amends = ref<Record<string, AmendMode>>({})
-  /** The last commit is being read to turn amend mode on. */
-  const amendStarting = ref(false)
+  /** The repository whose last commit is being read to turn amend mode on; null while none is. */
+  const amendStarting = ref<string | null>(null)
+  /** Counts the reads that turn amend mode on: one that a newer read, an untick or another repository overtook is dropped. */
+  let amendReads = 0
 
   /** Amend mode in the open repository, or null. */
   const amending = computed<AmendMode | null>(() => amendIn(host.repository.value?.id))
   /** Whether "Amend last commit" shows ticked: amend mode is on, or its last commit is being read to turn it on. */
-  const amendTicked = computed(() => amending.value !== null || amendStarting.value)
+  const amendTicked = computed(() => amending.value !== null || amendStarting.value === host.repository.value?.id)
 
   /** The checked-out branch's last commit: null before its first, undefined while the branches aren't known. */
   const lastCommit = computed(() => {
@@ -365,22 +367,31 @@ export function useStagingFlow(host: StagingFlowHost) {
     // Available, so a branch is checked out.
     const branch = repo.currentBranch!
     const upstream = host.checkedOut.value?.upstream?.name ?? null
-    amendStarting.value = true
+    const read = ++amendReads
+    amendStarting.value = repo.id
     try {
       const preview = await source.previewAmend(repo.id)
+      if (read !== amendReads) return false
       setAmendMode({ repoId: repo.id, branch, upstream, preview, draft: draftOfMessage(preview.message) })
       failure.value = null
       sayAmending(preview.hash)
       return true
     } catch (error) {
-      report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
+      if (read === amendReads) report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
       return false
     } finally {
-      amendStarting.value = false
+      if (read === amendReads) amendStarting.value = null
     }
   }
 
+  /** Whatever last commit is being read now is dropped when it arrives, and the box isn't ticked meanwhile. */
+  function dropAmendRead(): void {
+    amendReads++
+    amendStarting.value = null
+  }
+
   async function stopAmend(): Promise<void> {
+    if (amendStarting.value === host.repository.value?.id) dropAmendRead()
     if (!amending.value) return
     endAmendMode(amending.value.repoId)
     report.info('Not amending: the message you were writing is back')
@@ -390,6 +401,7 @@ export function useStagingFlow(host: StagingFlowHost) {
   /** Another repository opened: the questions were about the one before (amend mode is kept with its repository). */
   function resetStaging(): void {
     identityQuestion.value = null
+    dropAmendRead()
   }
 
   return {

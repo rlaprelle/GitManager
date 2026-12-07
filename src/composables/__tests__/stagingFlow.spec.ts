@@ -609,6 +609,54 @@ describe('amending', () => {
     expect(gm.amendTicked.value).toBe(true)
   })
 
+  it('drops a last commit read after another repository opened, and doesn’t show ticked there meanwhile', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    const starting = gm.setAmend(true)
+    expect(gm.amendTicked.value).toBe(true)
+    await gm.selectRepository('inventory')
+    expect(gm.amendTicked.value).toBe(false)
+    const status = gm.status.value
+    await held.callsTo('previewAmend')[0]!.release()
+    await starting
+    expect(gm.status.value).toBe(status)
+    // Amend mode was never turned on in the repository left behind, and can be there now.
+    await gm.selectRepository('storefront')
+    expect(gm.amending.value).toBeNull()
+    expect(gm.amendTicked.value).toBe(false)
+    const again = gm.setAmend(true)
+    await held.callsTo('previewAmend')[1]!.release()
+    await again
+    expect(gm.amending.value?.preview.hash).toBe(LAST)
+  })
+
+  it('says nothing of a read that fails after the box was unticked again', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    const starting = gm.setAmend(true)
+    await gm.setAmend(false)
+    const status = gm.status.value
+    await held.callsTo('previewAmend')[0]!.fail(new Error('bad object HEAD'))
+    await starting
+    expect(gm.status.value).toBe(status)
+    expect(gm.toasts.value).toEqual([])
+  })
+
+  it('drops a last commit read after the box was unticked again', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    const starting = gm.setAmend(true)
+    await gm.setAmend(false)
+    expect(gm.amendTicked.value).toBe(false)
+    await held.callsTo('previewAmend')[0]!.release()
+    await starting
+    expect(gm.amending.value).toBeNull()
+    expect(gm.amendTicked.value).toBe(false)
+  })
+
   it('warns that a remote branch has the commit, and once amended Push says the branch has diverged', async () => {
     const gm = await onStorefront()
     await gm.push()
