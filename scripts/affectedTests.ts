@@ -171,7 +171,10 @@ export function areaOfSpec(path: string): string {
 
 const isAcceptanceSpec = (path: string) => /^(e2e|e2e-electron)\/[^/]+\.spec\.ts$/.test(path)
 const isUnitTest = (path: string) => /\/__tests__\//.test(path)
-const isTestedCode = (path: string) => /^(src|electron|scripts|config)\//.test(path)
+/** A unit test's own spec file, which only Vitest runs (a helper beside it, such as fixtures.ts, may be imported by more). */
+const isUnitSpec = (path: string) => /\/__tests__\/[^/]+\.spec\.ts$/.test(path)
+/** Code unit tests import. Of the desktop suite's helpers only `support/` has any (machineLock's). */
+const isTestedCode = (path: string) => /^(src|electron|scripts|config|e2e-electron\/support)\//.test(path)
 
 /** What one changed file asks of the suites. */
 interface Reach {
@@ -188,6 +191,7 @@ function reachOf(path: string): Reach {
   if (isAcceptanceSpec(path)) {
     return path.startsWith('e2e/') ? { browser: path, why: 'a browser spec: that file' } : { desktop: path, why: 'a desktop spec: that file' }
   }
+  if (isUnitSpec(path)) return { unit: true, why: 'a unit test: Vitest runs it' }
   const wholeBrowser = startsWithAny(path, WHOLE_BROWSER_SUITE)
   const wholeDesktop = startsWithAny(path, WHOLE_DESKTOP_SUITE)
   if (wholeBrowser || wholeDesktop) {
