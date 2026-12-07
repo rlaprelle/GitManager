@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { unfinishedCommitReason } from '@/lib/commit'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 
@@ -263,5 +264,13 @@ describe('MockGitDataSource merging', () => {
     await expect(detached.previewMerge('inventory', 'main')).rejects.toThrow(
       'no branch is checked out: check out the branch to merge into first',
     )
+  })
+})
+
+describe('MockGitDataSource committing', () => {
+  it('refuses while git is in the middle of something, as git and the Commit button do', async () => {
+    const source = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+    source.getUnfinishedOperation = async () => 'merge'
+    await expect(source.commit('storefront', { message: 'Summary', branch: 'develop' })).rejects.toThrow(unfinishedCommitReason('merge'))
   })
 })

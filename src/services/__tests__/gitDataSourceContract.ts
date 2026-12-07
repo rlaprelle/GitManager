@@ -253,6 +253,20 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       expect(await source.getHistory(repoId, 5)).toEqual(history)
     })
 
+    it('refuses with the first reason in one order, the Commit button’s, whatever else holds', async () => {
+      const subject = await createStagingSubject({ identity: false })
+      const { source, repoId, branch } = subject
+      // No summary, another branch named, and (below) nothing staged and nobody known to commit: the branch comes first.
+      await expect(source.commit(repoId, { message: '', branch: 'not-checked-out' })).rejects.toThrow(branchChangedSince('not-checked-out', branch))
+      await source.unstage(repoId, (await changesOf(subject)).filter((change) => change.stagedHalf).map((change) => change.path))
+      await expect(source.commit(repoId, { message: '', branch })).rejects.toThrow(NOTHING_STAGED)
+      const unstaged = first(await changesOf(subject), onlyChanged, 'tracked file changed and not staged')
+      await source.stage(repoId, [unstaged.path])
+      await expect(source.commit(repoId, { message: '', branch })).rejects.toThrow(EMPTY_SUMMARY)
+      // Who commits is asked last, since only git knows.
+      await expect(source.commit(repoId, { message: 'Summary', branch })).rejects.toThrow(IDENTITY_MISSING)
+    })
+
     it('says when it doesn’t know who commits, refusing to commit, until a name and email are saved', async () => {
       const subject = await createStagingSubject({ identity: false })
       const { source, repoId, branch } = subject

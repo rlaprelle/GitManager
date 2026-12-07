@@ -1,6 +1,5 @@
 import type { SampleFileChange, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
-import { NOTHING_STAGED } from '@/lib/commit'
 import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage, refusalToMove } from '@/lib/staging'
 
 // What staging, unstaging and committing do to a sample repository's uncommitted changes, as git would: a change
@@ -26,10 +25,12 @@ export function unstageSample(tree: SampleWorkingTreeChange[], paths: string[]):
   return tree.flatMap((change) => (named.has(change) ? unstaged(change) : [change]))
 }
 
-/** What a commit takes (each change's staged half, as a commit's file), and what it leaves (their unstaged halves). */
+/**
+ * What a commit takes (each change's staged half, as a commit's file), and what it leaves (their unstaged halves).
+ * Something is staged: the source has refused a commit of nothing first (`commitRefusal`).
+ */
 export function commitSample(tree: SampleWorkingTreeChange[]): { files: SampleFileChange[]; left: SampleWorkingTreeChange[] } {
   const committed = tree.filter((change) => change.stagedHalf)
-  if (committed.length === 0) throw new Error(NOTHING_STAGED)
   const files = committed.map((change) => ({
     path: change.path,
     ...change.stagedHalf!,
