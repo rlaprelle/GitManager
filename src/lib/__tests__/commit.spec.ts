@@ -14,6 +14,7 @@ import {
   whyNoAmend,
   commitButtonFor,
   commitMessageOf,
+  commitRefusal,
   committedMessage,
   hookRefusal,
   identityProblem,
@@ -82,7 +83,7 @@ describe('commitButtonFor in amend mode', () => {
     expect(note({ branch: null, unfinished: 'merge', summary: '' })).toEqual({ available: false, note: NO_BRANCH_CHECKED_OUT })
     expect(note({ unfinished: 'rebase', lastCommit: 'ffff', summary: '' })).toEqual({ available: false, note: unfinishedCommitReason('rebase') })
     expect(note({ lastCommit: 'ffffffffffff', summary: '' })).toEqual({ available: false, note: lastCommitMoved('develop', 'a1b2c3d4e5f6') })
-    expect(note({ lastCommit: null })).toEqual({ available: false, note: lastCommitMoved('develop', 'a1b2c3d4e5f6') })
+    expect(note({ lastCommit: null })).toEqual({ available: false, note: NO_COMMIT_YET })
     expect(note({ summary: ' ' })).toEqual({ available: false, note: EMPTY_SUMMARY })
   })
 
@@ -133,6 +134,35 @@ describe('what amending says', () => {
 
   it('names the commit before and after, the branch and the summary', () => {
     expect(amendedMessage('a1b2c3d4e5', 'e4f5a6b7c8', 'develop', 'Fix the cart\n\nDetails')).toBe('Amended a1b2c3d on develop, now e4f5a6b: Fix the cart')
+  })
+})
+
+describe('commitRefusal', () => {
+  const ready: CommitState = { branch: 'develop', expected: 'develop', stagedCount: 2, summary: 'Fix the cart', unfinished: null }
+
+  it('gives the sources’ first reason in the button’s order, with the branch asked for checked after there is one', () => {
+    const refusal = (fields: Partial<CommitState>) => commitRefusal({ ...ready, ...fields })
+    const everything: Partial<CommitState> = { expected: 'main', stagedCount: 0, summary: '', unfinished: 'merge' }
+    expect(refusal({ ...everything, branch: null })).toBe(NO_BRANCH_CHECKED_OUT)
+    expect(refusal(everything)).toBe(branchChangedSince('main', 'develop'))
+    expect(refusal({ ...everything, expected: 'develop' })).toBe(unfinishedCommitReason('merge'))
+    expect(refusal({ stagedCount: 0, summary: '' })).toBe(NOTHING_STAGED)
+    expect(refusal({ summary: ' ' })).toBe(EMPTY_SUMMARY)
+    expect(refusal({})).toBeNull()
+    // The button knows no other branch than the one checked out.
+    expect(refusal({ expected: undefined })).toBeNull()
+  })
+
+  it('refuses an amend in the same order, with the commit it was opened on in place of something staged', () => {
+    const refusal = (fields: Partial<CommitState>) => commitRefusal({ ...ready, stagedCount: 0, amending: 'a1b2c3d4e5f6', lastCommit: 'a1b2c3d4e5f6', ...fields })
+    const everything: Partial<CommitState> = { expected: 'main', unfinished: 'merge', lastCommit: 'ffffffffffff', summary: '' }
+    expect(refusal({ ...everything, branch: null })).toBe(NO_BRANCH_CHECKED_OUT)
+    expect(refusal(everything)).toBe(branchChangedSince('main', 'develop'))
+    expect(refusal({ ...everything, expected: 'develop' })).toBe(unfinishedCommitReason('merge'))
+    expect(refusal({ lastCommit: 'ffffffffffff', summary: '' })).toBe(lastCommitMoved('develop', 'a1b2c3d4e5f6'))
+    expect(refusal({ lastCommit: null, summary: '' })).toBe(NO_COMMIT_YET)
+    expect(refusal({ summary: ' ' })).toBe(EMPTY_SUMMARY)
+    expect(refusal({})).toBeNull()
   })
 })
 

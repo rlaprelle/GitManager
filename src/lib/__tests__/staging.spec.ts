@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkingTreeChange } from '@/types/git'
+import { noUncommittedChanges } from '../workingTree'
 import {
+  NOTHING_TO_STAGE_ALL,
   NO_PATHS,
+  canMove,
+  changesInsideSubmodule,
   groupCount,
   halfIn,
   keptRow,
@@ -11,6 +15,7 @@ import {
   otherGroup,
   pathsToStageAll,
   pathsToUnstageAll,
+  refusalToMove,
   rowAfterMove,
   stagedMessage,
   stagedStateOf,
@@ -34,6 +39,13 @@ const partly = change('both.ts', { status: 'A', staged: 'part', stagedHalf: { st
 const moved = change('new.ts', { status: 'R', oldPath: 'old.ts', staged: 'all', stagedHalf: { status: 'R', oldPath: 'old.ts' }, unstagedHalf: null })
 const edited = change('edited.ts')
 const conflicted = change('clash.ts', { conflicted: true })
+/** A submodule whose commit was staged, with changes inside it left: those can't be staged here. */
+const submodule = change('libs/core', {
+  kind: 'submodule',
+  staged: 'part',
+  stagedHalf: { status: 'M' },
+  unstagedHalf: { status: 'M', insideSubmodule: true },
+})
 
 describe('stagingRows', () => {
   it('lists the staged halves first, then the unstaged ones, each with its own status', () => {
@@ -115,10 +127,32 @@ describe('rowAfterMove', () => {
 })
 
 describe('Stage all and Unstage all', () => {
-  it('stage every path not staged but a conflicted one, and unstage every staged path', () => {
-    const rows = stagingRows([edited, partly, moved, conflicted])
+  it('stage every path not staged but a conflicted one or changes inside a submodule, and unstage every staged path', () => {
+    const rows = stagingRows([edited, partly, moved, conflicted, submodule])
     expect(pathsToStageAll(rows)).toEqual(['edited.ts', 'both.ts'])
-    expect(pathsToUnstageAll(rows)).toEqual(['both.ts', 'new.ts'])
+    expect(pathsToUnstageAll(rows)).toEqual(['both.ts', 'new.ts', 'libs/core'])
+  })
+})
+
+describe('what can be moved to the other group', () => {
+  it('is every row but a submodule’s half that is only changes inside it, which the row carries', () => {
+    const rows = stagingRows([edited, submodule])
+    expect(rows.map((row) => [row.group, row.path, canMove(row)])).toEqual([
+      ['staged', 'libs/core', true],
+      ['unstaged', 'edited.ts', true],
+      ['unstaged', 'libs/core', false],
+    ])
+    expect(rows[2]).toMatchObject({ insideSubmodule: true })
+    expect(rows[0]).not.toHaveProperty('insideSubmodule')
+  })
+
+  it('refuses, in both sources’ words, a path not listed, a half the change hasn’t, and changes inside a submodule', () => {
+    expect(refusalToMove(undefined, 'gone.ts', 'unstaged')).toBe(noUncommittedChanges('gone.ts'))
+    expect(refusalToMove(moved, 'new.ts', 'unstaged')).toBe(nothingToStage('new.ts'))
+    expect(refusalToMove(edited, 'edited.ts', 'staged')).toBe(nothingToUnstage('edited.ts'))
+    expect(refusalToMove(submodule, 'libs/core', 'unstaged')).toBe(changesInsideSubmodule('libs/core'))
+    expect(refusalToMove(submodule, 'libs/core', 'staged')).toBeNull()
+    expect(refusalToMove(edited, 'edited.ts', 'unstaged')).toBeNull()
   })
 })
 
@@ -134,5 +168,7 @@ describe('wording', () => {
     expect(nothingToStage('a.ts')).toBe('a.ts has no changes to stage')
     expect(nothingToUnstage('a.ts')).toBe('a.ts has nothing staged')
     expect(NO_PATHS).toBe('No files were named')
+    expect(changesInsideSubmodule('libs/core')).toBe('Changes inside libs/core are committed in the submodule itself')
+    expect(NOTHING_TO_STAGE_ALL).toBe('Nothing here can be staged all at once')
   })
 })

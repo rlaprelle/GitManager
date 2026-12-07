@@ -11,6 +11,7 @@ import {
   createMergeRepository,
   createRepositoryWithRemote,
   createScratchRepository,
+  addMovedSubmoduleInFixture,
   createStagingRepository,
   gitInFixture,
   originOf,
@@ -172,10 +173,11 @@ export const realGitSubjects: ContractSubjects = {
       fastForward: async () => 'feature/ahead',
     }
   },
-  staging: async ({ identity }) => {
+  staging: async ({ identity, submodule }) => {
     // Without an identity, the contract saves one in the global config.
     if (!identity) await useOwnGlobalConfig()
     const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
+    if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
   },
 }

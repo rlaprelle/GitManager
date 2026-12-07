@@ -164,6 +164,26 @@ describe('StagingFileList', () => {
     staged.unmount()
   })
 
+  it('offers no button, and no Stage all, for what can’t be staged here: changes inside a submodule, a conflicted file', () => {
+    const inside: WorkingTreeChange = {
+      ...file,
+      path: 'libs/core',
+      kind: 'submodule',
+      status: 'M',
+      staged: 'none',
+      stagedHalf: null,
+      unstagedHalf: { status: 'M', insideSubmodule: true },
+    }
+    const clash: WorkingTreeChange = { ...file, path: 'clash.txt', status: 'M', conflicted: true, staged: 'none', stagedHalf: null, unstagedHalf: { status: 'M' } }
+    const wrapper = mountList(0, { rows: stagingRows([inside, clash]) })
+    const [submodule, conflicted] = allOptions(wrapper)
+    expect(submodule!.find('[data-testid="stage-toggle"]').exists()).toBe(false)
+    // A conflicted file is staged on its own, once it is resolved: its button stays.
+    expect(conflicted!.find('[data-testid="stage-toggle"]').exists()).toBe(true)
+    expect(wrapper.findAll('button').map((button) => button.text())).not.toContain('Stage all')
+    wrapper.unmount()
+  })
+
   it('only shows the groups where the host offers no staging', async () => {
     const wrapper = mount(StagingFileList, { attachTo: document.body, props: { rows: ROWS, loading: false, selectedIndex: 0, busy: false, canStage: false } })
     expect(wrapper.findAll('button')).toEqual([])

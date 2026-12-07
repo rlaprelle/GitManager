@@ -12,6 +12,7 @@ import {
   unfinishedCommitReason,
 } from '@/lib/commit'
 import { NO_BRANCH_CHECKED_OUT, divergedPushNote } from '@/lib/remoteButtons'
+import { NOTHING_TO_STAGE_ALL, changesInsideSubmodule } from '@/lib/staging'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import type { CommitIdentity, StagingGroup } from '@/types/git'
@@ -57,6 +58,18 @@ const selected = (gm: Manager) => {
 }
 const indexOf = (gm: Manager, group: StagingGroup, path: string) =>
   gm.uncommittedRows.value.findIndex((row) => row.group === group && row.path === path)
+
+/** A sample source that keeps every list of paths it is asked to stage. */
+function recordingStage() {
+  const { source } = sampleSource()
+  const staged: string[][] = []
+  const stage = source.stage.bind(source)
+  source.stage = (repoId, paths) => {
+    staged.push(paths)
+    return stage(repoId, paths)
+  }
+  return { source, staged }
+}
 
 describe('staging and unstaging', () => {
   it('lists the staged halves, then the rest, a partly staged file in each group', async () => {
@@ -131,6 +144,39 @@ describe('staging and unstaging', () => {
     expect(selected(gm)).toBe('- src/styles/theme.css')
   })
 
+  it('stages a submodule’s commit, and then says the changes left inside it are committed there, asking git nothing', async () => {
+    const { source, staged } = recordingStage()
+    const gm = await onStorefront(source)
+    await gm.moveToOtherGroup(indexOf(gm, 'unstaged', 'vendor/design-tokens'))
+    expect(gm.status.value).toBe('Staged vendor/design-tokens')
+    expect(rows(gm)).toContain('+ vendor/design-tokens')
+    const inside = indexOf(gm, 'unstaged', 'vendor/design-tokens')
+    expect(gm.uncommittedRows.value[inside]).toMatchObject({ insideSubmodule: true })
+
+    await gm.moveToOtherGroup(inside)
+    expect(gm.status.value).toBe(changesInsideSubmodule('vendor/design-tokens'))
+    await gm.stageAll()
+    await gm.unstageAll()
+    await gm.moveToOtherGroup(indexOf(gm, 'unstaged', 'vendor/design-tokens'))
+    await gm.moveToOtherGroup(indexOf(gm, 'unstaged', 'vendor/design-tokens'))
+    expect(gm.status.value).toBe(changesInsideSubmodule('vendor/design-tokens'))
+    expect(staged).toEqual([
+      ['vendor/design-tokens'],
+      ['src/cart/CartDrawer.tsx', 'src/styles/theme.css', 'src/legacy/analytics.js', 'docs/checkout/', '.env.example'],
+      ['vendor/design-tokens'],
+    ])
+  })
+
+  it('says, staging nothing, when Stage all has nothing it can stage', async () => {
+    const { source, staged } = recordingStage()
+    const gm = await onStorefront(source)
+    await gm.stageAll()
+    expect(rows(gm).filter((row) => row.startsWith('-'))).toEqual(['- vendor/design-tokens'])
+    await gm.stageAll()
+    expect(gm.status.value).toBe(NOTHING_TO_STAGE_ALL)
+    expect(staged).toHaveLength(1)
+  })
+
   it('leaves a conflicted file out of Stage all, saying so when it is all there is', async () => {
     const conflicted: SampleWorkingTreeChange = {
       path: 'clash.txt',
@@ -146,7 +192,7 @@ describe('staging and unstaging', () => {
     const { source } = sampleSource({ change: (storefront) => (storefront.workingTree = [conflicted]) })
     const gm = await onStorefront(source)
     await gm.stageAll()
-    expect(gm.status.value).toBe('Nothing to stage here: a conflicted file is staged on its own')
+    expect(gm.status.value).toBe(NOTHING_TO_STAGE_ALL)
     expect(rows(gm)).toEqual(['- clash.txt'])
     await gm.unstageAll()
     expect(rows(gm)).toEqual(['- clash.txt'])
@@ -276,6 +322,30 @@ describe('the Commit button', () => {
     const gm = await onStorefront(source)
     gm.setCommitDraft({ summary: 'Draft', description: '' })
     expect(gm.commitButton.value.state).toEqual({ available: false, note: unfinishedCommitReason('rebase') })
+  })
+
+  it('can be pressed once the last conflicted file is staged: a stage reads git’s state again', async () => {
+    const conflicted: SampleWorkingTreeChange = {
+      path: 'clash.txt',
+      status: 'M',
+      kind: 'file',
+      untracked: false,
+      staged: 'none',
+      stagedHalf: null,
+      unstagedHalf: { status: 'M' },
+      conflicted: true,
+      diff: { kind: 'hunks', hunks: [] },
+    }
+    const { source, storefront } = sampleSource({ change: (storefront) => storefront.workingTree.push(conflicted) })
+    // As git after a stash pop stopped on conflicts: 'conflicts' while any file is still conflicted.
+    source.getUnfinishedOperation = async () => (storefront.workingTree.some((change) => change.conflicted) ? 'conflicts' : null)
+    const gm = await onStorefront(source)
+    gm.setCommitDraft({ summary: 'Draft', description: '' })
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: unfinishedCommitReason('conflicts') })
+
+    await gm.moveToOtherGroup(indexOf(gm, 'unstaged', 'clash.txt'))
+    expect(rows(gm)).toContain('+ clash.txt')
+    expect(gm.commitButton.value.state).toEqual({ available: true, note: null })
   })
 })
 

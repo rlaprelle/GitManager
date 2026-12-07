@@ -1,8 +1,6 @@
 import type { SampleFileChange, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
-import { NOTHING_STAGED } from '@/lib/commit'
-import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage } from '@/lib/staging'
-import { noUncommittedChanges } from '@/lib/workingTree'
+import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage, refusalToMove } from '@/lib/staging'
 
 // What staging, unstaging and committing do to a sample repository's uncommitted changes, as git would: a change
 // is staged or unstaged whole, and its halves' diffs follow. Each function answers a new list and changes nothing
@@ -17,24 +15,21 @@ export function sampleDiffOf(change: SampleWorkingTreeChange, group: StagingGrou
 
 /** Every path staged, or a refusal naming the first that can't be, with nothing staged. */
 export function stageSample(tree: SampleWorkingTreeChange[], paths: string[]): SampleWorkingTreeChange[] {
-  const named = changesNamed(tree, paths, 'unstaged', nothingToStage)
+  const named = changesNamed(tree, paths, 'unstaged')
   return tree.flatMap((change) => (named.has(change) ? staged(change) : [change]))
 }
 
 /** Every path unstaged, or a refusal naming the first that can't be, with nothing unstaged. */
 export function unstageSample(tree: SampleWorkingTreeChange[], paths: string[]): SampleWorkingTreeChange[] {
-  const named = changesNamed(tree, paths, 'staged', nothingToUnstage)
+  const named = changesNamed(tree, paths, 'staged')
   return tree.flatMap((change) => (named.has(change) ? unstaged(change) : [change]))
 }
 
-/** What a commit takes (each change's staged half, as a commit's file), and what it leaves (their unstaged halves). */
+/**
+ * What a commit takes (each change's staged half, as a commit's file), and what it leaves (their unstaged halves).
+ * The source has refused a commit of nothing first (`commitRefusal`); an amend may take nothing, and only reword.
+ */
 export function commitSample(tree: SampleWorkingTreeChange[]): { files: SampleFileChange[]; left: SampleWorkingTreeChange[] } {
-  if (!tree.some((change) => change.stagedHalf)) throw new Error(NOTHING_STAGED)
-  return takeStaged(tree)
-}
-
-/** The same, with nothing staged allowed (an amend may only reword): it takes nothing and leaves everything. */
-export function takeStaged(tree: SampleWorkingTreeChange[]): { files: SampleFileChange[]; left: SampleWorkingTreeChange[] } {
   const committed = tree.filter((change) => change.stagedHalf)
   const files = committed.map((change) => ({
     path: change.path,
@@ -45,19 +40,14 @@ export function takeStaged(tree: SampleWorkingTreeChange[]): { files: SampleFile
   return { files, left }
 }
 
-function changesNamed(
-  tree: SampleWorkingTreeChange[],
-  paths: string[],
-  group: StagingGroup,
-  refusal: (path: string) => string,
-): Set<SampleWorkingTreeChange> {
+function changesNamed(tree: SampleWorkingTreeChange[], paths: string[], group: StagingGroup): Set<SampleWorkingTreeChange> {
   if (paths.length === 0) throw new Error(NO_PATHS)
   return new Set(
     paths.map((path) => {
       const change = tree.find((candidate) => candidate.path === path)
-      if (!change) throw new Error(noUncommittedChanges(path))
-      if (!halfIn(change, group)) throw new Error(refusal(path))
-      return change
+      const refusal = refusalToMove(change, path, group)
+      if (refusal !== null) throw new Error(refusal)
+      return change!
     }),
   )
 }
@@ -70,7 +60,10 @@ function staged(change: SampleWorkingTreeChange): SampleWorkingTreeChange[] {
   return [change.diff.kind === 'submodule' && change.diff.changesInside ? submoduleStillChangedInside(stagedWhole, change.diff) : stagedWhole]
 }
 
-/** Staging a submodule records its checked-out commit; what changed in its own files is still not staged. */
+/**
+ * Staging a submodule records its checked-out commit; what changed in its own files is still not staged, and can't
+ * be here (it is committed in the submodule).
+ */
 function submoduleStillChangedInside(
   change: SampleWorkingTreeChange,
   diff: Extract<FileDiff, { kind: 'submodule' }>,
@@ -78,7 +71,7 @@ function submoduleStillChangedInside(
   return {
     ...change,
     staged: 'part',
-    unstagedHalf: { status: 'M' },
+    unstagedHalf: { status: 'M', insideSubmodule: true },
     stagedDiff: { ...diff, changesInside: false },
     unstagedDiff: { kind: 'submodule', from: diff.to, to: diff.to, changesInside: true },
   }
@@ -134,7 +127,8 @@ function oneSide(hunks: Hunk[], sign: '-' | '+'): FileDiff {
 function leftAfterCommit(change: SampleWorkingTreeChange): SampleWorkingTreeChange {
   const { stagedDiff: _staged, unstagedDiff, oldPath: _oldPath, ...rest } = change
   const half = change.unstagedHalf!
-  return { ...rest, ...half, staged: 'none', stagedHalf: null, unstagedHalf: half, diff: unstagedDiff ?? change.diff }
+  const { insideSubmodule: _halfOnly, ...statusAndPath } = half
+  return { ...rest, ...statusAndPath, staged: 'none', stagedHalf: null, unstagedHalf: half, diff: unstagedDiff ?? change.diff }
 }
 
 function hunksOf(diff: FileDiff): Hunk[] {

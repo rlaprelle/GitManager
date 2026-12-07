@@ -12,7 +12,18 @@ import {
 import { errorMessage } from '@/lib/errorMessage'
 import { shortHash } from '@/lib/format'
 import type { ButtonState } from '@/lib/remoteButtons'
-import { type StagingKey, type StagingRow, groupCount, keptRow, pathsToStageAll, pathsToUnstageAll, rowAfterMove } from '@/lib/staging'
+import {
+  NOTHING_TO_STAGE_ALL,
+  type StagingKey,
+  type StagingRow,
+  canMove,
+  changesInsideSubmodule,
+  groupCount,
+  keptRow,
+  pathsToStageAll,
+  pathsToUnstageAll,
+  rowAfterMove,
+} from '@/lib/staging'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import type { AmendPreview, CommitIdentity, LocalBranch, Repository, UnfinishedOperation } from '@/types/git'
 import { type CommitDraft, type CommitDrafts, EMPTY_DRAFT, commitDrafts } from './commitDrafts'
@@ -41,6 +52,8 @@ export interface StagingFlowHost {
    * once the rows are read, before that row's diff is.
    */
   rereadUncommitted(repoId: string, choose: RowChoice): Promise<void>
+  /** Reads again whether git is in the middle of something: staging the last conflicted file ends a stopped stash pop's. */
+  rereadUnfinished(repoId: string): Promise<void>
   /** The Uncommitted changes row is selected in this repository, so the message box is on screen. */
   composerShown(repo: Repository): boolean
   /** Selects the Uncommitted changes row, which amend mode shows even when nothing has changed. */
@@ -165,14 +178,19 @@ export function useStagingFlow(host: StagingFlowHost) {
     const before = host.rows.value
     const row = before[index]
     if (!row) return
+    // Enter or Space on a row with no button: say why, rather than have git refuse it.
+    if (!canMove(row)) return report.info(changesInsideSubmodule(row.path))
     const choose: RowChoice = (after) => rowAfterMove(before, index, after)
     await (row.group === 'staged' ? change('unstage', [row.path], choose) : change('stage', [row.path], choose))
   }
 
-  /** Stages every change not staged (but a conflicted one, which is staged one at a time, on purpose). */
+  /**
+   * Stages every change not staged that can be (but a conflicted one, which is staged one at a time, on purpose).
+   * The button is offered only when there is one.
+   */
   async function stageAll(): Promise<void> {
     const paths = pathsToStageAll(host.rows.value)
-    if (paths.length === 0) return report.info('Nothing to stage here: a conflicted file is staged on its own')
+    if (paths.length === 0) return report.info(NOTHING_TO_STAGE_ALL)
     await change('stage', paths, keptRow)
   }
 
@@ -182,7 +200,10 @@ export function useStagingFlow(host: StagingFlowHost) {
     await change('unstage', paths, keptRow)
   }
 
-  /** Stages or unstages, then reads the changes again: after a failure too, since something changed outside the app. */
+  /**
+   * Stages or unstages, then reads the changes again, and git's state with them (the Commit button goes by both):
+   * after a failure too, since something changed outside the app.
+   */
   async function change(kind: 'stage' | 'unstage', paths: string[], choose: RowChoice): Promise<void> {
     await host.runOperation('stage', kind === 'stage' ? 'Staging…' : 'Unstaging…', async (repo) => {
       let done = true
@@ -193,7 +214,7 @@ export function useStagingFlow(host: StagingFlowHost) {
         done = false
         report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
       }
-      await host.rereadUncommitted(repo.id, done ? choose : keptRow)
+      await Promise.all([host.rereadUncommitted(repo.id, done ? choose : keptRow), host.rereadUnfinished(repo.id)])
     })
   }
 

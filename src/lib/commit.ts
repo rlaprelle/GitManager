@@ -55,12 +55,18 @@ export function subjectOf(message: string): string {
   return message.split(/\r?\n/)[0]!.trim()
 }
 
-/** What the Commit button needs to know. */
+/** What decides whether a commit can be made: what the Commit button knows, and what each source reads first. */
 export interface CommitState {
   /** The checked-out branch, or null when HEAD is detached. */
   branch: string | null
-  /** How many rows the Staged group has. */
+  /**
+   * The branch the user pressed Commit for, which a source checks is still the one checked out; the button leaves it
+   * out, since the branch it shows is the checked-out one.
+   */
+  expected?: string
+  /** How many paths have something staged: the Staged group's rows. */
   stagedCount: number
+  /** The message's first line, which the commit is known by. */
   summary: string
   /** Something started outside the app that git is still in the middle of; null when there is none. */
   unfinished: UnfinishedOperation | null
@@ -88,25 +94,40 @@ function commitLabel({ branch, stagedCount, amending }: CommitState): string {
 }
 
 function commitAvailability(commit: CommitState): ButtonState {
-  const reason = commit.amending ? whyNoAmending(commit, commit.amending) : whyNoCommit(commit)
+  const reason = commitRefusal(commit)
   return reason ? { available: false, note: reason } : { available: true, note: null }
 }
 
-function whyNoCommit({ branch, stagedCount, summary, unfinished }: CommitState): string | null {
+/**
+ * Why a commit (or, in amend mode, an amend) can't be made, the most fundamental reason first; null when it can. The
+ * button and both sources refuse with this, so all three give the same reason; a source then asks git who commits,
+ * last, since only git knows (IDENTITY_MISSING).
+ */
+export function commitRefusal(commit: CommitState): string | null {
+  return placeRefusal(commit) ?? contentRefusal(commit) ?? summaryRefusal(commit)
+}
+
+/** What stops any commit or amend on this branch: none checked out, another than asked for, or an operation unfinished. */
+function placeRefusal({ branch, expected, unfinished }: Pick<CommitState, 'branch' | 'expected' | 'unfinished'>): string | null {
   if (!branch) return NO_BRANCH_CHECKED_OUT
+  if (expected !== undefined && expected !== branch) return branchChangedSince(expected, branch)
   if (unfinished) return unfinishedCommitReason(unfinished)
-  if (stagedCount === 0) return NOTHING_STAGED
-  if (!summary.trim()) return EMPTY_SUMMARY
   return null
 }
 
-/** An amend needs no staged changes (it may only reword), but the commit it was opened on must still be the last. */
-function whyNoAmending({ branch, summary, unfinished, lastCommit }: CommitState, amending: string): string | null {
-  if (!branch) return NO_BRANCH_CHECKED_OUT
-  if (unfinished) return unfinishedCommitReason(unfinished)
-  if (lastCommit !== undefined && lastCommit !== amending) return lastCommitMoved(branch, amending)
-  if (!summary.trim()) return EMPTY_SUMMARY
+/**
+ * What the commit would be made of. A new commit needs something staged; an amend doesn't (it may only reword), but
+ * the commit it was opened on must still be the branch's last. Asked only once the branch is known to be checked out.
+ */
+function contentRefusal({ branch, stagedCount, amending, lastCommit }: CommitState): string | null {
+  if (!amending) return stagedCount === 0 ? NOTHING_STAGED : null
+  if (lastCommit === null) return NO_COMMIT_YET
+  if (lastCommit !== undefined && lastCommit !== amending) return lastCommitMoved(branch!, amending)
   return null
+}
+
+function summaryRefusal({ summary }: CommitState): string | null {
+  return summary.trim() ? null : EMPTY_SUMMARY
 }
 
 /** What deciding whether amend mode can be turned on needs to know. */
@@ -128,10 +149,7 @@ export function amendAvailability({ branch, lastCommit, unfinished }: AmendState
 
 /** Why the last commit can't be amended, most fundamental first; null when it can. Both data sources refuse with these. */
 export function whyNoAmend(branch: string | null, lastCommit: string | null | undefined, unfinished: UnfinishedOperation | null): string | null {
-  if (!branch) return NO_BRANCH_CHECKED_OUT
-  if (unfinished) return unfinishedCommitReason(unfinished)
-  if (lastCommit === null) return NO_COMMIT_YET
-  return null
+  return placeRefusal({ branch, unfinished }) ?? (lastCommit === null ? NO_COMMIT_YET : null)
 }
 
 /** The branch has a new last commit since amend mode was turned on (a commit made in a terminal, say). */

@@ -83,13 +83,15 @@ function split(entry: string, count: number): { fields: string[]; path: string }
 function tracked(entry: string, fieldCount: number, oldPath?: string): ListedChange {
   const { fields, path } = split(entry, fieldCount)
   const [, xy = '', sub = '', modeInHead = '', modeInIndex = '', modeInWorkingTree = '', hashInHead = '', hashInIndex = ''] = fields
+  const kind = kindOf(sub)
   const stagedHalf = halfOf(xy[0], oldPath)
   const unstagedHalf = halfOf(xy[1], oldPath)
+  if (unstagedHalf && kind === 'submodule' && !submoduleCommitMoved(sub)) unstagedHalf.insideSubmodule = true
   return {
     change: {
       path,
       status: statusFrom(modeInHead, modeInWorkingTree),
-      kind: kindOf(sub),
+      kind,
       untracked: false,
       staged: stagedStateOf(stagedHalf, unstagedHalf),
       stagedHalf,
@@ -163,6 +165,14 @@ function untracked(path: string): WorkingTreeChange {
 function statusFrom(inHead: string, inWorkingTree: string): Exclude<FileStatus, 'R'> {
   if (inHead === ABSENT) return inWorkingTree === ABSENT ? 'D' : 'A'
   return inWorkingTree === ABSENT ? 'D' : 'M'
+}
+
+/**
+ * Whether a submodule's `sub` field says the commit it has checked out isn't the one the index records (`C`): the
+ * `sub` field describes the half that isn't staged, so without it that half is only what changed inside.
+ */
+function submoduleCommitMoved(sub: string): boolean {
+  return sub[1] === 'C'
 }
 
 /** Whether a submodule's `sub` field says its own files have changes (`M`) or files it doesn't track (`U`). */

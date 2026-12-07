@@ -2,21 +2,16 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  EMPTY_SUMMARY,
   IDENTITY_MISSING,
-  NOTHING_STAGED,
   amendedMessage,
-  branchChangedSince,
+  commitRefusal,
   committedMessage,
   hookRefusal,
   identityProblem,
   identitySavedMessage,
-  lastCommitMoved,
   subjectOf,
-  unfinishedCommitReason,
   whyNoAmend,
 } from '../../../src/lib/commit'
-import { NO_BRANCH_CHECKED_OUT } from '../../../src/lib/remoteButtons'
 import type { AmendPreview, CommitIdentity, CommitRequest, IdentityCheck, OperationResult } from '../../../src/types/git'
 import { checkedOutBranch, unfinishedOperation } from './merge'
 import { GitError, runGit } from './runGit'
@@ -26,29 +21,31 @@ import { readWorkingTree } from './workingTree'
 // hooks run (never --no-verify) and it is signed as the user's config says: the app adds nothing to either.
 
 /**
- * Commits the index on the checked-out branch, after refusing, in the order the user can do something about,
- * whatever git would refuse less clearly or shouldn't be asked to do.
+ * Commits the index on the checked-out branch, after refusing (with `commitRefusal`, as the button and the mock do)
+ * whatever git would refuse less clearly or shouldn't be asked to do, then a commit git doesn't know who makes.
  */
 export async function commitStaged(folder: string, { message, branch, amend }: CommitRequest): Promise<OperationResult> {
-  if (!subjectOf(message)) throw new GitError(EMPTY_SUMMARY)
-  await refuseAnotherBranch(folder, branch)
-  const unfinished = await unfinishedOperation(folder)
-  if (unfinished !== null) throw new GitError(unfinishedCommitReason(unfinished))
-  if (amend !== undefined) return amendLastCommit(folder, branch, amend, message)
-  if (!(await readWorkingTree(folder)).some((change) => change.stagedHalf)) throw new GitError(NOTHING_STAGED)
+  const [checkedOut, unfinished, changes, last] = await Promise.all([
+    checkedOutBranch(folder),
+    unfinishedOperation(folder),
+    readWorkingTree(folder),
+    amend === undefined ? undefined : lastCommitOrNull(folder),
+  ])
+  const stagedCount = changes.filter((change) => change.stagedHalf).length
+  const summary = subjectOf(message)
+  const refusal = commitRefusal({ branch: checkedOut, expected: branch, unfinished, stagedCount, summary, amending: amend, lastCommit: last })
+  if (refusal !== null) throw new GitError(refusal)
   if (!(await identityReady(folder))) throw new GitError(IDENTITY_MISSING)
+  if (amend !== undefined) return amendLastCommit(folder, branch, amend, message)
   await commitWithHooksTraced(folder, message, [])
   return { message: committedMessage(await lastCommit(folder), branch, message) }
 }
 
 /**
  * `git commit --amend`: the branch's last commit made again with this message and whatever is staged (nothing, for a
- * reword). Refused if the branch has moved on from the commit the user saw, which is never handed to git: only
- * compared with what git says HEAD is.
+ * reword). The commit the user saw is never handed to git: `commitRefusal` has compared it with what git says HEAD is.
  */
 async function amendLastCommit(folder: string, branch: string, amending: string, message: string): Promise<OperationResult> {
-  if ((await lastCommitOrNull(folder)) !== amending) throw new GitError(lastCommitMoved(branch, amending))
-  if (!(await identityReady(folder))) throw new GitError(IDENTITY_MISSING)
   await commitWithHooksTraced(folder, message, ['--amend'])
   return { message: amendedMessage(amending, await lastCommit(folder), branch, message) }
 }
@@ -85,12 +82,6 @@ async function lastCommit(folder: string): Promise<string> {
 async function lastCommitOrNull(folder: string): Promise<string | null> {
   const hash = (await runGit(folder, ['rev-parse', '--verify', '--quiet', 'HEAD'], { okExitCodes: [1] })).trim()
   return hash || null
-}
-
-async function refuseAnotherBranch(folder: string, expected: string): Promise<void> {
-  const checkedOut = await checkedOutBranch(folder)
-  if (checkedOut === null) throw new GitError(NO_BRANCH_CHECKED_OUT)
-  if (checkedOut !== expected) throw new GitError(branchChangedSince(expected, checkedOut))
 }
 
 /**

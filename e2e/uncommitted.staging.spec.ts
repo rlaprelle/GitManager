@@ -37,6 +37,14 @@ test.describe('staging and committing', () => {
     // A submodule's own changes are committed inside it: only its commit can be staged here.
     await expect.poll(() => rowNames(notStaged(page))).toEqual(['design-tokens'])
     await expect(diffViewer(page).getByRole('heading', { level: 3 })).toHaveText(['Staged · 8', 'Not staged · 1'])
+    // What is left can't be staged here, so neither its row nor the heading offers to.
+    const tokens = inGroup(notStaged(page), /design-tokens/)
+    await tokens.hover()
+    await expect(tokens.getByTestId('stage-toggle')).toHaveCount(0)
+    await expect(diffViewer(page).getByRole('button', { name: 'Stage all', exact: true })).toHaveCount(0)
+    await tokens.click()
+    await page.keyboard.press('Enter')
+    await expect(status(page)).toHaveText('Changes inside vendor/design-tokens are committed in the submodule itself')
 
     await diffViewer(page).getByRole('button', { name: 'Unstage all' }).click()
     await expect(staged(page)).toHaveCount(0)

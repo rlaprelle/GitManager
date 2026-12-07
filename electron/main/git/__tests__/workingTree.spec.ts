@@ -85,6 +85,14 @@ describe('parseWorkingTree', () => {
     ])
   })
 
+  it('marks a submodule’s unstaged half that is only changes inside it: its commit is the one the index records', () => {
+    const output = [ordinary('.M', 'libs/core', [LINK, LINK, LINK], 'S.M.'), ordinary('MM', 'libs/ui', [LINK, LINK, LINK], 'S..U'), ''].join(NUL)
+    expect(parseWorkingTree(output).map(({ path, stagedHalf, unstagedHalf }) => ({ path, stagedHalf, unstagedHalf }))).toEqual([
+      { path: 'libs/core', stagedHalf: null, unstagedHalf: { status: 'M', insideSubmodule: true } },
+      { path: 'libs/ui', stagedHalf: M, unstagedHalf: { status: 'M', insideSubmodule: true } },
+    ])
+  })
+
   it('marks a conflicted submodule', () => {
     const output = [`u UU S... ${LINK} ${LINK} ${LINK} ${LINK} ${HASH} ${HASH} ${HASH} libs/core`, ''].join(NUL)
     expect(parseWorkingTree(output)).toEqual([

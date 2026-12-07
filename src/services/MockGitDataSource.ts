@@ -27,14 +27,12 @@ import { untrackedOn } from '@/lib/tracking'
 import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
 import {
-  EMPTY_SUMMARY,
   IDENTITY_MISSING,
   amendedMessage,
-  branchChangedSince,
+  commitRefusal,
   committedMessage,
   identityProblem,
   identitySavedMessage,
-  lastCommitMoved,
   subjectOf,
   whyNoAmend,
 } from '@/lib/commit'
@@ -81,7 +79,7 @@ import type {
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
-import { commitSample, sampleDiffOf, stageSample, takeStaged, unstageSample } from './mockWorkingTree'
+import { commitSample, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
 const SAMPLE_REMOTE = 'origin'
@@ -279,14 +277,21 @@ export class MockGitDataSource implements GitDataSource {
   /** A new commit at the top of the sample history, on the checked-out branch, of what is staged. */
   async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
-    if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
-    if (repo.currentBranch !== request.branch) throw new Error(branchChangedSince(request.branch, repo.currentBranch))
     const subject = subjectOf(request.message)
-    if (!subject) throw new Error(EMPTY_SUMMARY)
-    if (request.amend !== undefined) return this.amend(repo, request, request.amend)
-    const { files, left } = commitSample(repo.workingTree)
+    const refusal = commitRefusal({
+      branch: repo.currentBranch,
+      expected: request.branch,
+      unfinished: await this.getUnfinishedOperation(repoId),
+      stagedCount: repo.workingTree.filter((change) => change.stagedHalf).length,
+      summary: subject,
+      amending: request.amend,
+      lastCommit: request.amend === undefined ? undefined : this.lastCommitOf(repo),
+    })
+    if (refusal !== null) throw new Error(refusal)
     if (!this.identity) throw new Error(IDENTITY_MISSING)
-    const local = this.localBranch(repo, repo.currentBranch)
+    if (request.amend !== undefined) return this.amend(repo, request, request.amend, this.identity)
+    const { files, left } = commitSample(repo.workingTree)
+    const local = this.localBranch(repo, request.branch)
     const hash = `cc${String(++this.commitsMade).padStart(5, '0')}`
     repo.commits.unshift({
       hash,
@@ -310,11 +315,9 @@ export class MockGitDataSource implements GitDataSource {
    * The branch's last commit made again at the top of the history, with the new message and what is staged added.
    * The commit it replaces leaves the history unless another branch still has it (a remote one, once pushed).
    */
-  private amend(repo: SampleRepository, request: CommitRequest, amending: string): OperationResult {
+  private amend(repo: SampleRepository, request: CommitRequest, amending: string, identity: CommitIdentity): OperationResult {
     const local = this.localBranch(repo, request.branch)
-    if (local.tipHash !== amending) throw new Error(lastCommitMoved(local.name, amending))
-    const { files, left } = takeStaged(repo.workingTree)
-    if (!this.identity) throw new Error(IDENTITY_MISSING)
+    const { files, left } = commitSample(repo.workingTree)
     const before = this.sampleCommit(repo.id, amending)
     const upstreamHadIt = this.upstreamHas(repo, local, amending)
     const hash = `cc${String(++this.commitsMade).padStart(5, '0')}`
@@ -326,7 +329,7 @@ export class MockGitDataSource implements GitDataSource {
       message: subject,
       body: request.message.trim().slice(subject.length).trim(),
       refs: [],
-      committer: { name: this.identity.name, email: this.identity.email, date: new Date().toISOString() },
+      committer: { name: identity.name, email: identity.email, date: new Date().toISOString() },
       files: [...structuredClone(before.files).filter((file) => !added.has(file.path)), ...files],
     })
     repo.workingTree = left
@@ -335,6 +338,11 @@ export class MockGitDataSource implements GitDataSource {
     moveLabel(repo, local.name, hash)
     if (!reachedByAnyBranch(repo).has(amending)) repo.commits = repo.commits.filter((commit) => commit.hash !== amending)
     return { message: amendedMessage(amending, hash, local.name, request.message) }
+  }
+
+  /** The checked-out branch's last commit: null on a branch with none yet (one the sample's list doesn't have). */
+  private lastCommitOf(repo: SampleRepository): string | null {
+    return repo.localBranches.find((local) => local.name === repo.currentBranch)?.tipHash ?? null
   }
 
   /** Whether the branch's upstream (a remote branch it can still see) has the commit. */
@@ -346,9 +354,8 @@ export class MockGitDataSource implements GitDataSource {
   /** The checked-out branch's tip, with its message whole and the remote branches it is on. */
   async previewAmend(repoId: string): Promise<AmendPreview> {
     const repo = this.repository(repoId)
-    const tip = repo.localBranches.find((local) => local.name === repo.currentBranch)?.tipHash ?? null
-    // The samples leave nothing unfinished.
-    const refusal = whyNoAmend(repo.currentBranch, tip, null)
+    const tip = this.lastCommitOf(repo)
+    const refusal = whyNoAmend(repo.currentBranch, tip, await this.getUnfinishedOperation(repoId))
     if (refusal) throw new Error(refusal)
     const { message, body } = this.sampleCommit(repoId, tip!)
     const onRemote = repo.remoteBranches.filter((remote) => reachableFrom(repo, remote.tipHash).has(tip!)).map((remote) => remote.name)

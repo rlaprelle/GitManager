@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { unfinishedCommitReason } from '@/lib/commit'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 import { NO_COMMIT_YET } from '@/lib/commit'
@@ -292,5 +293,21 @@ describe('MockGitDataSource amending', () => {
     expect(commits.map((commit) => commit.hash)).toContain(hash)
     const local = (await source.getBranches('inventory')).local.find((branch) => branch.name === repo!.currentBranch)
     expect(local).toMatchObject({ ahead: before.ahead, behind: before.behind })
+  })
+})
+
+describe('MockGitDataSource committing', () => {
+  it('refuses while git is in the middle of something, as git and the Commit button do', async () => {
+    const source = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+    source.getUnfinishedOperation = async () => 'merge'
+    await expect(source.commit('storefront', { message: 'Summary', branch: 'develop' })).rejects.toThrow(unfinishedCommitReason('merge'))
+  })
+
+  it('refuses to amend, or to read the commit to amend, while git is in the middle of something', async () => {
+    const source = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+    const { hash } = await source.previewAmend('storefront')
+    source.getUnfinishedOperation = async () => 'rebase'
+    await expect(source.previewAmend('storefront')).rejects.toThrow(unfinishedCommitReason('rebase'))
+    await expect(source.commit('storefront', { message: 'Summary', branch: 'develop', amend: hash })).rejects.toThrow(unfinishedCommitReason('rebase'))
   })
 })

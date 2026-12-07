@@ -173,18 +173,20 @@ const field =
       <GmIcon name="warning" :size="14" class="mt-0.5 flex-none" />
       <p class="m-0 min-w-0 [overflow-wrap:anywhere]">{{ amend.warning }}</p>
     </div>
-    <!-- A hook's refusal keeps git's lines as they were, so the end of what it said reads as it did in a terminal. -->
+    <!-- A hook's refusal keeps git's lines as they were, so the end of what it said reads as it did in a terminal. On a
+         short window the box gives up height before the message does, and its text, as tall as the box (stretched,
+         not its own height), scrolls inside it rather than running past it into the header's clipped edge. -->
     <div
       v-if="failure"
       role="alert"
       data-testid="commit-failure"
-      class="ml-[23px] flex min-h-0 items-start gap-2 rounded-lg bg-gm-warn-bg py-2 pr-2 pl-3 text-gm-warn"
+      class="ml-[23px] flex min-h-0 items-stretch gap-2 rounded-lg bg-gm-warn-bg py-2 pr-2 pl-3 text-gm-warn"
     >
       <p class="m-0 max-h-[132px] min-w-0 flex-auto overflow-auto font-mono text-[11px] leading-[16px] whitespace-pre-wrap [overflow-wrap:anywhere] first-letter:uppercase">{{ failure }}</p>
       <button
         type="button"
         aria-label="Dismiss"
-        class="flex size-6 flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-warn hover:bg-gm-hover"
+        class="flex size-6 flex-none cursor-pointer items-center justify-center self-start rounded-md border-0 bg-transparent text-gm-warn hover:bg-gm-hover"
         @click="emit('dismissFailure')"
       >
         <GmIcon name="remove" :size="13" />
