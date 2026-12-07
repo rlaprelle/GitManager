@@ -63,6 +63,15 @@ describe('IdentityDialog', () => {
     expect(wrapper.findAll('input').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
   })
 
+  it('says it amends when the answers are for an amend', async () => {
+    const wrapper = mountDialog()
+    expect(button(wrapper, 'Save and commit').exists()).toBe(true)
+    await wrapper.setProps({ amending: true })
+    expect(button(wrapper, 'Save and amend').exists()).toBe(true)
+    await wrapper.setProps({ saving: true })
+    expect(button(wrapper, 'Amending…').attributes('disabled')).toBeDefined()
+  })
+
   it('closes when the question goes, and opens again, with the question’s values, when there is another', async () => {
     const wrapper = mountDialog()
     await field(wrapper, 'text').setValue('Typed')

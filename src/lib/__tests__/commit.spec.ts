@@ -4,7 +4,15 @@ import {
   EMPTY_SUMMARY,
   HOOK_OUTPUT_LINES,
   NOTHING_STAGED,
+  NO_COMMIT_YET,
+  amendAvailability,
+  amendedMessage,
+  amendBranchLeft,
   branchChangedSince,
+  draftOfMessage,
+  lastCommitMoved,
+  pushedAmendWarning,
+  whyNoAmend,
   commitButtonFor,
   commitMessageOf,
   commitRefusal,
@@ -62,6 +70,74 @@ describe('commitButtonFor', () => {
   })
 })
 
+describe('commitButtonFor in amend mode', () => {
+  const amending: CommitState = { branch: 'develop', stagedCount: 0, summary: 'Fix the cart', unfinished: null, amending: 'a1b2c3d4e5f6', lastCommit: 'a1b2c3d4e5f6' }
+  const note = (fields: Partial<CommitState>) => commitButtonFor({ ...amending, ...fields }).state
+
+  it('names the commit it amends, and can be pressed with nothing staged (a reword)', () => {
+    expect(commitButtonFor(amending)).toEqual({ label: 'Amend a1b2c3d', state: { available: true, note: null } })
+    expect(commitButtonFor({ ...amending, stagedCount: 3, lastCommit: undefined }).label).toBe('Amend a1b2c3d')
+    expect(note({ lastCommit: undefined })).toEqual({ available: true, note: null })
+  })
+
+  it('says why it can’t be pressed, the most fundamental reason first', () => {
+    expect(note({ branch: null, unfinished: 'merge', summary: '' })).toEqual({ available: false, note: NO_BRANCH_CHECKED_OUT })
+    expect(note({ unfinished: 'rebase', lastCommit: 'ffff', summary: '' })).toEqual({ available: false, note: unfinishedCommitReason('rebase') })
+    expect(note({ lastCommit: 'ffffffffffff', summary: '' })).toEqual({ available: false, note: lastCommitMoved('develop', 'a1b2c3d4e5f6') })
+    expect(note({ lastCommit: null })).toEqual({ available: false, note: NO_COMMIT_YET })
+    expect(note({ summary: ' ' })).toEqual({ available: false, note: EMPTY_SUMMARY })
+  })
+
+  it('is a new commit again with amending null', () => {
+    expect(commitButtonFor({ ...amending, amending: null }).state).toEqual({ available: false, note: NOTHING_STAGED })
+  })
+})
+
+describe('amendAvailability', () => {
+  it('is available on a branch with a commit and nothing unfinished, and while the branches aren’t known', () => {
+    expect(amendAvailability({ branch: 'main', lastCommit: 'a1b2', unfinished: null })).toEqual({ available: true, note: null })
+    expect(amendAvailability({ branch: 'main', lastCommit: undefined, unfinished: null })).toEqual({ available: true, note: null })
+  })
+
+  it('says why not, the most fundamental reason first', () => {
+    expect(amendAvailability({ branch: null, lastCommit: null, unfinished: 'merge' })).toEqual({ available: false, note: NO_BRANCH_CHECKED_OUT })
+    expect(amendAvailability({ branch: 'main', lastCommit: null, unfinished: 'revert' })).toEqual({ available: false, note: unfinishedCommitReason('revert') })
+    expect(amendAvailability({ branch: 'main', lastCommit: null, unfinished: null })).toEqual({ available: false, note: NO_COMMIT_YET })
+    expect(NO_COMMIT_YET).toBe('There is no commit to amend yet')
+    expect(whyNoAmend('main', 'a1b2', null)).toBeNull()
+  })
+})
+
+describe('draftOfMessage', () => {
+  it('takes the first line as the summary and the rest, after the blank line, as the description', () => {
+    expect(draftOfMessage('Fix the cart\n\nWith a way back.\n\n  And code.\n')).toEqual({ summary: 'Fix the cart', description: 'With a way back.\n\n  And code.' })
+    expect(draftOfMessage('Fix the cart\r\n\r\nDetails\r\n')).toEqual({ summary: 'Fix the cart', description: 'Details' })
+    expect(draftOfMessage('Only a summary\n')).toEqual({ summary: 'Only a summary', description: '' })
+  })
+
+  it('gives back the message it was made from', () => {
+    const message = 'Fix the cart\n\nWith a way back.'
+    const { summary, description } = draftOfMessage(message)
+    expect(commitMessageOf(summary, description)).toBe(message)
+  })
+})
+
+describe('what amending says', () => {
+  it('warns that a remote branch has the commit, naming the upstream first, and that the push will need force', () => {
+    expect(pushedAmendWarning('a1b2c3d4e5', 'main', ['origin/main'], 'origin/main')).toBe(
+      'origin/main already has a1b2c3d. Once it is amended, pushing main needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal',
+    )
+    expect(pushedAmendWarning('a1b2c3d4e5', 'main', ['origin/release', 'origin/main'], 'origin/main')).toMatch(
+      /^origin\/main \(and 1 other remote branch\) already has a1b2c3d\./,
+    )
+    expect(pushedAmendWarning('a1b2c3d4e5', 'topic', ['origin/a', 'origin/b', 'origin/c'], null)).toMatch(/^origin\/a \(and 2 other remote branches\) already/)
+  })
+
+  it('names the commit before and after, the branch and the summary', () => {
+    expect(amendedMessage('a1b2c3d4e5', 'e4f5a6b7c8', 'develop', 'Fix the cart\n\nDetails')).toBe('Amended a1b2c3d on develop, now e4f5a6b: Fix the cart')
+  })
+})
+
 describe('commitRefusal', () => {
   const ready: CommitState = { branch: 'develop', expected: 'develop', stagedCount: 2, summary: 'Fix the cart', unfinished: null }
 
@@ -76,6 +152,21 @@ describe('commitRefusal', () => {
     expect(refusal({})).toBeNull()
     // The button knows no other branch than the one checked out.
     expect(refusal({ expected: undefined })).toBeNull()
+  })
+
+  it('refuses an amend in the same order, with the commit it was opened on in place of something staged', () => {
+    const refusal = (fields: Partial<CommitState>) => commitRefusal({ ...ready, stagedCount: 0, amending: 'a1b2c3d4e5f6', lastCommit: 'a1b2c3d4e5f6', ...fields })
+    const everything: Partial<CommitState> = { expected: 'main', unfinished: 'merge', lastCommit: 'ffffffffffff', summary: '' }
+    expect(refusal({ ...everything, branch: null })).toBe(NO_BRANCH_CHECKED_OUT)
+    // Another branch checked out since amend mode was turned on: said for the amend, before it is pressed.
+    expect(refusal(everything)).toBe(amendBranchLeft('main', 'develop'))
+    expect(refusal({ ...everything, expected: 'develop' })).toBe(unfinishedCommitReason('merge'))
+    expect(refusal({ lastCommit: 'ffffffffffff', summary: '' })).toBe(lastCommitMoved('develop', 'a1b2c3d4e5f6'))
+    expect(refusal({ lastCommit: null, summary: '' })).toBe(NO_COMMIT_YET)
+    // An empty hash is still an amend (the sources run --amend for it), of a commit that isn't the last.
+    expect(refusal({ amending: '', stagedCount: 2 })).toBe(lastCommitMoved('develop', ''))
+    expect(refusal({ summary: ' ' })).toBe(EMPTY_SUMMARY)
+    expect(refusal({})).toBeNull()
   })
 })
 
@@ -96,6 +187,9 @@ describe('what a commit says', () => {
   it('says when another branch is checked out', () => {
     expect(branchChangedSince('develop', 'main')).toBe('main is checked out now, not develop: nothing was committed')
     expect(branchChangedSince('develop', null)).toBe('A detached HEAD is checked out now, not develop: nothing was committed')
+    expect(amendBranchLeft('develop', 'main')).toBe(
+      'main is checked out now, not develop, whose last commit is being amended: check out develop again, or turn Amend last commit off',
+    )
   })
 })
 

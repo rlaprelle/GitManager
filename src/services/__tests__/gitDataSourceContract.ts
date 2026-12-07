@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { invertHunks } from '@/lib/diff'
 import { noUncommittedChanges } from '@/lib/workingTree'
-import { EMPTY_SUMMARY, IDENTITY_MISSING, NOTHING_STAGED, branchChangedSince, identitySavedMessage } from '@/lib/commit'
+import {
+  EMPTY_SUMMARY,
+  IDENTITY_MISSING,
+  NOTHING_STAGED,
+  amendedMessage,
+  amendBranchLeft,
+  branchChangedSince,
+  identitySavedMessage,
+  lastCommitMoved,
+} from '@/lib/commit'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import type { CloneProgress, Commit, CompareSide, Hunk, Repository, StagingGroup, WorkingTreeChange } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
@@ -68,6 +77,11 @@ export interface StagingSubject {
   repoId: string
   /** The checked-out branch. */
   branch: string
+  /**
+   * Arranges for the branch's last commit to be on a remote branch, which the branch tracks, as a push would,
+   * and names that remote branch ('origin/main').
+   */
+  pushed(): Promise<string>
 }
 
 export interface StagingOptions {
@@ -282,6 +296,106 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       await source.commit(repoId, { message: 'Summary', branch })
       const [newest] = (await source.getHistory(repoId, 1)).commits
       expect(newest).toMatchObject({ message: 'Summary', author: 'Ada Lovelace' })
+    })
+  })
+
+  describeAmendingRules(name, createStagingSubject)
+}
+
+function describeAmendingRules(name: string, createStagingSubject: (options: StagingOptions) => Promise<StagingSubject>): void {
+  describe(`${name} follows the GitDataSource contract for amending the last commit`, () => {
+    const changesOf = ({ source, repoId }: StagingSubject) => source.getWorkingTreeFiles(repoId)
+    const tipOf = async ({ source, repoId, branch }: StagingSubject) =>
+      (await source.getBranches(repoId)).local.find((local) => local.name === branch)!
+    const filesOf = async ({ source, repoId }: StagingSubject, hash: string) =>
+      (await source.getCommitFiles(repoId, hash)).map((file) => file.path).sort()
+    const historyHashes = async ({ source, repoId }: StagingSubject) => (await source.getHistory(repoId, WHOLE_HISTORY)).commits.map((c) => c.hash)
+
+    it('previews the branch’s last commit: its hash and whole message, on no remote branch yet', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const { tipHash } = await tipOf(subject)
+      const details = await source.getCommitDetails(repoId, tipHash)
+      const preview = await source.previewAmend(repoId)
+      expect(preview).toEqual({ hash: tipHash, message: details.body ? `${details.subject}\n\n${details.body}` : details.subject, onRemote: [] })
+      await expect(source.previewAmend('no-such-repo')).rejects.toThrow('Unknown repository')
+    })
+
+    it('makes the last commit again with the new message and what is staged, in its place, leaving what isn’t staged', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const before = await changesOf(subject)
+      const { hash } = await source.previewAmend(repoId)
+      const [oldDetails, oldFiles] = await Promise.all([source.getCommitDetails(repoId, hash), filesOf(subject, hash)])
+      const { message } = await source.commit(repoId, { message: 'Add the files, and more\n\nWith what was staged.', branch, amend: hash })
+      const { tipHash } = await tipOf(subject)
+      expect(tipHash).not.toBe(hash)
+      expect(message).toBe(amendedMessage(hash, tipHash, branch, 'Add the files, and more'))
+      const details = await source.getCommitDetails(repoId, tipHash)
+      expect(details).toMatchObject({ subject: 'Add the files, and more', body: 'With what was staged.', parents: oldDetails.parents, author: oldDetails.author })
+      const staged = before.filter((change) => change.stagedHalf).map((change) => change.path)
+      expect(await filesOf(subject, tipHash)).toEqual([...new Set([...oldFiles, ...staged])].sort())
+      const after = await changesOf(subject)
+      expect(after.map((change) => change.path)).toEqual(before.filter((change) => change.unstagedHalf).map((change) => change.path))
+      const history = await historyHashes(subject)
+      expect(history[0]).toBe(tipHash)
+      expect(history, 'nothing else has the amended commit, so it leaves the history').not.toContain(hash)
+    })
+
+    it('rewords the last commit with nothing staged, changing nothing else', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const staged = (await changesOf(subject)).filter((change) => change.stagedHalf).map((change) => change.path)
+      await source.unstage(repoId, staged)
+      const before = await changesOf(subject)
+      const { hash } = await source.previewAmend(repoId)
+      const oldFiles = await filesOf(subject, hash)
+      await source.commit(repoId, { message: 'Reworded', branch, amend: hash })
+      const { tipHash } = await tipOf(subject)
+      expect((await source.getCommitDetails(repoId, tipHash)).subject).toBe('Reworded')
+      expect(await filesOf(subject, tipHash)).toEqual(oldFiles)
+      expect(await changesOf(subject)).toEqual(before)
+    })
+
+    it('refuses to amend with the first reason in the Commit button’s order, amending nothing, then asks who commits', async () => {
+      const subject = await createStagingSubject({ identity: false })
+      const { source, repoId, branch } = subject
+      const { hash } = await source.previewAmend(repoId)
+      const history = await source.getHistory(repoId, 5)
+      const elsewhere = '0123456789abcdef0123456789abcdef01234567'
+      // No summary, a commit that is no longer the last, and another branch named: the branch comes first.
+      await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch: 'not-checked-out', amend: elsewhere })).rejects.toThrow(
+        amendBranchLeft('not-checked-out', branch),
+      )
+      await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch, amend: elsewhere })).rejects.toThrow(lastCommitMoved(branch, elsewhere))
+      await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch, amend: hash })).rejects.toThrow(EMPTY_SUMMARY)
+      // Who commits is asked last, since only git knows.
+      await expect(source.commit(repoId, { message: 'Summary', branch, amend: hash })).rejects.toThrow(IDENTITY_MISSING)
+      expect(await source.getHistory(repoId, 5)).toEqual(history)
+    })
+
+    it('takes an empty amend hash for an amend of a commit that isn’t the last, never for a new commit, rewriting nothing', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const history = await source.getHistory(repoId, 5)
+      const changes = await changesOf(subject)
+      await expect(source.commit(repoId, { message: 'Rewritten', branch, amend: '' })).rejects.toThrow(lastCommitMoved(branch, ''))
+      expect(await source.getHistory(repoId, 5)).toEqual(history)
+      expect(await changesOf(subject)).toEqual(changes)
+    })
+
+    it('names the remote branch that has the commit, which keeps it after the amend, and the branch then diverges from it', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const remote = await subject.pushed()
+      const { hash, onRemote } = await source.previewAmend(repoId)
+      expect(onRemote).toEqual([remote])
+      expect((await tipOf(subject)).upstream).toMatchObject({ name: remote, gone: false })
+      await source.commit(repoId, { message: 'Amended after the push', branch, amend: hash })
+      expect(await tipOf(subject)).toMatchObject({ ahead: 1, behind: 1 })
+      const { commits } = await source.getHistory(repoId, WHOLE_HISTORY)
+      expect(commits.find((commit) => commit.hash === hash)?.refs).toContain(remote)
+      expect((await source.previewAmend(repoId)).onRemote).toEqual([])
     })
   })
 }

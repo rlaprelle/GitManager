@@ -34,6 +34,7 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCl
   unstage: ['repo', ['src/app.ts']],
   getCommitIdentity: ['repo'],
   setCommitIdentity: ['repo', { name: 'Ada Lovelace', email: 'ada@example.com' }],
+  previewAmend: ['repo'],
   commit: ['repo', { message: 'Fix the cart\n\nIt dropped items.', branch: 'main' }],
   compareFiles: [WORKING_FILE, PICKED_FILE],
   chooseCompareFile: [],

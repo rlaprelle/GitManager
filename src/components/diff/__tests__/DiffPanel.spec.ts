@@ -352,6 +352,16 @@ describe('DiffPanel heading a commit with its details', () => {
     expect(panel.emitted('copyHash')).toEqual([[expiryCommit.hash]])
   })
 
+  it('offers Amend… only for the checked-out branch’s last commit, and passes it on', async () => {
+    const panel = await mountWithDetails()
+    expect(panel.find('[data-testid="amend-commit"]').exists()).toBe(false)
+    await panel.setProps({ commitAmend: { available: true, note: null } })
+    await panel.get('[data-testid="amend-commit"]').trigger('click')
+    expect(panel.emitted('amendLastCommit')).toEqual([[]])
+    await panel.setProps({ busy: true })
+    expect(panel.get('[data-testid="amend-commit"]').attributes('disabled')).toBeDefined()
+  })
+
   it('keeps Compare two files… beside the details', async () => {
     const panel = await mountWithDetails()
     const header = panel.get('[data-testid="commit-details"]').element.parentElement!
@@ -429,6 +439,7 @@ describe('DiffPanel showing uncommitted changes', () => {
     busy: false,
     canStage: true,
     canCommit: true,
+    amend: { toggle: { available: true, note: null }, on: false, warning: null, rewordOnly: false },
   }
 
   function mountUncommitted(
@@ -458,7 +469,7 @@ describe('DiffPanel showing uncommitted changes', () => {
   it('heads them with the commit message being written, and lists them in two groups, with no hash, author or parents', () => {
     const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS })
     const header = wrapper.findComponent(CommitComposer)
-    expect(header.props()).toMatchObject({ draft: VIEW.draft, button: VIEW.button, failure: null, committing: false, busy: false })
+    expect(header.props()).toMatchObject({ draft: VIEW.draft, button: VIEW.button, failure: null, committing: false, busy: false, amend: VIEW.amend })
     expect(header.get('h2').text()).toBe('Uncommitted changes')
     expect(wrapper.findComponent(StagingFileList).props()).toMatchObject({ rows: ROWS, selectedIndex: 0, busy: false, canStage: true })
     expect(wrapper.findComponent(ChangedFileList).exists()).toBe(false)
@@ -480,6 +491,7 @@ describe('DiffPanel showing uncommitted changes', () => {
     composer.vm.$emit('draft', { summary: 'Fix', description: '' })
     composer.vm.$emit('commit')
     composer.vm.$emit('dismissFailure')
+    composer.vm.$emit('amend', true)
     expect(wrapper.emitted('toggleStaging')).toEqual([[2]])
     expect(wrapper.emitted('stageAll')).toEqual([[]])
     expect(wrapper.emitted('unstageAll')).toEqual([[]])
@@ -488,6 +500,7 @@ describe('DiffPanel showing uncommitted changes', () => {
     expect(wrapper.emitted('commitDraft')).toEqual([[{ summary: 'Fix', description: '' }]])
     expect(wrapper.emitted('commit')).toEqual([[]])
     expect(wrapper.emitted('dismissCommitFailure')).toEqual([[]])
+    expect(wrapper.emitted('setAmend')).toEqual([[true]])
   })
 
   it('only shows the changes where the host offers no committing or staging', () => {

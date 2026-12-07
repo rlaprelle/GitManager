@@ -33,6 +33,7 @@ import type {
   BranchLists,
   Branches,
   CheckoutOptions,
+  AmendPreview,
   CheckoutResult,
   CheckoutTarget,
   CloneProgress,
@@ -63,7 +64,7 @@ import type {
   WorkingTreeChange,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
-import { commitIdentity, commitStaged, saveCommitIdentity } from './commit'
+import { commitIdentity, commitStaged, previewAmend, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
@@ -142,7 +143,7 @@ const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix
 const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
 
 /** Full or abbreviated commit hash. Checked so a "hash" can never be read as a git option. */
-const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
+export const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
 
 /**
  * Reads repositories with the user's installed git; switches, creates and deletes branches, fetches,
@@ -356,6 +357,11 @@ export class GitCliDataSource implements GitDataSource {
   /** See `commit.ts`: git's own commit, hooks and signing as the user's config says. */
   async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
     return commitStaged(await this.folderOf(repoId), request)
+  }
+
+  /** See `commit.ts`: HEAD's commit, its message, and the remote branches that have it. */
+  async previewAmend(repoId: string): Promise<AmendPreview> {
+    return previewAmend(await this.folderOf(repoId))
   }
 
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */

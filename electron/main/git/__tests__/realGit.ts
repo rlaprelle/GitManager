@@ -13,6 +13,7 @@ import {
   createScratchRepository,
   addMovedSubmoduleInFixture,
   createStagingRepository,
+  gitInFixture,
   originOf,
   removeFixtures,
   renameInFixture,
@@ -117,6 +118,15 @@ export const allFixtures = (): StoredRepository[] => [
 let mergeRepositories = 0
 let stagingRepositories = 0
 
+/** Gives a repository a new, bare origin beside it and pushes its main there, tracking it: origin/main has main's last commit. */
+async function pushToNewOrigin(folder: string): Promise<string> {
+  const origin = `${folder}-origin.git`
+  await gitInFixture(fixtures, fixtures.root, 'init', '--quiet', '--bare', origin)
+  await gitInFixture(fixtures, folder, 'remote', 'add', 'origin', origin)
+  await gitInFixture(fixtures, folder, 'push', '--quiet', '--set-upstream', 'origin', 'main')
+  return 'origin/main'
+}
+
 /**
  * Points git's global config at a fresh, empty file of this test's own until it finishes: what the test saves
  * there (a name and email for committing) reaches no other test.
@@ -168,7 +178,7 @@ export const realGitSubjects: ContractSubjects = {
     if (!identity) await useOwnGlobalConfig()
     const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
     if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
-    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main' }
+    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
   },
 }
 

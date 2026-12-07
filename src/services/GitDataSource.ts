@@ -1,4 +1,5 @@
 import type {
+  AmendPreview,
   AddRepositoryResult,
   Branches,
   CloneProgress,
@@ -108,9 +109,16 @@ export interface GitDataSource {
    * Commits what is staged on the checked-out branch, running the repository's hooks and signing as the user's git
    * config says. Rejects, committing nothing, a message with no summary, nothing staged, another branch checked out
    * than `request.branch` (or none), a merge, rebase or the like left unfinished, no name or email, and whatever
-   * git or a hook refuses.
+   * git or a hook refuses. With `request.amend` it makes the branch's last commit again instead, with this message
+   * and anything staged added (nothing staged is a reword); it also rejects a branch that has moved on from that commit.
    */
   commit(repoId: string, request: CommitRequest): Promise<OperationResult>
+  /**
+   * The commit Amend would make again, the checked-out branch's last: its message, and the remote branches that
+   * already have it. Rejects, as `whyNoAmend` says, no branch checked out, an operation left unfinished, and a
+   * branch with no commit yet.
+   */
+  previewAmend(repoId: string): Promise<AmendPreview>
   /**
    * Diff of two files, each in a listed repository (working tree or a branch; paths relative to the
    * repository) or picked on disk. Rejects an unknown repository, branch or picked file, and a

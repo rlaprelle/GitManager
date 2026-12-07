@@ -8,12 +8,17 @@ import GmIcon from './GmIcon.vue'
 // global config, so every repository on this computer (and git in a terminal) uses them from then on; the dialog
 // says so, since that reaches beyond the repository open here.
 
-const props = defineProps<{
-  /** The questions, started from what git's config has; null when none are asked. */
-  question: IdentityQuestion | null
-  /** The answers are being saved and the commit made: the form is locked. */
-  saving: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** The questions, started from what git's config has; null when none are asked. */
+    question: IdentityQuestion | null
+    /** The answers are being saved and the commit made: the form is locked. */
+    saving: boolean
+    /** What the answers are for: the last commit is being amended, not a new one made. */
+    amending?: boolean
+  }>(),
+  { amending: false },
+)
 
 const emit = defineEmits<{ save: [identity: CommitIdentity]; cancel: [] }>()
 
@@ -104,7 +109,8 @@ const secondaryButton =
           class="inline-flex h-9 cursor-pointer items-center rounded-lg border-0 bg-gm-accent px-3.5 font-semibold text-gm-on-accent disabled:cursor-default disabled:opacity-50"
           :disabled="saving"
         >
-          {{ saving ? 'Committing…' : 'Save and commit' }}
+          <template v-if="amending">{{ saving ? 'Amending…' : 'Save and amend' }}</template>
+          <template v-else>{{ saving ? 'Committing…' : 'Save and commit' }}</template>
         </button>
       </div>
     </form>

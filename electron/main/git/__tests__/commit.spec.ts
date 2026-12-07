@@ -2,10 +2,17 @@
 import { describe, expect, it } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HOOK_OUTPUT_LINES, IDENTITY_MISSING, hookRefusal, unfinishedCommitReason } from '../../../../src/lib/commit'
+import { HOOK_OUTPUT_LINES, IDENTITY_MISSING, NO_COMMIT_YET, hookRefusal, unfinishedCommitReason } from '../../../../src/lib/commit'
 import { NO_BRANCH_CHECKED_OUT } from '../../../../src/lib/remoteButtons'
 import { refusingHook } from '../commit'
-import { createMergeRepository, createStagingRepository, createUncommittedRepository, fixtureGit, gitInFixture } from './fixtures'
+import {
+  createMergeRepository,
+  createRepositoryWithRemote,
+  createStagingRepository,
+  createUncommittedRepository,
+  fixtureGit,
+  gitInFixture,
+} from './fixtures'
 import { fixtures, sourceFor, useOwnGlobalConfig, useRealGit } from './realGit'
 
 // Committing on real git: the hooks (which refused, and what it said), signing's failures, the refusals the
@@ -160,6 +167,56 @@ describe('GitCliDataSource committing', () => {
     const before = await head(folder)
     await expect(source.commit('repo', COMMIT)).rejects.toThrow(IDENTITY_MISSING)
     expect(await head(folder)).toBe(before)
+  })
+})
+
+describe('GitCliDataSource amending', () => {
+  it('refuses to preview or amend with no branch checked out, no commit yet, or a merge unfinished', async () => {
+    const { folder, source } = await stagingRepository()
+    const hash = await head(folder)
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--detach')
+    await expect(source.previewAmend('repo')).rejects.toThrow(NO_BRANCH_CHECKED_OUT)
+
+    const fresh = await createUncommittedRepository(fixtures, `amend-unborn-${++repositories}`)
+    await expect(sourceFor({ id: 'fresh', path: fresh }).previewAmend('fresh')).rejects.toThrow(NO_COMMIT_YET)
+
+    const merging = await createMergeRepository(fixtures, `amend-merging-${++repositories}`)
+    await gitInFixture(fixtures, merging, 'merge', 'feature/login').catch(() => {})
+    const mergingSource = sourceFor({ id: 'merging', path: merging })
+    await expect(mergingSource.previewAmend('merging')).rejects.toThrow(unfinishedCommitReason('merge'))
+    const amend = { ...COMMIT, amend: await head(merging) }
+    await expect(mergingSource.commit('merging', amend)).rejects.toThrow(unfinishedCommitReason('merge'))
+    await expect(source.commit('repo', { ...COMMIT, amend: hash })).rejects.toThrow(NO_BRANCH_CHECKED_OUT)
+  })
+
+  it('previews the message as git keeps it, a hook’s trailer and a line starting with # included', async () => {
+    const { folder, source } = await stagingRepository()
+    await writeHook(folder, 'commit-msg', 'echo >> "$1"', 'echo "Signed-off-by: Lint Bot <bot@example.com>" >> "$1"')
+    await source.commit('repo', { message: 'Show the empty cart\n\n# Not a comment', branch: 'main' })
+    const { message } = await source.previewAmend('repo')
+    expect(message).toBe('Show the empty cart\n\n# Not a comment\n\nSigned-off-by: Lint Bot <bot@example.com>')
+  })
+
+  it('runs the hooks: a refusing one amends nothing, and is named', async () => {
+    const { folder, source } = await stagingRepository()
+    const before = await head(folder)
+    await writeHook(folder, 'pre-commit', 'echo "Not today" >&2', 'exit 1')
+    await expect(source.commit('repo', { ...COMMIT, amend: before })).rejects.toThrow(hookRefusal('pre-commit', 'Not today'))
+    expect(await head(folder)).toBe(before)
+    await writeHook(folder, 'pre-commit', 'echo ran > .git/pre-commit-ran')
+    const { message } = await source.commit('repo', { ...COMMIT, amend: before })
+    expect(message).toBe(`Amended ${before.slice(0, 7)} on main, now ${(await head(folder)).slice(0, 7)}: Show the empty cart`)
+    expect(await readFile(join(folder, '.git', 'pre-commit-ran'), 'utf8')).toContain('ran')
+  })
+
+  it('lists every remote branch that has the commit, by name, and not a remote’s HEAD', async () => {
+    const folder = await createRepositoryWithRemote(fixtures, `amend-remote-${++repositories}`)
+    const source = sourceFor({ id: 'repo', path: folder })
+    await gitInFixture(fixtures, folder, 'push', '--quiet', 'origin', 'main:release')
+    await gitInFixture(fixtures, folder, 'fetch', '--quiet', 'origin')
+    await gitInFixture(fixtures, folder, 'remote', 'set-head', 'origin', 'main')
+    // origin's feature branches started at main's last commit, so they have it too.
+    expect((await source.previewAmend('repo')).onRemote.sort()).toEqual(['origin/feature/local', 'origin/feature/remote', 'origin/main', 'origin/release'])
   })
 })
 

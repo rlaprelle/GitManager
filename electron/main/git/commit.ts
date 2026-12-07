@@ -1,8 +1,18 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { IDENTITY_MISSING, commitRefusal, committedMessage, hookRefusal, identityProblem, identitySavedMessage, subjectOf } from '../../../src/lib/commit'
-import type { CommitIdentity, CommitRequest, IdentityCheck, OperationResult } from '../../../src/types/git'
+import {
+  IDENTITY_MISSING,
+  amendedMessage,
+  commitRefusal,
+  committedMessage,
+  hookRefusal,
+  identityProblem,
+  identitySavedMessage,
+  subjectOf,
+  whyNoAmend,
+} from '../../../src/lib/commit'
+import type { AmendPreview, CommitIdentity, CommitRequest, IdentityCheck, OperationResult } from '../../../src/types/git'
 import { checkedOutBranch, unfinishedOperation } from './merge'
 import { GitError, runGit } from './runGit'
 import { readWorkingTree } from './workingTree'
@@ -14,15 +24,64 @@ import { readWorkingTree } from './workingTree'
  * Commits the index on the checked-out branch, after refusing (with `commitRefusal`, as the button and the mock do)
  * whatever git would refuse less clearly or shouldn't be asked to do, then a commit git doesn't know who makes.
  */
-export async function commitStaged(folder: string, { message, branch }: CommitRequest): Promise<OperationResult> {
-  const [checkedOut, unfinished, changes] = await Promise.all([checkedOutBranch(folder), unfinishedOperation(folder), readWorkingTree(folder)])
+export async function commitStaged(folder: string, { message, branch, amend }: CommitRequest): Promise<OperationResult> {
+  const [checkedOut, unfinished, changes, last] = await Promise.all([
+    checkedOutBranch(folder),
+    unfinishedOperation(folder),
+    readWorkingTree(folder),
+    amend === undefined ? undefined : lastCommitOrNull(folder),
+  ])
   const stagedCount = changes.filter((change) => change.stagedHalf).length
-  const refusal = commitRefusal({ branch: checkedOut, expected: branch, unfinished, stagedCount, summary: subjectOf(message) })
+  const summary = subjectOf(message)
+  const refusal = commitRefusal({ branch: checkedOut, expected: branch, unfinished, stagedCount, summary, amending: amend, lastCommit: last })
   if (refusal !== null) throw new GitError(refusal)
   if (!(await identityReady(folder))) throw new GitError(IDENTITY_MISSING)
-  await commitWithHooksTraced(folder, message)
-  const hash = (await runGit(folder, ['rev-parse', '--verify', 'HEAD'])).trim()
-  return { message: committedMessage(hash, branch, message) }
+  if (amend !== undefined) return amendLastCommit(folder, branch, amend, message)
+  await commitWithHooksTraced(folder, message, [])
+  return { message: committedMessage(await lastCommit(folder), branch, message) }
+}
+
+/**
+ * `git commit --amend`: the branch's last commit made again with this message and whatever is staged (nothing, for a
+ * reword). The commit the user saw is never handed to git: `commitRefusal` has compared it with what git says HEAD is.
+ */
+async function amendLastCommit(folder: string, branch: string, amending: string, message: string): Promise<OperationResult> {
+  await commitWithHooksTraced(folder, message, ['--amend'])
+  return { message: amendedMessage(amending, await lastCommit(folder), branch, message) }
+}
+
+/**
+ * The commit Amend would make again: the checked-out branch's last, its whole message (`%B`, as written), and the
+ * remote branches that have it already, in git's order (a symbolic ref such as origin/HEAD isn't a branch).
+ */
+export async function previewAmend(folder: string): Promise<AmendPreview> {
+  const [branch, unfinished, hash] = await Promise.all([checkedOutBranch(folder), unfinishedOperation(folder), lastCommitOrNull(folder)])
+  const refusal = whyNoAmend(branch, hash, unfinished)
+  if (refusal !== null) throw new GitError(refusal)
+  const [message, remotes] = await Promise.all([
+    runGit(folder, ['show', '--no-patch', '--format=%B', hash!]),
+    runGit(folder, ['for-each-ref', `--contains=${hash!}`, '--format=%(refname)%00%(symref)', 'refs/remotes/']),
+  ])
+  return { hash: hash!, message: message.replace(/\s+$/, ''), onRemote: remoteBranchesListed(remotes) }
+}
+
+/** `for-each-ref`'s lines of ref and symref: the branches, named as the branch list names them. */
+function remoteBranchesListed(output: string): string[] {
+  return output
+    .split('\n')
+    .map((line) => line.split('\0'))
+    .filter(([ref, symref]) => ref && !symref)
+    .map(([ref]) => ref!.slice('refs/remotes/'.length))
+}
+
+async function lastCommit(folder: string): Promise<string> {
+  return (await runGit(folder, ['rev-parse', '--verify', 'HEAD'])).trim()
+}
+
+/** HEAD's commit, or null before the branch's first (git exits 1, saying nothing, with --quiet). */
+async function lastCommitOrNull(folder: string): Promise<string | null> {
+  const hash = (await runGit(folder, ['rev-parse', '--verify', '--quiet', 'HEAD'], { okExitCodes: [1] })).trim()
+  return hash || null
 }
 
 /**
@@ -30,11 +89,11 @@ export async function commitStaged(folder: string, { message, branch }: CommitRe
  * its trace2 event stream does (`GIT_TRACE2_EVENT`, written to a file of this call's own), so a refusal names the
  * hook and ends with what it said.
  */
-async function commitWithHooksTraced(folder: string, message: string): Promise<void> {
+async function commitWithHooksTraced(folder: string, message: string, options: string[]): Promise<void> {
   const traceFolder = await mkdtemp(join(tmpdir(), 'git-manager-commit-'))
   const trace = join(traceFolder, 'trace.json')
   try {
-    await runGit(folder, ['commit', '--quiet', '-F', '-'], { input: message, env: { GIT_TRACE2_EVENT: trace } }).catch(
+    await runGit(folder, ['commit', '--quiet', ...options, '-F', '-'], { input: message, env: { GIT_TRACE2_EVENT: trace } }).catch(
       async (error: GitError) => {
         throw await withRefusingHook(error, trace)
       },
