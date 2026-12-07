@@ -13,12 +13,14 @@ import type {
   FileDiff,
   HistoryPage,
   Hunk,
+  LocalBranch,
   OperationResult,
   Repository,
   UnfinishedOperation,
 } from '@/types/git'
 import { destinationOf, remotesToCheckOut } from '@/lib/checkout'
 import { CLONE_CANCELLED, cloneProgressLabel, isCloneCancelled } from '@/lib/clone'
+import { NOTHING_CHANGED } from '@/lib/commit'
 import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
@@ -198,9 +200,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /**
    * The open repository has uncommitted changes, so the history shows their row. Its count is the repository
-   * list's, which the row's own reading of them updates (`agreeOnCount`): the two never disagree.
+   * list's, which the row's own reading of them updates (`agreeOnCount`): the two never disagree. Amend mode
+   * shows the row too, with nothing changed, since its message box is where the last commit is reworded.
    */
-  const hasUncommitted = computed(() => Boolean(repository.value?.changedFileCount))
+  const hasUncommitted = computed(() => Boolean(repository.value?.changedFileCount) || staging.amending.value !== null)
+
+  /** The checked-out branch as the branch list has it: null when it isn't listed (no commit yet), undefined while unknown. */
+  const checkedOutListed = computed<LocalBranch | null | undefined>(() => {
+    const name = repository.value?.currentBranch
+    if (!name || branchesLoad.loading.value || branchesLoad.failed.value) return undefined
+    return branches.value.local.find((local) => local.name === name) ?? null
+  })
 
   /** The uncommitted changes, each path once, while their row is selected; empty otherwise. */
   const workingTreeChanges = computed(() => (uncommittedSelected.value ? filesLoad.value.value.filter(isWorkingTreeChange) : []))
@@ -277,7 +287,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const diffMessage = computed<string | null>(() => (compareOpen.value ? compareMessage() : commitDiffMessage()))
 
   function commitDiffMessage(): string | null {
-    if (filesLoad.loading.value || diffLoad.loading.value || !file.value) return null
+    if (filesLoad.loading.value || diffLoad.loading.value) return null
+    // Amend mode shows the Uncommitted changes row with nothing in it.
+    if (uncommittedSelected.value && files.value.length === 0 && !filesLoad.failed.value) return NOTHING_CHANGED
+    if (!file.value) return null
     if (diffLoad.failed.value) return diffTooLarge.value ? DIFF_TOO_LARGE : 'Couldn’t load this diff'
     return fileDiff.value.kind === 'hunks' && fileHunks.value.length === 0 ? NO_TEXT_CHANGES : null
   }
@@ -347,9 +360,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     staging.resetStaging()
     historyLimit.value = HISTORY_LIMIT
     parents.resetParentSearch()
-    // A repository with uncommitted changes opens on them. They don't need the history, so they are read beside
-    // it, and stay readable when it fails; a commit's files wait for it.
-    resetCommitView(0, repo.changedFileCount > 0)
+    // A repository with uncommitted changes (or in amend mode) opens on them. They don't need the history, so they
+    // are read beside it, and stay readable when it fails; a commit's files wait for it.
+    resetCommitView(0, hasUncommitted.value)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
@@ -440,7 +453,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    */
   async function showReadWorkingTree(repo: Repository): Promise<void> {
     agreeOnCount(repo.id, workingTreeChanges.value.length)
-    if (workingTreeChanges.value.length === 0) return showNewestCommit()
+    if (!hasUncommitted.value) return showNewestCommit()
     await openFile()
   }
 
@@ -1179,8 +1192,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (!loaded || !uncommittedSelected.value || repo?.id !== repoId) return
     const shownRow = shown[selectedFileIndex.value]
     agreeOnCount(repoId, workingTreeChanges.value.length)
-    if (workingTreeChanges.value.length === 0) return showNewestCommit()
+    if (!hasUncommitted.value) return showNewestCommit()
     const rows = uncommittedRows.value
+    // Amend mode keeps the row with nothing changed: there is no file to show.
+    if (rows.length === 0) return diffLoad.clear()
     const chosen = Math.min(choose(rows, shownRow && keyOf(shownRow)), rows.length - 1)
     selectedFileIndex.value = chosen
     const row = rows[chosen]!
@@ -1312,8 +1327,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await unfinishedLoad.refresh(() => source.getUnfinishedOperation(repoId), reportFailure('the repository’s state'))
     },
     composerShown: (repo) => uncommittedSelected.value && repository.value?.id === repo.id,
+    checkedOut: checkedOutListed,
+    openUncommittedRow: () => showUncommitted(AT_ONCE),
+    amendEnded: leaveEmptyUncommittedRow,
     drafts: options.commitDrafts,
   })
+
+  /** Amend mode has ended: the Uncommitted changes row, if it has nothing in it, goes, and the newest commit is shown. */
+  async function leaveEmptyUncommittedRow(): Promise<void> {
+    if (uncommittedSelected.value && !hasUncommitted.value) await showNewestCommit()
+  }
 
   // ---- deleting branches (see deleteFlow.ts) ----
 

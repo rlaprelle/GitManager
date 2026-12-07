@@ -1,6 +1,7 @@
 import type { GitBridge } from '@/types/bridge'
 import type {
   AddRepositoryResult,
+  AmendPreview,
   BranchStart,
   Branches,
   CheckoutOptions,
@@ -106,8 +107,12 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.setCommitIdentity(repoId, { name, email })
   }
 
-  commit(repoId: string, { message, branch }: CommitRequest): Promise<OperationResult> {
-    return this.git.commit(repoId, { message, branch })
+  commit(repoId: string, { message, branch, amend }: CommitRequest): Promise<OperationResult> {
+    return this.git.commit(repoId, amend === undefined ? { message, branch } : { message, branch, amend })
+  }
+
+  previewAmend(repoId: string): Promise<AmendPreview> {
+    return this.git.previewAmend(repoId)
   }
 
   /** Plain copies: the composable keeps the sides in refs, whose proxies IPC can't clone. */

@@ -414,6 +414,13 @@ describe('registerIpcHandlers', () => {
       ok: true,
       value: { message: expect.stringContaining('to develop: Fix the cart') },
     })
+    const preview = (await invoke(IpcChannel.PreviewAmend, 'storefront')) as { ok: true; value: { hash: string } }
+    expect(preview).toMatchObject({ ok: true, value: { message: 'Fix the cart', onRemote: [] } })
+    expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix the cart again', branch: 'develop', amend: preview.value.hash })).toMatchObject({
+      ok: true,
+      value: { message: expect.stringContaining('on develop, now') },
+    })
+    expect(await invoke(IpcChannel.PreviewAmend, 7)).toEqual({ ok: false, message: 'Expected text, got number' })
   })
 
   it('passes the source only well-formed paths, halves, runs, identities and commits, rebuilt from their checked fields', async () => {
@@ -460,8 +467,19 @@ describe('registerIpcHandlers', () => {
     expect(await invoke(IpcChannel.GetCommitIdentity, null)).toEqual({ ok: false, message: 'Expected text, got object' })
     expect(await invoke(IpcChannel.SetCommitIdentity, 'storefront', 'Ada')).toEqual({ ok: false, message: 'Expected a name and an email: { name, email }' })
     expect(await invoke(IpcChannel.SetCommitIdentity, 'storefront', { name: 'Ada' })).toEqual({ ok: false, message: 'Expected text, got undefined' })
-    expect(await invoke(IpcChannel.Commit, 'storefront', null)).toEqual({ ok: false, message: 'Expected a commit: { message, branch }' })
+    expect(await invoke(IpcChannel.Commit, 'storefront', null)).toEqual({ ok: false, message: 'Expected a commit: { message, branch, amend? }' })
     expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 1 })).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 'develop', amend: ['a1b2'] })).toEqual({
+      ok: false,
+      message: 'Expected text, got object',
+    })
+    // Its presence alone makes the commit an amend, so it must be a hash, never empty or anything git could read otherwise.
+    for (const amend of ['', 'HEAD', '--no-verify', 'a1b2c3d~1']) {
+      expect(await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 'develop', amend })).toEqual({
+        ok: false,
+        message: `Not a commit hash: ${amend}`,
+      })
+    }
     expect(received).toEqual([])
 
     await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt', 'staged')
@@ -471,6 +489,7 @@ describe('registerIpcHandlers', () => {
     await invoke(IpcChannel.UnstageRun, 'storefront', { path: 'a.txt', hunk, run: { start: 0, end: 1 } })
     await invoke(IpcChannel.SetCommitIdentity, 'storefront', { name: 'Ada', email: 'ada@example.com', extra: true })
     await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 'develop', noVerify: true })
+    await invoke(IpcChannel.Commit, 'storefront', { message: 'Fix', branch: 'develop', amend: 'a1b2c3d', noVerify: true })
     expect(received).toEqual([
       ['storefront', 'a.txt', 'staged'],
       ['storefront', ['a.txt', 'b/']],
@@ -479,6 +498,7 @@ describe('registerIpcHandlers', () => {
       ['storefront', { path: 'a.txt', hunk, run: { start: 0, end: 1 } }],
       ['storefront', { name: 'Ada', email: 'ada@example.com' }],
       ['storefront', { message: 'Fix', branch: 'develop' }],
+      ['storefront', { message: 'Fix', branch: 'develop', amend: 'a1b2c3d' }],
     ])
   })
 })

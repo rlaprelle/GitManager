@@ -185,6 +185,14 @@ const {
   stageAll,
   unstageAll,
   commitStaged,
+  amending,
+  amendTicked,
+  lastCommit,
+  amendToggle,
+  amendWarning,
+  rewordOnly,
+  setAmend,
+  amendLastCommit,
   identityQuestion,
   saveIdentity,
   cancelIdentity,
@@ -214,8 +222,19 @@ const uncommittedView = computed<UncommittedView | null>(() =>
         busy: operationRunning.value,
         canStage: props.operations.includes('stage'),
         canCommit: props.operations.includes('commit'),
+        amend: {
+          toggle: amendToggle.value,
+          on: amendTicked.value,
+          warning: amendWarning.value,
+          rewordOnly: rewordOnly.value,
+        },
       }
     : null,
+)
+
+/** Amend… in the header of the checked-out branch's last commit, where the host offers committing; null elsewhere. */
+const commitAmend = computed(() =>
+  props.operations.includes('commit') && commit.value !== undefined && commit.value.hash === lastCommit.value ? amendToggle.value : null,
 )
 
 /** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
@@ -431,6 +450,8 @@ onUnmounted(() => {
             :uncommitted="uncommittedView"
             :file-diff="fileDiff"
             :details="commitDetails"
+            :commit-amend="commitAmend"
+            :busy="operationRunning"
             :now="now"
             :empty-message="diffEmptyMessage"
             :files="files"
@@ -468,6 +489,8 @@ onUnmounted(() => {
             @commit-draft="setCommitDraft"
             @commit="commitStaged"
             @dismiss-commit-failure="dismissCommitFailure"
+            @set-amend="setAmend"
+            @amend-last-commit="amendLastCommit"
           />
         </main>
       </div>
@@ -514,6 +537,7 @@ onUnmounted(() => {
       <IdentityDialog
         :question="identityQuestion"
         :saving="runningOperation === 'commit'"
+        :amending="amending !== null"
         @save="saveIdentity"
         @cancel="cancelIdentity"
       />

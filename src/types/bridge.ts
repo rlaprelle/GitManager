@@ -30,6 +30,7 @@ export type GitBridge = Pick<
   | 'getCommitIdentity'
   | 'setCommitIdentity'
   | 'commit'
+  | 'previewAmend'
   | 'compareFiles'
   | 'chooseCompareFile'
   | 'listBranchFiles'

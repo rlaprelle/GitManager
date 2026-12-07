@@ -18,6 +18,7 @@ import type {
   StagingGroup,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
+import { COMMIT_HASH } from './git/GitCliDataSource'
 import type { UpdateChecks } from './updates'
 
 /** The part of ipcMain the handlers need, so they can be tested without Electron. */
@@ -70,6 +71,7 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.GetCommitIdentity, (repoId) => source.getCommitIdentity(text(repoId)))
   handle(IpcChannel.SetCommitIdentity, (repoId, identity) => source.setCommitIdentity(text(repoId), commitIdentity(identity)))
   handle(IpcChannel.Commit, (repoId, request) => source.commit(text(repoId), commitRequest(request)))
+  handle(IpcChannel.PreviewAmend, (repoId) => source.previewAmend(text(repoId)))
   handle(IpcChannel.CompareFiles, (left, right) => source.compareFiles(compareSide(left), compareSide(right)))
   handle(IpcChannel.ChooseCompareFile, () => source.chooseCompareFile())
   handle(IpcChannel.ListBranchFiles, (repoId, branch) => source.listBranchFiles(text(repoId), text(branch)))
@@ -188,11 +190,19 @@ function commitIdentity(value: unknown): CommitIdentity {
   return { name: text(identity['name']), email: text(identity['email']) }
 }
 
-/** Exactly a message and the branch it is for, as text. */
+/** Exactly a message and the branch it is for, as text, and the commit an amend is of when there is one. */
 function commitRequest(value: unknown): CommitRequest {
   const request = plainObject(value)
-  if (request === null) throw new Error('Expected a commit: { message, branch }')
-  return { message: text(request['message']), branch: text(request['branch']) }
+  if (request === null) throw new Error('Expected a commit: { message, branch, amend? }')
+  const made = { message: text(request['message']), branch: text(request['branch']) }
+  return request['amend'] === undefined ? made : { ...made, amend: commitHash(request['amend']) }
+}
+
+/** A commit's hash, as text: its presence alone makes a commit an amend, so it can't be empty, or anything but hex. */
+function commitHash(value: unknown): string {
+  const hash = text(value)
+  if (!COMMIT_HASH.test(hash)) throw new Error(`Not a commit hash: ${hash}`)
+  return hash
 }
 
 const NOT_A_CHECKOUT_TARGET = 'Expected a branch to check out: { local } or { remote }'

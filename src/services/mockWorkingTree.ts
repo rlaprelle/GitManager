@@ -52,7 +52,7 @@ export function unstageSample(tree: SampleWorkingTreeChange[], paths: string[]):
 
 /**
  * What a commit takes (each change's staged half, as a commit's file), and what it leaves (their unstaged halves).
- * Something is staged: the source has refused a commit of nothing first (`commitRefusal`).
+ * The source has refused a commit of nothing first (`commitRefusal`); an amend may take nothing, and only reword.
  */
 export function commitSample(tree: SampleWorkingTreeChange[]): { files: SampleFileChange[]; left: SampleWorkingTreeChange[] } {
   const committed = tree.filter((change) => change.stagedHalf)

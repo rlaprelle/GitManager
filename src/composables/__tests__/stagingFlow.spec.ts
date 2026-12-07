@@ -2,7 +2,18 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import { changeRuns, runCount } from '@/lib/partialStaging'
-import { EMPTY_SUMMARY, IDENTITY_MISSING, NOTHING_STAGED, unfinishedCommitReason } from '@/lib/commit'
+import {
+  EMPTY_SUMMARY,
+  IDENTITY_MISSING,
+  NOTHING_CHANGED,
+  NOTHING_STAGED,
+  NO_COMMIT_YET,
+  amendBranchLeft,
+  lastCommitMoved,
+  pushedAmendWarning,
+  unfinishedCommitReason,
+} from '@/lib/commit'
+import { NO_BRANCH_CHECKED_OUT, divergedPushNote } from '@/lib/remoteButtons'
 import { NOTHING_TO_STAGE_ALL, changesInsideSubmodule } from '@/lib/staging'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -575,6 +586,354 @@ describe('committing', () => {
       await gm.commitStaged()
       await gm.selectRepository('inventory')
       expect(gm.identityQuestion.value).toBeNull()
+    })
+  })
+})
+
+describe('amending', () => {
+  /** storefront-web's develop: its last commit, which origin/develop doesn't have. */
+  const LAST = '5f8c2a4'
+
+  it('fills the message from the last commit, names it on the button, and gives back the draft set aside when it ends', async () => {
+    const gm = await onStorefront()
+    gm.setCommitDraft({ summary: 'Half written', description: 'More' })
+    expect(gm.amendToggle.value).toEqual({ available: true, note: null })
+    await gm.setAmend(true)
+    expect(gm.amending.value?.preview).toEqual({ hash: LAST, message: 'Ignore IDE files', onRemote: [] })
+    expect(gm.commitDraft.value).toEqual({ summary: 'Ignore IDE files', description: '' })
+    expect(gm.commitButton.value).toEqual({ label: `Amend ${LAST}`, state: { available: true, note: null } })
+    expect(gm.status.value).toBe(`Amending ${LAST}: its message is in the box`)
+    expect(gm.amendWarning.value).toBeNull()
+    gm.setCommitDraft({ summary: 'Ignore IDE and OS files', description: '' })
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE and OS files')
+    await gm.setAmend(true)
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE and OS files')
+
+    await gm.setAmend(false)
+    expect(gm.amending.value).toBeNull()
+    expect(gm.commitDraft.value).toEqual({ summary: 'Half written', description: 'More' })
+    expect(gm.status.value).toBe('Not amending: the message you were writing is back')
+    expect(gm.uncommittedSelected.value).toBe(true)
+    await gm.setAmend(false)
+    expect(gm.status.value).toBe('Not amending: the message you were writing is back')
+  })
+
+  it('amends with what is staged, replacing the commit in the history, and then the draft set aside is back', async () => {
+    const gm = await onStorefront()
+    gm.setCommitDraft({ summary: 'Half written', description: '' })
+    await gm.setAmend(true)
+    gm.setCommitDraft({ summary: 'Ignore IDE files', description: 'And show the empty cart.' })
+    await gm.commitStaged()
+    expect(gm.status.value).toBe(`Amended ${LAST} on develop, now cc00001: Ignore IDE files`)
+    expect(gm.commits.value[0]).toMatchObject({ hash: 'cc00001', message: 'Ignore IDE files' })
+    expect(gm.commits.value.map((commit) => commit.hash)).not.toContain(LAST)
+    expect(rows(gm).some((row) => row.startsWith('+'))).toBe(false)
+    expect(gm.amending.value).toBeNull()
+    expect(gm.commitDraft.value).toEqual({ summary: 'Half written', description: '' })
+  })
+
+  it('rewords with nothing staged, which a new commit couldn’t', async () => {
+    const gm = await onStorefront()
+    await gm.unstageAll()
+    const changed = gm.repository.value?.changedFileCount
+    await gm.setAmend(true)
+    gm.setCommitDraft({ summary: 'Ignore editor files', description: '' })
+    expect(gm.commitButton.value.state).toEqual({ available: true, note: null })
+    await gm.commitStaged()
+    expect(gm.commits.value[0]).toMatchObject({ hash: 'cc00001', message: 'Ignore editor files' })
+    expect(gm.repository.value?.changedFileCount).toBe(changed)
+  })
+
+  it('won’t amend with an empty summary, saying why without asking git', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    await gm.setAmend(true)
+    held.hold('commit')
+    gm.setCommitDraft({ summary: ' ', description: 'Only this' })
+    await gm.commitStaged()
+    expect(gm.status.value).toBe(EMPTY_SUMMARY)
+    expect(held.callsTo('commit')).toEqual([])
+  })
+
+  it('is unavailable, saying why without asking git, with a merge or rebase unfinished, no branch, or no commit yet', async () => {
+    const unfinished = sampleSource().source
+    unfinished.getUnfinishedOperation = async () => 'merge'
+    const held = heldSource(unfinished)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    expect(gm.amendToggle.value).toEqual({ available: false, note: unfinishedCommitReason('merge') })
+    await gm.setAmend(true)
+    await gm.amendLastCommit()
+    expect(gm.status.value).toBe(unfinishedCommitReason('merge'))
+    expect(held.callsTo('previewAmend')).toEqual([])
+    expect(gm.amending.value).toBeNull()
+
+    const detached = await onStorefront(sampleSource({ change: (storefront) => (storefront.currentBranch = null) }).source)
+    expect(detached.amendToggle.value).toEqual({ available: false, note: NO_BRANCH_CHECKED_OUT })
+    const unborn = await onStorefront(sampleSource({ change: (storefront) => (storefront.currentBranch = 'new-start') }).source)
+    expect(unborn.amendToggle.value).toEqual({ available: false, note: NO_COMMIT_YET })
+  })
+
+  it('doesn’t hold amend back while the branches are loading: the source says why, if anything', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('getBranches')
+    const refreshing = gm.selectRepository('storefront')
+    await settle()
+    expect(gm.amendToggle.value).toEqual({ available: true, note: null })
+    await held.callsTo('getBranches')[0]!.release()
+    await refreshing
+  })
+
+  it('reports a last commit that couldn’t be read, staying out of amend mode', async () => {
+    const { source } = sampleSource()
+    source.previewAmend = async () => {
+      throw new Error('bad object HEAD')
+    }
+    const gm = await onStorefront(source)
+    await gm.setAmend(true)
+    expect(gm.amending.value).toBeNull()
+    expect(gm.status.value).toBe('Failed: bad object HEAD')
+    expect(gm.amendTicked.value).toBe(false)
+  })
+
+  it('reads the last commit once when asked twice at once', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    expect(gm.amendTicked.value).toBe(false)
+    const first = gm.setAmend(true)
+    await gm.setAmend(true)
+    expect(held.callsTo('previewAmend')).toHaveLength(1)
+    // The box stays ticked while the last commit is read, so it doesn't flicker off and on again.
+    expect(gm.amendTicked.value).toBe(true)
+    expect(gm.amending.value).toBeNull()
+    await held.callsTo('previewAmend')[0]!.release()
+    await first
+    expect(gm.amending.value).not.toBeNull()
+    expect(gm.amendTicked.value).toBe(true)
+  })
+
+  it('drops a last commit read after another repository opened, and doesn’t show ticked there meanwhile', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    const starting = gm.setAmend(true)
+    expect(gm.amendTicked.value).toBe(true)
+    await gm.selectRepository('inventory')
+    expect(gm.amendTicked.value).toBe(false)
+    const status = gm.status.value
+    await held.callsTo('previewAmend')[0]!.release()
+    await starting
+    expect(gm.status.value).toBe(status)
+    // Amend mode was never turned on in the repository left behind, and can be there now.
+    await gm.selectRepository('storefront')
+    expect(gm.amending.value).toBeNull()
+    expect(gm.amendTicked.value).toBe(false)
+    const again = gm.setAmend(true)
+    await held.callsTo('previewAmend')[1]!.release()
+    await again
+    expect(gm.amending.value?.preview.hash).toBe(LAST)
+  })
+
+  it('says nothing of a read that fails after the box was unticked again', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    const starting = gm.setAmend(true)
+    await gm.setAmend(false)
+    const status = gm.status.value
+    await held.callsTo('previewAmend')[0]!.fail(new Error('bad object HEAD'))
+    await starting
+    expect(gm.status.value).toBe(status)
+    expect(gm.toasts.value).toEqual([])
+  })
+
+  it('drops a last commit read after the box was unticked again', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    held.hold('previewAmend')
+    const starting = gm.setAmend(true)
+    await gm.setAmend(false)
+    expect(gm.amendTicked.value).toBe(false)
+    await held.callsTo('previewAmend')[0]!.release()
+    await starting
+    expect(gm.amending.value).toBeNull()
+    expect(gm.amendTicked.value).toBe(false)
+  })
+
+  it('warns that a remote branch has the commit, and once amended Push says the branch has diverged', async () => {
+    const gm = await onStorefront()
+    await gm.push()
+    await gm.setAmend(true)
+    expect(gm.amending.value?.preview.onRemote).toEqual(['origin/develop'])
+    expect(gm.amendWarning.value).toBe(pushedAmendWarning(LAST, 'develop', ['origin/develop'], 'origin/develop'))
+    await gm.commitStaged()
+    expect(gm.remoteButtons.value.push).toEqual({ available: true, note: divergedPushNote('develop', 'origin/develop') })
+    expect(gm.commits.value.find((commit) => commit.hash === LAST)?.refs).toContain('origin/develop')
+  })
+
+  it('can’t amend once the branch has moved on, until amend mode is turned on again', async () => {
+    const { source } = sampleSource()
+    const gm = await onStorefront(source)
+    await gm.setAmend(true)
+    await source.commit('storefront', { message: 'Made in a terminal', branch: 'develop' })
+    await gm.refresh()
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: lastCommitMoved('develop', LAST) })
+    await gm.setAmend(false)
+    await gm.setAmend(true)
+    expect(gm.commitButton.value.label).toBe('Amend cc00001')
+  })
+
+  it('keeps the message, and shows why under it, when git refuses the amend', async () => {
+    const { source } = sampleSource()
+    const gm = await onStorefront(source)
+    await gm.setAmend(true)
+    source.commit = async () => {
+      throw new Error('The commit-msg hook refused the commit:\nNo JIRA key')
+    }
+    await gm.commitStaged()
+    expect(gm.commitFailure.value).toBe('The commit-msg hook refused the commit:\nNo JIRA key')
+    expect(gm.amending.value).not.toBeNull()
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE files')
+  })
+
+  it('asks who is amending when git doesn’t know, then amends', async () => {
+    const { source } = sampleSource({ identity: null })
+    const gm = await onStorefront(source)
+    await gm.setAmend(true)
+    await gm.commitStaged()
+    expect(gm.identityQuestion.value).not.toBeNull()
+    await gm.saveIdentity(IDENTITY)
+    expect(gm.status.value).toBe(`Amended ${LAST} on develop, now cc00001: Ignore IDE files`)
+  })
+
+  it('stays on through a checkout, with its message and warning about its own branch, and won’t amend another, saying why', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    await gm.push()
+    await gm.setAmend(true)
+    gm.setCommitDraft({ summary: 'Ignore IDE and OS files', description: '' })
+    const warning = pushedAmendWarning(LAST, 'develop', ['origin/develop'], 'origin/develop')
+    expect(gm.amendWarning.value).toBe(warning)
+
+    await gm.checkoutBranch('main')
+    expect(gm.repository.value?.currentBranch).toBe('main')
+    expect(gm.amending.value?.preview.hash).toBe(LAST)
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE and OS files')
+    expect(gm.amendWarning.value).toBe(warning)
+    expect(gm.commitButton.value).toEqual({ label: `Amend ${LAST}`, state: { available: false, note: amendBranchLeft('develop', 'main') } })
+    held.hold('commit')
+    await gm.commitStaged()
+    expect(gm.status.value).toBe(amendBranchLeft('develop', 'main'))
+    expect(held.callsTo('commit')).toEqual([])
+
+    // Back on develop, it amends develop's last commit, and says so to the source.
+    await gm.checkoutBranch('develop')
+    const amending = gm.commitStaged()
+    await settle()
+    expect(held.callsTo('commit')[0]!.args).toEqual(['storefront', { message: 'Ignore IDE and OS files', branch: 'develop', amend: LAST }])
+    await held.callsTo('commit')[0]!.release()
+    await amending
+    expect(gm.status.value).toBe(`Amended ${LAST} on develop, now cc00001: Ignore IDE and OS files`)
+  })
+
+  it('says so when a refresh finds another branch checked out outside the app', async () => {
+    const { source } = sampleSource()
+    const gm = await onStorefront(source)
+    await gm.setAmend(true)
+    await source.checkout('storefront', { local: 'main' }, {})
+    await gm.refresh()
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: amendBranchLeft('develop', 'main') })
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE files')
+  })
+
+  it('won’t amend a new branch made from the commit, which has the same last commit', async () => {
+    const gm = await onStorefront()
+    await gm.setAmend(true)
+    await gm.createBranch({ name: 'copy', start: { kind: 'local', name: 'develop' }, checkout: true })
+    expect(gm.repository.value?.currentBranch).toBe('copy')
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: amendBranchLeft('develop', 'copy') })
+  })
+
+  it('is kept per repository, with the message being written, as a new commit’s draft is', async () => {
+    const gm = await onStorefront()
+    gm.setCommitDraft({ summary: 'Half written', description: '' })
+    await gm.setAmend(true)
+    gm.setCommitDraft({ summary: 'Ignore IDE and OS files', description: 'Reworded.' })
+    await gm.selectRepository('inventory')
+    expect(gm.amending.value).toBeNull()
+    expect(gm.commitButton.value.label).not.toMatch(/^Amend/)
+
+    await gm.selectRepository('storefront')
+    expect(gm.amending.value?.preview.hash).toBe(LAST)
+    expect(gm.commitDraft.value).toEqual({ summary: 'Ignore IDE and OS files', description: 'Reworded.' })
+    await gm.setAmend(false)
+    expect(gm.commitDraft.value).toEqual({ summary: 'Half written', description: '' })
+  })
+
+
+  describe('in a repository with nothing changed', () => {
+    async function onInventory() {
+      const gm = await onStorefront()
+      await gm.selectRepository('inventory')
+      return gm
+    }
+
+    it('opens the Uncommitted changes row from the commit header’s Amend…, saying nothing has changed', async () => {
+      const gm = await onInventory()
+      expect(gm.hasUncommitted.value).toBe(false)
+      await gm.amendLastCommit()
+      expect(gm.amending.value?.preview.hash).toBe('9f3a1c2')
+      expect(gm.hasUncommitted.value).toBe(true)
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(gm.uncommittedRows.value).toEqual([])
+      expect(gm.diffMessage.value).toBe(NOTHING_CHANGED)
+      expect(gm.commitButton.value).toMatchObject({ label: 'Amend 9f3a1c2', state: { available: true } })
+    })
+
+    it('keeps the row through a refresh, and leaves it for the newest commit when amend mode ends', async () => {
+      const gm = await onInventory()
+      await gm.amendLastCommit()
+      await gm.refresh({ announce: true })
+      expect(gm.status.value).toBe('Refreshed inventory-service')
+      expect(gm.toasts.value).toEqual([])
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(gm.diffMessage.value).toBe(NOTHING_CHANGED)
+      await gm.setAmend(false)
+      expect(gm.hasUncommitted.value).toBe(false)
+      expect(gm.uncommittedSelected.value).toBe(false)
+      expect(gm.commit.value?.hash).toBe('9f3a1c2')
+    })
+
+    it('rewords the commit, and opens it once amended', async () => {
+      const gm = await onInventory()
+      await gm.amendLastCommit()
+      gm.setCommitDraft({ summary: 'Reserve stock for an order', description: '' })
+      await gm.commitStaged()
+      expect(gm.uncommittedSelected.value).toBe(false)
+      expect(gm.commit.value).toMatchObject({ hash: 'cc00001', message: 'Reserve stock for an order' })
+    })
+
+    it('opens on the Uncommitted changes row again, still amending, when the repository is opened again', async () => {
+      const gm = await onInventory()
+      await gm.amendLastCommit()
+      gm.setCommitDraft({ summary: 'Reserve stock for an order', description: '' })
+      await gm.selectRepository('storefront')
+      await gm.selectRepository('inventory')
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(gm.diffMessage.value).toBe(NOTHING_CHANGED)
+      expect(gm.commitDraft.value.summary).toBe('Reserve stock for an order')
+      expect(gm.commitButton.value).toMatchObject({ label: 'Amend 9f3a1c2', state: { available: true } })
+    })
+
+    it('stays on the commit when Amend… can’t start', async () => {
+      const { source } = sampleSource()
+      source.getUnfinishedOperation = async () => 'rebase'
+      const gm = await onStorefront(source)
+      await gm.selectRepository('inventory')
+      await gm.amendLastCommit()
+      expect(gm.uncommittedSelected.value).toBe(false)
     })
   })
 })
