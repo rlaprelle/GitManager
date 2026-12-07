@@ -518,18 +518,24 @@ describe('amending', () => {
     await gm.setAmend(true)
     expect(gm.amending.value).toBeNull()
     expect(gm.status.value).toBe('Failed: bad object HEAD')
+    expect(gm.amendTicked.value).toBe(false)
   })
 
   it('reads the last commit once when asked twice at once', async () => {
     const held = heldSource(sampleSource().source)
     const gm = await onStorefront(held.source)
     held.hold('previewAmend')
+    expect(gm.amendTicked.value).toBe(false)
     const first = gm.setAmend(true)
     await gm.setAmend(true)
     expect(held.callsTo('previewAmend')).toHaveLength(1)
+    // The box stays ticked while the last commit is read, so it doesn't flicker off and on again.
+    expect(gm.amendTicked.value).toBe(true)
+    expect(gm.amending.value).toBeNull()
     await held.callsTo('previewAmend')[0]!.release()
     await first
     expect(gm.amending.value).not.toBeNull()
+    expect(gm.amendTicked.value).toBe(true)
   })
 
   it('warns that a remote branch has the commit, and once amended Push says the branch has diverged', async () => {

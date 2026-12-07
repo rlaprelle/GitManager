@@ -85,10 +85,12 @@ export function useStagingFlow(host: StagingFlowHost) {
   /** Amend mode, while it is on; the draft of a new commit is set aside meanwhile, and comes back after. */
   const amend = ref<AmendMode | null>(null)
   /** The last commit is being read to turn amend mode on. */
-  let amendStarting = false
+  const amendStarting = ref(false)
 
   /** Amend mode in the open repository, or null. */
   const amending = computed<AmendMode | null>(() => (amend.value && amend.value.repoId === host.repository.value?.id ? amend.value : null))
+  /** Whether "Amend last commit" shows ticked: amend mode is on, or its last commit is being read to turn it on. */
+  const amendTicked = computed(() => amending.value !== null || amendStarting.value)
 
   /** The checked-out branch's last commit: null before its first, undefined while the branches aren't known. */
   const lastCommit = computed(() => {
@@ -311,13 +313,13 @@ export function useStagingFlow(host: StagingFlowHost) {
   async function startAmend(): Promise<boolean> {
     const repo = host.repository.value
     const toggle = amendToggle.value
-    if (!repo || amendStarting) return false
+    if (!repo || amendStarting.value) return false
     if (!toggle.available) {
       report.info(toggle.note)
       return false
     }
     if (amending.value) return true
-    amendStarting = true
+    amendStarting.value = true
     try {
       const preview = await source.previewAmend(repo.id)
       amend.value = { repoId: repo.id, preview, draft: draftOfMessage(preview.message) }
@@ -328,7 +330,7 @@ export function useStagingFlow(host: StagingFlowHost) {
       report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
       return false
     } finally {
-      amendStarting = false
+      amendStarting.value = false
     }
   }
 
@@ -357,6 +359,7 @@ export function useStagingFlow(host: StagingFlowHost) {
     unstageAll,
     commitStaged,
     amending,
+    amendTicked,
     lastCommit,
     amendToggle,
     amendWarning,

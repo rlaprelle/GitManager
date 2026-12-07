@@ -35,6 +35,17 @@ describe('CommitComposer amend mode', () => {
     wrapper.unmount()
   })
 
+  it('stays ticked when the app turns amend mode on as it hears the click, before git has answered', async () => {
+    const wrapper = mountComposer()
+    await wrapper.setProps({ onAmend: (on: boolean) => void wrapper.setProps({ amend: { ...NOT_AMENDING, on } }) })
+    const box = amendToggle(wrapper)
+    box.element.checked = true
+    await box.trigger('change')
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(box.element.checked).toBe(true)
+    wrapper.unmount()
+  })
+
   it('says why amending can’t start, and still emits so the app can say so; it is disabled while anything runs', async () => {
     const wrapper = mountComposer({ amend: { ...NOT_AMENDING, toggle: { available: false, note: NO_COMMIT_YET } } })
     expect(amendToggle(wrapper).attributes('aria-disabled')).toBe('true')

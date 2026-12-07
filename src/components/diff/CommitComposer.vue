@@ -74,8 +74,8 @@ const saying = computed(() => ({
 }))
 
 /**
- * The checkbox follows amend mode, not the click: the composable may refuse (and say why), or read the last commit
- * first, so the box is put back as amend mode says until amend mode itself changes.
+ * The checkbox follows amend mode, not the click: the composable may refuse (and say why), so the box is put back as
+ * amend mode says, and changes when amend mode does (ticked as soon as the last commit is being read).
  */
 function toggleAmend(event: Event): void {
   const box = event.target as HTMLInputElement

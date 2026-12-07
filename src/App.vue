@@ -184,6 +184,7 @@ const {
   unstageAll,
   commitStaged,
   amending,
+  amendTicked,
   lastCommit,
   amendToggle,
   amendWarning,
@@ -221,7 +222,7 @@ const uncommittedView = computed<UncommittedView | null>(() =>
         canCommit: props.operations.includes('commit'),
         amend: {
           toggle: amendToggle.value,
-          on: amending.value !== null,
+          on: amendTicked.value,
           warning: amendWarning.value,
           rewordOnly: rewordOnly.value,
         },
