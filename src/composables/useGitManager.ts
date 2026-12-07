@@ -350,9 +350,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     staging.resetStaging()
     historyLimit.value = HISTORY_LIMIT
     parents.resetParentSearch()
-    // A repository with uncommitted changes opens on them. They don't need the history, so they are read beside
-    // it, and stay readable when it fails; a commit's files wait for it.
-    resetCommitView(0, repo.changedFileCount > 0)
+    // A repository with uncommitted changes (or in amend mode) opens on them. They don't need the history, so they
+    // are read beside it, and stay readable when it fails; a commit's files wait for it.
+    resetCommitView(0, hasUncommitted.value)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),

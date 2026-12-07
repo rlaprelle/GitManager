@@ -99,13 +99,16 @@ export function useStagingFlow(host: StagingFlowHost) {
   const drafts = ref<Record<string, CommitDraft>>({})
   const failure = ref<CommitFailure | null>(null)
   const identityQuestion = ref<IdentityQuestion | null>(null)
-  /** Amend mode, while it is on; the draft of a new commit is set aside meanwhile, and comes back after. */
-  const amend = ref<AmendMode | null>(null)
+  /**
+   * Amend mode, by repository, while it is on; the draft of a new commit is set aside meanwhile, and comes back after.
+   * Kept when another repository opens, as a draft is: a stale one is refused by the branch or its last commit.
+   */
+  const amends = ref<Record<string, AmendMode>>({})
   /** The last commit is being read to turn amend mode on. */
   const amendStarting = ref(false)
 
   /** Amend mode in the open repository, or null. */
-  const amending = computed<AmendMode | null>(() => (amend.value && amend.value.repoId === host.repository.value?.id ? amend.value : null))
+  const amending = computed<AmendMode | null>(() => amendIn(host.repository.value?.id))
   /** Whether "Amend last commit" shows ticked: amend mode is on, or its last commit is being read to turn it on. */
   const amendTicked = computed(() => amending.value !== null || amendStarting.value)
 
@@ -157,18 +160,32 @@ export function useStagingFlow(host: StagingFlowHost) {
     const repoId = host.repository.value?.id
     if (!repoId) return
     if (amending.value) {
-      amend.value = { ...amending.value, draft: { ...draft } }
+      setAmendMode({ ...amending.value, draft: { ...draft } })
       return
     }
     drafts.value = { ...drafts.value, [repoId]: { ...draft } }
     store.save(repoId, draft)
   }
 
-  /** A repository taken off the list takes its half-written message with it. */
+  /** A repository taken off the list takes its half-written message with it, and its amend mode. */
   function forgetCommitDraft(repoId: string): void {
     const { [repoId]: _forgotten, ...kept } = drafts.value
     drafts.value = kept
     store.clear(repoId)
+    endAmendMode(repoId)
+  }
+
+  function amendIn(repoId: string | undefined): AmendMode | null {
+    return (repoId !== undefined && amends.value[repoId]) || null
+  }
+
+  function setAmendMode(mode: AmendMode): void {
+    amends.value = { ...amends.value, [mode.repoId]: mode }
+  }
+
+  function endAmendMode(repoId: string): void {
+    const { [repoId]: _ended, ...kept } = amends.value
+    amends.value = kept
   }
 
   function dismissCommitFailure(): void {
@@ -258,7 +275,7 @@ export function useStagingFlow(host: StagingFlowHost) {
 
   /** Commits, or amends in amend mode; afterwards the message written is done with, and the draft set aside comes back. */
   async function commitDraftIn(repo: Repository): Promise<void> {
-    const mode = amend.value?.repoId === repo.id ? amend.value : null
+    const mode = amendIn(repo.id)
     const draft = mode?.draft ?? drafts.value[repo.id] ?? store.load(repo.id)
     try {
       const message = commitMessageOf(draft.summary, draft.description)
@@ -270,7 +287,7 @@ export function useStagingFlow(host: StagingFlowHost) {
       await host.reload()
       return
     }
-    if (mode) amend.value = null
+    if (mode) endAmendMode(repo.id)
     else forgetCommitDraft(repo.id)
     await host.reload()
   }
@@ -351,7 +368,7 @@ export function useStagingFlow(host: StagingFlowHost) {
     amendStarting.value = true
     try {
       const preview = await source.previewAmend(repo.id)
-      amend.value = { repoId: repo.id, branch, upstream, preview, draft: draftOfMessage(preview.message) }
+      setAmendMode({ repoId: repo.id, branch, upstream, preview, draft: draftOfMessage(preview.message) })
       failure.value = null
       sayAmending(preview.hash)
       return true
@@ -365,15 +382,14 @@ export function useStagingFlow(host: StagingFlowHost) {
 
   async function stopAmend(): Promise<void> {
     if (!amending.value) return
-    amend.value = null
+    endAmendMode(amending.value.repoId)
     report.info('Not amending: the message you were writing is back')
     await host.amendEnded()
   }
 
-  /** Another repository opened: the questions, and amend mode, were about the one before. */
+  /** Another repository opened: the questions were about the one before (amend mode is kept with its repository). */
   function resetStaging(): void {
     identityQuestion.value = null
-    amend.value = null
   }
 
   return {

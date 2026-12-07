@@ -703,12 +703,22 @@ describe('amending', () => {
     expect(gm.commitButton.value.state).toEqual({ available: false, note: amendBranchLeft('develop', 'copy') })
   })
 
-  it('ends when another repository opens', async () => {
+  it('is kept per repository, with the message being written, as a new commit’s draft is', async () => {
     const gm = await onStorefront()
+    gm.setCommitDraft({ summary: 'Half written', description: '' })
     await gm.setAmend(true)
+    gm.setCommitDraft({ summary: 'Ignore IDE and OS files', description: 'Reworded.' })
     await gm.selectRepository('inventory')
     expect(gm.amending.value).toBeNull()
+    expect(gm.commitButton.value.label).not.toMatch(/^Amend/)
+
+    await gm.selectRepository('storefront')
+    expect(gm.amending.value?.preview.hash).toBe(LAST)
+    expect(gm.commitDraft.value).toEqual({ summary: 'Ignore IDE and OS files', description: 'Reworded.' })
+    await gm.setAmend(false)
+    expect(gm.commitDraft.value).toEqual({ summary: 'Half written', description: '' })
   })
+
 
   describe('in a repository with nothing changed', () => {
     async function onInventory() {
@@ -750,6 +760,18 @@ describe('amending', () => {
       await gm.commitStaged()
       expect(gm.uncommittedSelected.value).toBe(false)
       expect(gm.commit.value).toMatchObject({ hash: 'cc00001', message: 'Reserve stock for an order' })
+    })
+
+    it('opens on the Uncommitted changes row again, still amending, when the repository is opened again', async () => {
+      const gm = await onInventory()
+      await gm.amendLastCommit()
+      gm.setCommitDraft({ summary: 'Reserve stock for an order', description: '' })
+      await gm.selectRepository('storefront')
+      await gm.selectRepository('inventory')
+      expect(gm.uncommittedSelected.value).toBe(true)
+      expect(gm.diffMessage.value).toBe(NOTHING_CHANGED)
+      expect(gm.commitDraft.value.summary).toBe('Reserve stock for an order')
+      expect(gm.commitButton.value).toMatchObject({ label: 'Amend 9f3a1c2', state: { available: true } })
     })
 
     it('stays on the commit when Amend… can’t start', async () => {
