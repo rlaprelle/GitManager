@@ -16,7 +16,9 @@ export default mergeConfig(
       coverage: {
         provider: 'v8',
         // Every file the project ships or runs, whether a test imports it or not: an untested file counts as 0%.
-        include: ['src/**/*.{ts,vue}', 'electron/**/*.ts', 'config/**/*.ts', 'scripts/**/*.ts'],
+        // Of the acceptance suites' helpers only the machine lock is unit-tested: the rest drive Playwright and the
+        // built app, which only the suites themselves exercise.
+        include: ['src/**/*.{ts,vue}', 'electron/**/*.ts', 'config/**/*.ts', 'scripts/**/*.ts', 'e2e-electron/support/machineLock.ts'],
         exclude: ['**/__tests__/**', '**/*.d.ts'],
         reporter: ['text', 'html', 'json', 'json-summary'],
         reportsDirectory: 'coverage',
