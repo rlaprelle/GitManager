@@ -24,6 +24,26 @@ export interface FileChange {
 /** How much of a change is staged (in the index, ready to commit): none of it, all of it, or some of it. */
 export type StagedState = 'none' | 'all' | 'part'
 
+/** The two groups the uncommitted changes are listed in: what is staged (ready to commit), and what isn't. */
+export type StagingGroup = 'staged' | 'unstaged'
+
+/**
+ * One half of an uncommitted change: what is staged (the last commit to the index) or what isn't (the index to
+ * the working tree). Each half has its own status: a file added and staged, then edited, is added in the first
+ * and modified in the second.
+ */
+export interface ChangeHalf {
+  status: FileStatus
+  /** Where a renamed half ('R') was before; absent for every other status. */
+  oldPath?: string
+  /**
+   * Set only on a submodule's unstaged half that is all inside it: the commit it has checked out is the one the
+   * index records, and what changed is its own files, which are committed in the submodule itself. Git can't stage
+   * that half here (`git add` does nothing with it), so neither source will.
+   */
+  insideSubmodule?: true
+}
+
 /**
  * One row of the uncommitted changes: a path that differs from the last commit, listed once however much of
  * it is staged. `status` and `oldPath` are as a commit's, measured from the last commit to the working tree.
@@ -36,7 +56,15 @@ export interface WorkingTreeChange extends FileChange {
   kind: 'file' | 'folder' | 'submodule'
   /** Git doesn't know the path yet: it is in no commit and not staged. */
   untracked: boolean
+  /** Agrees with the two halves: 'all' with only a staged half, 'part' with both, 'none' with only an unstaged one. */
   staged: StagedState
+  /** What is staged, the last commit to the index; null when none of it is. */
+  stagedHalf: ChangeHalf | null
+  /**
+   * What isn't staged, the index to the working tree; null when all of it is. An untracked path, and a conflicted
+   * one (whose index holds the conflict, not a version), are this half whole, measured from the last commit.
+   */
+  unstagedHalf: ChangeHalf | null
   /** Left with conflicts by a merge, rebase, cherry-pick or the like that isn't finished. */
   conflicted: boolean
 }
@@ -338,6 +366,64 @@ export interface CloneProgress {
 export type CompareSide =
   | { kind: 'repository'; repoId: string; branch: string | null; path: string }
   | { kind: 'file'; fileId: string }
+
+/** A commit to make of what is staged, or, with `amend`, the checked-out branch's last commit to make again. */
+export interface CommitRequest {
+  /** The whole message: the summary, then a blank line and the description when there is one. */
+  message: string
+  /** The checked-out branch the user saw: the commit is refused if another is checked out by then. */
+  branch: string
+  /**
+   * Amends rather than adds: the full hash of the branch's last commit as `previewAmend` saw it. Refused if the
+   * branch has moved on since. Nothing staged is allowed then (a reword); what is staged joins the commit.
+   */
+  amend?: string
+}
+
+/** The commit an amend would make again: the checked-out branch's last commit. */
+export interface AmendPreview {
+  /** Its full hash. */
+  hash: string
+  /** Its whole message, as git keeps it. */
+  message: string
+  /** The remote branches that already have it ('origin/main'), so amending it means a force push; empty when none. */
+  onRemote: string[]
+}
+
+/**
+ * Where a run of changed lines is in its hunk: the index in `Hunk.lines` of its first line, and of the line after
+ * its last. A run is removals and additions with no context line between them; a "\" note after one of its lines
+ * is part of it.
+ */
+export interface LineRun {
+  start: number
+  end: number
+}
+
+/**
+ * One run of an uncommitted file's changes to stage (from its half not staged) or unstage (from its staged half):
+ * the hunk it is in, exactly as that half's diff showed it, and where in the hunk it is. The hunk is how the source
+ * knows the file hasn't changed since: it is refused unless the diff has it now.
+ */
+export interface RunRequest {
+  path: string
+  hunk: Hunk
+  run: LineRun
+}
+
+/** Who git records as a commit's author and committer: `user.name` and `user.email`. */
+export interface CommitIdentity {
+  name: string
+  email: string
+}
+
+/**
+ * Whether git knows who is committing. `name` and `email` are what git's config has ('' where it has nothing),
+ * to start the questions from when it doesn't.
+ */
+export interface IdentityCheck extends CommitIdentity {
+  ready: boolean
+}
 
 /** A file picked on disk for comparing: its id for compareFiles, and its path to show. */
 export interface PickedFile {

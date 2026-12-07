@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { invertHunks } from '@/lib/diff'
 import { noUncommittedChanges } from '@/lib/workingTree'
-import type { CloneProgress, Commit, CompareSide, Hunk, Repository } from '@/types/git'
+import {
+  EMPTY_SUMMARY,
+  IDENTITY_MISSING,
+  NOTHING_STAGED,
+  amendedMessage,
+  amendBranchLeft,
+  branchChangedSince,
+  identitySavedMessage,
+  lastCommitMoved,
+} from '@/lib/commit'
+import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
+import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
+import type { CloneProgress, Commit, CompareSide, Hunk, Repository, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 
 /**
@@ -56,6 +68,34 @@ export interface MergeSubject {
   fastForward(): Promise<string>
 }
 
+/**
+ * A repository the staging and commit rules may change: a fresh one per call, with a branch checked out and nothing
+ * left unfinished. Its uncommitted changes include a file partly staged, a file only staged, a tracked file changed
+ * and not staged, a file git doesn't know, and a folder git doesn't know (holding at least two files). One tracked
+ * file has at least three runs of changes not staged, with a hunk holding two or more of them.
+ */
+export interface StagingSubject {
+  source: GitDataSource
+  repoId: string
+  /** The checked-out branch. */
+  branch: string
+  /**
+   * Arranges for the branch's last commit to be on a remote branch, which the branch tracks, as a push would,
+   * and names that remote branch ('origin/main').
+   */
+  pushed(): Promise<string>
+}
+
+export interface StagingOptions {
+  /** Whether git knows the name and email to commit with. */
+  identity: boolean
+  /**
+   * The changes include a submodule, not staged, checked out at another commit than the last commit records and with
+   * changes inside it (a source may have one without being asked).
+   */
+  submodule?: boolean
+}
+
 /** Enough to cover every sample commit while keeping real-git runs quick. */
 const COMMITS_CHECKED_PER_REPOSITORY = 25
 const WHOLE_HISTORY = 10_000
@@ -66,6 +106,404 @@ export interface ContractSubjects {
   checkout: () => Promise<CheckoutSubject>
   clone: () => Promise<CloneSubject>
   merge: () => Promise<MergeSubject>
+  staging: (options: StagingOptions) => Promise<StagingSubject>
+}
+
+const GROUPS: StagingGroup[] = ['staged', 'unstaged']
+
+function describeStagingRules(name: string, createStagingSubject: (options: StagingOptions) => Promise<StagingSubject>): void {
+  describe(`${name} follows the GitDataSource contract for staging and committing`, () => {
+    const changesOf = ({ source, repoId }: StagingSubject) => source.getWorkingTreeFiles(repoId)
+    const changeAt = async (subject: StagingSubject, path: string) => (await changesOf(subject)).find((change) => change.path === path)
+    const countOf = async ({ source, repoId }: StagingSubject) =>
+      (await source.listRepositories()).find((repo) => repo.id === repoId)!.changedFileCount
+    const first = (changes: WorkingTreeChange[], wanted: (change: WorkingTreeChange) => boolean, what: string) => {
+      const found = changes.find(wanted)
+      if (!found) throw new Error(`The staging subject has no ${what}`)
+      return found
+    }
+    const onlyChanged = (change: WorkingTreeChange) => change.kind === 'file' && !change.untracked && !change.conflicted && change.staged === 'none'
+
+    it('stages a changed file whole, then unstages it, keeping its count by path', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const before = await changesOf(subject)
+      const change = first(before, onlyChanged, 'tracked file changed and not staged')
+      expect((await source.stage(repoId, [change.path])).message).toContain(change.path)
+      expect(await changeAt(subject, change.path)).toMatchObject({ staged: 'all', stagedHalf: change.unstagedHalf, unstagedHalf: null })
+      expect(await countOf(subject)).toBe(before.length)
+      expect((await source.unstage(repoId, [change.path])).message).toContain(change.path)
+      expect(await changeAt(subject, change.path)).toEqual(change)
+    })
+
+    it('stages the rest of a partly staged file, and unstages all of it', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const change = first(await changesOf(subject), (candidate) => candidate.staged === 'part', 'partly staged file')
+      await source.stage(repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toMatchObject({ staged: 'all', unstagedHalf: null })
+      await source.unstage(repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toMatchObject({ staged: 'none', stagedHalf: null, unstagedHalf: { status: change.status } })
+    })
+
+    it('stages a file git doesn’t know as added, and unstaging it leaves it untracked again', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const change = first(await changesOf(subject), (candidate) => candidate.untracked && candidate.kind === 'file', 'untracked file')
+      await source.stage(repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toMatchObject({ untracked: false, staged: 'all', stagedHalf: { status: 'A' } })
+      await source.unstage(repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toEqual(change)
+    })
+
+    it('stages a folder git doesn’t know whole: its files are then listed one by one, added', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const folder = first(await changesOf(subject), (candidate) => candidate.kind === 'folder', 'untracked folder')
+      const inside = await source.getWorkingTreeDiff(repoId, folder.path, 'unstaged')
+      if (inside.kind !== 'folder') throw new Error(`${folder.path} has no files listed`)
+      expect(inside.files.length).toBeGreaterThan(1)
+      await source.stage(repoId, [folder.path])
+      const after = await changesOf(subject)
+      expect(after.some((change) => change.path === folder.path)).toBe(false)
+      const listed = after.filter((change) => change.path.startsWith(folder.path))
+      expect(listed.map((change) => change.path).sort()).toEqual(inside.files)
+      for (const change of listed) expect(change, change.path).toMatchObject({ kind: 'file', status: 'A', untracked: false, staged: 'all' })
+      expect(await countOf(subject)).toBe(after.length)
+    })
+
+    it('stages a submodule’s checked-out commit, and refuses, staging nothing, what is left inside it', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const before = await changesOf(subject)
+      const submodule = first(before, (change) => change.kind === 'submodule' && change.staged === 'none', 'submodule not staged')
+      const other = first(before, onlyChanged, 'tracked file changed and not staged')
+      expect(submodule.unstagedHalf).toEqual({ status: 'M' })
+      await source.stage(repoId, [submodule.path])
+      expect(await changeAt(subject, submodule.path)).toMatchObject({
+        staged: 'part',
+        stagedHalf: { status: 'M' },
+        unstagedHalf: { status: 'M', insideSubmodule: true },
+      })
+      const staged = await changesOf(subject)
+      await expect(source.stage(repoId, [other.path, submodule.path])).rejects.toThrow(changesInsideSubmodule(submodule.path))
+      expect(await changesOf(subject)).toEqual(staged)
+      // Its commit can still be unstaged, which leaves it as it was.
+      await source.unstage(repoId, [submodule.path])
+      expect(await changeAt(subject, submodule.path)).toEqual(submodule)
+    })
+
+    it('refuses, staging nothing, a path it doesn’t list, one with nothing to stage or unstage, and no paths', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const before = await changesOf(subject)
+      const unstagedOnly = first(before, onlyChanged, 'tracked file changed and not staged')
+      const stagedOnly = first(before, (change) => change.staged === 'all', 'file only staged')
+      await expect(source.stage(repoId, [unstagedOnly.path, 'no/such/file.txt'])).rejects.toThrow(noUncommittedChanges('no/such/file.txt'))
+      await expect(source.stage(repoId, [unstagedOnly.path, stagedOnly.path])).rejects.toThrow(nothingToStage(stagedOnly.path))
+      await expect(source.unstage(repoId, [stagedOnly.path, unstagedOnly.path])).rejects.toThrow(nothingToUnstage(unstagedOnly.path))
+      await expect(source.stage(repoId, [])).rejects.toThrow()
+      await expect(source.unstage(repoId, [])).rejects.toThrow()
+      await expect(source.stage(repoId, ['--all'])).rejects.toThrow(noUncommittedChanges('--all'))
+      await expect(source.stage('no-such-repo', [unstagedOnly.path])).rejects.toThrow('Unknown repository')
+      await expect(source.unstage('no-such-repo', [stagedOnly.path])).rejects.toThrow('Unknown repository')
+      expect(await changesOf(subject)).toEqual(before)
+    })
+
+    it('gives each half its own diff, and refuses a half a change hasn’t', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      for (const change of await changesOf(subject)) {
+        for (const group of GROUPS) {
+          const half = halfIn(change, group)
+          const label = `${change.path} ${group}`
+          if (!half) {
+            await expect(source.getWorkingTreeDiff(repoId, change.path, group), label).rejects.toThrow(change.path)
+            continue
+          }
+          const diff = await source.getWorkingTreeDiff(repoId, change.path, group)
+          expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
+          if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, half.status, label)
+        }
+      }
+      const partly = first(await changesOf(subject), (change) => change.staged === 'part', 'partly staged file')
+      const [staged, unstaged] = await Promise.all(GROUPS.map((group) => source.getWorkingTreeDiff(repoId, partly.path, group)))
+      expect(staged, 'each half of a partly staged file is a diff of its own').not.toEqual(unstaged)
+    })
+
+    /** The file with a hunk of several runs not staged, its diff, and that hunk. */
+    async function fileWithRuns(subject: StagingSubject) {
+      for (const change of await changesOf(subject)) {
+        if (!change.unstagedHalf || change.kind !== 'file' || change.untracked) continue
+        const hunks = await hunksOf(subject, change.path, 'unstaged')
+        const hunk = hunks.find((candidate) => changeRuns(candidate).length > 1)
+        if (hunk && runCount(hunks) > 2) return { change, hunk }
+      }
+      throw new Error('The staging subject has no file with a hunk of several runs')
+    }
+    const hunksOf = async ({ source, repoId }: StagingSubject, path: string, group: StagingGroup) => {
+      const diff = await source.getWorkingTreeDiff(repoId, path, group)
+      return diff.kind === 'hunks' ? diff.hunks : []
+    }
+    /** The first run of a half's diff now, as the diff area names it. */
+    const firstRun = async (subject: StagingSubject, path: string, group: StagingGroup): Promise<RunRequest> => {
+      const hunk = (await hunksOf(subject, path, group)).find((candidate) => changeRuns(candidate).length > 0)!
+      return { path, hunk, run: changeRuns(hunk)[0]! }
+    }
+    const added = (hunks: Hunk[]) => hunks.flatMap((hunk) => hunk.lines.filter((line) => line.startsWith('+')))
+
+    it('stages one run of a hunk that holds several: only its lines move to the staged half', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const { change, hunk } = await fileWithRuns(subject)
+      const before = runCount(await hunksOf(subject, change.path, 'unstaged'))
+      const run = changeRuns(hunk)[1]!
+      const message = (await source.stageRun(repoId, { path: change.path, hunk, run })).message
+      expect(message).toBe(runStagedMessage(change.path))
+      expect(await changeAt(subject, change.path)).toMatchObject({ staged: 'part', stagedHalf: { status: 'M' }, unstagedHalf: { status: 'M' } })
+      expect(runCount(await hunksOf(subject, change.path, 'unstaged'))).toBe(before - 1)
+      const runAdded = hunk.lines.slice(run.start, run.end).filter((line) => line.startsWith('+'))
+      expect(added(await hunksOf(subject, change.path, 'staged'))).toEqual(expect.arrayContaining(runAdded))
+      expect(added(await hunksOf(subject, change.path, 'unstaged'))).not.toEqual(expect.arrayContaining(runAdded))
+      expect(await countOf(subject)).toBe((await changesOf(subject)).length)
+    })
+
+    it('stages every run one at a time as staging the file whole does, and unstages them all one at a time', async () => {
+      const [subject, wholly] = [await createStagingSubject({ identity: true }), await createStagingSubject({ identity: true })]
+      const { source, repoId } = subject
+      const { change } = await fileWithRuns(subject)
+      while ((await changeAt(subject, change.path))?.unstagedHalf) {
+        await source.stageRun(repoId, await firstRun(subject, change.path, 'unstaged'))
+      }
+      await wholly.source.stage(wholly.repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toEqual(await changeAt(wholly, change.path))
+      expect(await hunksOf(subject, change.path, 'staged')).toEqual(await hunksOf(wholly, change.path, 'staged'))
+      while ((await changeAt(subject, change.path))?.stagedHalf) {
+        expect((await source.unstageRun(repoId, await firstRun(subject, change.path, 'staged'))).message).toBe(runUnstagedMessage(change.path))
+      }
+      await wholly.source.unstage(wholly.repoId, [change.path])
+      expect(await changeAt(subject, change.path)).toEqual(await changeAt(wholly, change.path))
+      expect(await hunksOf(subject, change.path, 'unstaged')).toEqual(await hunksOf(wholly, change.path, 'unstaged'))
+    })
+
+    it('stages and unstages a file’s only run as the whole file', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const change = first(await changesOf(subject), (candidate) => candidate.untracked && candidate.kind === 'file', 'untracked file')
+      expect(runCount(await hunksOf(subject, change.path, 'unstaged'))).toBe(1)
+      expect((await source.stageRun(repoId, await firstRun(subject, change.path, 'unstaged'))).message).toBe(runStagedMessage(change.path))
+      expect(await changeAt(subject, change.path)).toMatchObject({ untracked: false, staged: 'all', stagedHalf: { status: 'A' } })
+      await source.unstageRun(repoId, await firstRun(subject, change.path, 'staged'))
+      expect(await changeAt(subject, change.path)).toEqual(change)
+    })
+
+    it('refuses, staging nothing, a hunk the diff hasn’t now, lines that aren’t a run, and what has no runs to move', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const before = await changesOf(subject)
+      const { change, hunk } = await fileWithRuns(subject)
+      const run = changeRuns(hunk)[0]!
+      const request = { path: change.path, hunk, run }
+      await expect(source.stageRun(repoId, { ...request, hunk: { ...hunk, oldStart: hunk.oldStart + 1 } })).rejects.toThrow(runChanged(change.path))
+      await expect(source.stageRun(repoId, { ...request, hunk: { ...hunk, lines: [...hunk.lines, ' more'] } })).rejects.toThrow(runChanged(change.path))
+      await expect(source.stageRun(repoId, { ...request, run: { start: run.start, end: run.end + 1 } })).rejects.toThrow(notARun(change.path))
+      await expect(source.stageRun(repoId, { ...request, run: { start: run.start + 1, end: run.end } })).rejects.toThrow(notARun(change.path))
+      await expect(source.stageRun(repoId, { ...request, path: 'no/such/file.txt' })).rejects.toThrow(noUncommittedChanges('no/such/file.txt'))
+      const stagedOnly = first(before, (candidate) => candidate.staged === 'all', 'file only staged')
+      await expect(source.stageRun(repoId, { ...request, path: stagedOnly.path })).rejects.toThrow(nothingToStage(stagedOnly.path))
+      const notStagedOnly = first(before, onlyChanged, 'tracked file changed and not staged')
+      await expect(source.unstageRun(repoId, { ...request, path: notStagedOnly.path })).rejects.toThrow(nothingToUnstage(notStagedOnly.path))
+      const partly = first(before, (candidate) => candidate.staged === 'part', 'partly staged file')
+      const notStagedRun = await firstRun(subject, partly.path, 'unstaged')
+      await expect(source.unstageRun(repoId, notStagedRun), 'a run not staged, named as staged').rejects.toThrow(runChanged(partly.path))
+      const folder = first(before, (candidate) => candidate.kind === 'folder', 'untracked folder')
+      await expect(source.stageRun(repoId, { ...request, path: folder.path })).rejects.toThrow(noRunsIn(folder.path))
+      await expect(source.stageRun('no-such-repo', request)).rejects.toThrow('Unknown repository')
+      await expect(source.unstageRun('no-such-repo', request)).rejects.toThrow('Unknown repository')
+      expect(await changesOf(subject)).toEqual(before)
+    })
+
+    it('refuses a run of the changes inside a submodule, as it refuses staging them whole', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const submodule = first(await changesOf(subject), (change) => change.kind === 'submodule' && change.staged === 'none', 'submodule not staged')
+      await source.stage(repoId, [submodule.path])
+      const staged = await changesOf(subject)
+      const { hunk } = await fileWithRuns(subject)
+      const request = { path: submodule.path, hunk, run: changeRuns(hunk)[0]! }
+      await expect(source.stageRun(repoId, request)).rejects.toThrow(changesInsideSubmodule(submodule.path))
+      expect(await changesOf(subject)).toEqual(staged)
+    })
+
+    it('commits what is staged at the top of the history, on the checked-out branch, leaving what isn’t staged', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const before = await changesOf(subject)
+      const identity = await source.getCommitIdentity(repoId)
+      expect(identity.ready).toBe(true)
+      const { message } = await source.commit(repoId, { message: 'Show the empty cart\n\nWith a button back to the shop.', branch })
+      expect(message).toContain(`to ${branch}: Show the empty cart`)
+      const [newest] = (await source.getHistory(repoId, 1)).commits
+      expect(newest).toMatchObject({ message: 'Show the empty cart' })
+      expect(newest!.refs).toContain(branch)
+      expect((await source.getBranches(repoId)).local.find((local) => local.name === branch)!.tipHash).toBe(newest!.hash)
+      const details = await source.getCommitDetails(repoId, newest!.hash)
+      expect(details).toMatchObject({ subject: 'Show the empty cart', body: 'With a button back to the shop.' })
+      expect(details.author).toMatchObject({ name: identity.name, email: identity.email })
+      const committed = (await source.getCommitFiles(repoId, newest!.hash)).map((file) => file.path).sort()
+      expect(committed).toEqual(before.filter((change) => change.stagedHalf).map((change) => change.path).sort())
+      const after = await changesOf(subject)
+      expect(after.map((change) => change.path)).toEqual(before.filter((change) => change.unstagedHalf).map((change) => change.path))
+      for (const change of after) expect(change, change.path).toMatchObject({ staged: 'none', stagedHalf: null })
+      expect(await countOf(subject)).toBe(after.length)
+    })
+
+    it('refuses to commit, committing nothing, with no summary, another branch named, or nothing staged', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const history = await source.getHistory(repoId, 5)
+      await expect(source.commit(repoId, { message: '  \n\nOnly a description', branch })).rejects.toThrow(EMPTY_SUMMARY)
+      await expect(source.commit(repoId, { message: 'Summary', branch: 'not-checked-out' })).rejects.toThrow(
+        branchChangedSince('not-checked-out', branch),
+      )
+      await expect(source.commit('no-such-repo', { message: 'Summary', branch })).rejects.toThrow('Unknown repository')
+      const staged = (await changesOf(subject)).filter((change) => change.stagedHalf).map((change) => change.path)
+      await source.unstage(repoId, staged)
+      await expect(source.commit(repoId, { message: 'Summary', branch })).rejects.toThrow(NOTHING_STAGED)
+      expect(await source.getHistory(repoId, 5)).toEqual(history)
+    })
+
+    it('refuses with the first reason in one order, the Commit button’s, whatever else holds', async () => {
+      const subject = await createStagingSubject({ identity: false })
+      const { source, repoId, branch } = subject
+      // No summary, another branch named, and (below) nothing staged and nobody known to commit: the branch comes first.
+      await expect(source.commit(repoId, { message: '', branch: 'not-checked-out' })).rejects.toThrow(branchChangedSince('not-checked-out', branch))
+      await source.unstage(repoId, (await changesOf(subject)).filter((change) => change.stagedHalf).map((change) => change.path))
+      await expect(source.commit(repoId, { message: '', branch })).rejects.toThrow(NOTHING_STAGED)
+      const unstaged = first(await changesOf(subject), onlyChanged, 'tracked file changed and not staged')
+      await source.stage(repoId, [unstaged.path])
+      await expect(source.commit(repoId, { message: '', branch })).rejects.toThrow(EMPTY_SUMMARY)
+      // Who commits is asked last, since only git knows.
+      await expect(source.commit(repoId, { message: 'Summary', branch })).rejects.toThrow(IDENTITY_MISSING)
+    })
+
+    it('says when it doesn’t know who commits, refusing to commit, until a name and email are saved', async () => {
+      const subject = await createStagingSubject({ identity: false })
+      const { source, repoId, branch } = subject
+      expect(await source.getCommitIdentity(repoId)).toMatchObject({ ready: false })
+      await expect(source.commit(repoId, { message: 'Summary', branch })).rejects.toThrow(IDENTITY_MISSING)
+      await expect(source.setCommitIdentity(repoId, { name: ' ', email: 'ada@example.com' })).rejects.toThrow('Enter your name')
+      await expect(source.setCommitIdentity(repoId, { name: 'Ada <x>', email: 'ada@example.com' })).rejects.toThrow('can’t contain')
+      await expect(source.setCommitIdentity('no-such-repo', { name: 'Ada', email: 'ada@example.com' })).rejects.toThrow('Unknown repository')
+      await expect(source.getCommitIdentity('no-such-repo')).rejects.toThrow('Unknown repository')
+      const identity = { name: 'Ada Lovelace', email: 'ada@example.com' }
+      expect((await source.setCommitIdentity(repoId, identity)).message).toBe(identitySavedMessage(identity))
+      expect(await source.getCommitIdentity(repoId)).toEqual({ ready: true, ...identity })
+      await source.commit(repoId, { message: 'Summary', branch })
+      const [newest] = (await source.getHistory(repoId, 1)).commits
+      expect(newest).toMatchObject({ message: 'Summary', author: 'Ada Lovelace' })
+    })
+  })
+
+  describeAmendingRules(name, createStagingSubject)
+}
+
+function describeAmendingRules(name: string, createStagingSubject: (options: StagingOptions) => Promise<StagingSubject>): void {
+  describe(`${name} follows the GitDataSource contract for amending the last commit`, () => {
+    const changesOf = ({ source, repoId }: StagingSubject) => source.getWorkingTreeFiles(repoId)
+    const tipOf = async ({ source, repoId, branch }: StagingSubject) =>
+      (await source.getBranches(repoId)).local.find((local) => local.name === branch)!
+    const filesOf = async ({ source, repoId }: StagingSubject, hash: string) =>
+      (await source.getCommitFiles(repoId, hash)).map((file) => file.path).sort()
+    const historyHashes = async ({ source, repoId }: StagingSubject) => (await source.getHistory(repoId, WHOLE_HISTORY)).commits.map((c) => c.hash)
+
+    it('previews the branch’s last commit: its hash and whole message, on no remote branch yet', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const { tipHash } = await tipOf(subject)
+      const details = await source.getCommitDetails(repoId, tipHash)
+      const preview = await source.previewAmend(repoId)
+      expect(preview).toEqual({ hash: tipHash, message: details.body ? `${details.subject}\n\n${details.body}` : details.subject, onRemote: [] })
+      await expect(source.previewAmend('no-such-repo')).rejects.toThrow('Unknown repository')
+    })
+
+    it('makes the last commit again with the new message and what is staged, in its place, leaving what isn’t staged', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const before = await changesOf(subject)
+      const { hash } = await source.previewAmend(repoId)
+      const [oldDetails, oldFiles] = await Promise.all([source.getCommitDetails(repoId, hash), filesOf(subject, hash)])
+      const { message } = await source.commit(repoId, { message: 'Add the files, and more\n\nWith what was staged.', branch, amend: hash })
+      const { tipHash } = await tipOf(subject)
+      expect(tipHash).not.toBe(hash)
+      expect(message).toBe(amendedMessage(hash, tipHash, branch, 'Add the files, and more'))
+      const details = await source.getCommitDetails(repoId, tipHash)
+      expect(details).toMatchObject({ subject: 'Add the files, and more', body: 'With what was staged.', parents: oldDetails.parents, author: oldDetails.author })
+      const staged = before.filter((change) => change.stagedHalf).map((change) => change.path)
+      expect(await filesOf(subject, tipHash)).toEqual([...new Set([...oldFiles, ...staged])].sort())
+      const after = await changesOf(subject)
+      expect(after.map((change) => change.path)).toEqual(before.filter((change) => change.unstagedHalf).map((change) => change.path))
+      const history = await historyHashes(subject)
+      expect(history[0]).toBe(tipHash)
+      expect(history, 'nothing else has the amended commit, so it leaves the history').not.toContain(hash)
+    })
+
+    it('rewords the last commit with nothing staged, changing nothing else', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const staged = (await changesOf(subject)).filter((change) => change.stagedHalf).map((change) => change.path)
+      await source.unstage(repoId, staged)
+      const before = await changesOf(subject)
+      const { hash } = await source.previewAmend(repoId)
+      const oldFiles = await filesOf(subject, hash)
+      await source.commit(repoId, { message: 'Reworded', branch, amend: hash })
+      const { tipHash } = await tipOf(subject)
+      expect((await source.getCommitDetails(repoId, tipHash)).subject).toBe('Reworded')
+      expect(await filesOf(subject, tipHash)).toEqual(oldFiles)
+      expect(await changesOf(subject)).toEqual(before)
+    })
+
+    it('refuses to amend with the first reason in the Commit button’s order, amending nothing, then asks who commits', async () => {
+      const subject = await createStagingSubject({ identity: false })
+      const { source, repoId, branch } = subject
+      const { hash } = await source.previewAmend(repoId)
+      const history = await source.getHistory(repoId, 5)
+      const elsewhere = '0123456789abcdef0123456789abcdef01234567'
+      // No summary, a commit that is no longer the last, and another branch named: the branch comes first.
+      await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch: 'not-checked-out', amend: elsewhere })).rejects.toThrow(
+        amendBranchLeft('not-checked-out', branch),
+      )
+      await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch, amend: elsewhere })).rejects.toThrow(lastCommitMoved(branch, elsewhere))
+      await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch, amend: hash })).rejects.toThrow(EMPTY_SUMMARY)
+      // Who commits is asked last, since only git knows.
+      await expect(source.commit(repoId, { message: 'Summary', branch, amend: hash })).rejects.toThrow(IDENTITY_MISSING)
+      expect(await source.getHistory(repoId, 5)).toEqual(history)
+    })
+
+    it('takes an empty amend hash for an amend of a commit that isn’t the last, never for a new commit, rewriting nothing', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const history = await source.getHistory(repoId, 5)
+      const changes = await changesOf(subject)
+      await expect(source.commit(repoId, { message: 'Rewritten', branch, amend: '' })).rejects.toThrow(lastCommitMoved(branch, ''))
+      expect(await source.getHistory(repoId, 5)).toEqual(history)
+      expect(await changesOf(subject)).toEqual(changes)
+    })
+
+    it('names the remote branch that has the commit, which keeps it after the amend, and the branch then diverges from it', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const remote = await subject.pushed()
+      const { hash, onRemote } = await source.previewAmend(repoId)
+      expect(onRemote).toEqual([remote])
+      expect((await tipOf(subject)).upstream).toMatchObject({ name: remote, gone: false })
+      await source.commit(repoId, { message: 'Amended after the push', branch, amend: hash })
+      expect(await tipOf(subject)).toMatchObject({ ahead: 1, behind: 1 })
+      const { commits } = await source.getHistory(repoId, WHOLE_HISTORY)
+      expect(commits.find((commit) => commit.hash === hash)?.refs).toContain(remote)
+      expect((await source.previewAmend(repoId)).onRemote).toEqual([])
+    })
+  })
 }
 
 function describeMergingRules(name: string, createMergeSubject: () => Promise<MergeSubject>): void {
@@ -693,18 +1131,40 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
       })
     })
 
-    it('gives every uncommitted change a diff of its kind, and rejects a path that has none', async () => {
+    it('splits each uncommitted change into halves that agree with how much of it is staged', async () => {
       await eachRepository(async (source, repo) => {
         for (const change of await source.getWorkingTreeFiles(repo.id)) {
-          const diff = await source.getWorkingTreeDiff(repo.id, change.path)
           const label = `${repo.name} ${change.path}`
-          expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
-          if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, change.status, label)
-          if (diff.kind === 'folder') expect(diff.files.every((file) => file.startsWith(change.path)), label).toBe(true)
+          expect(change.stagedHalf ?? change.unstagedHalf, `${label} has neither half`).toBeTruthy()
+          expect(stagedStateOf(change.stagedHalf, change.unstagedHalf), label).toBe(change.staged)
+          for (const half of [change.stagedHalf, change.unstagedHalf].filter((candidate) => candidate !== null)) {
+            expect(['A', 'M', 'D', 'R'], label).toContain(half.status)
+            expect(half.status === 'R', label).toBe(half.oldPath !== undefined)
+          }
+          if (change.untracked || change.conflicted) expect(change.stagedHalf, label).toBeNull()
+          if (change.untracked) expect(change.unstagedHalf, label).toEqual({ status: 'A' })
         }
-        await expect(source.getWorkingTreeDiff(repo.id, 'no/such/file.txt'), repo.name).rejects.toThrow(
-          noUncommittedChanges('no/such/file.txt'),
-        )
+      })
+    })
+
+    it('gives every half of an uncommitted change a diff of its kind, and rejects a path that has none', async () => {
+      await eachRepository(async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          for (const group of GROUPS) {
+            const half = halfIn(change, group)
+            if (!half) continue
+            const diff = await source.getWorkingTreeDiff(repo.id, change.path, group)
+            const label = `${repo.name} ${change.path} ${group}`
+            expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
+            if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, half.status, label)
+            if (diff.kind === 'folder') expect(diff.files.every((file) => file.startsWith(change.path)), label).toBe(true)
+          }
+        }
+        for (const group of GROUPS) {
+          await expect(source.getWorkingTreeDiff(repo.id, 'no/such/file.txt', group), repo.name).rejects.toThrow(
+            noUncommittedChanges('no/such/file.txt'),
+          )
+        }
       })
       const { source } = await createSubject()
       await expect(source.getWorkingTreeFiles('no-such-repo')).rejects.toThrow('Unknown repository')
@@ -853,6 +1313,7 @@ export const CONTRACT_GROUPS = {
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
   remotes: (name: string, subjects: ContractSubjects) => describeRemotesRules(name, subjects.checkout),
   reading: (name: string, subjects: ContractSubjects) => describeReadingRules(name, subjects.repositories),
+  staging: (name: string, subjects: ContractSubjects) => describeStagingRules(name, subjects.staging),
 } as const
 
 export type ContractGroup = keyof typeof CONTRACT_GROUPS

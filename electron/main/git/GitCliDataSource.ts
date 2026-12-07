@@ -33,12 +33,15 @@ import type {
   BranchLists,
   Branches,
   CheckoutOptions,
+  AmendPreview,
   CheckoutResult,
   CheckoutTarget,
   CloneProgress,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -47,6 +50,7 @@ import type {
   FileChange,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
   MergePreview,
   MergeRequest,
@@ -54,16 +58,21 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  RunRequest,
+  StagingGroup,
   UnfinishedOperation,
   FileDiff,
   WorkingTreeChange,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
+import { commitIdentity, commitStaged, previewAmend, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
+import { applyRun } from './partialStaging'
+import { stagePaths, unstagePaths } from './staging'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
   BRANCH_FORMAT,
@@ -136,7 +145,7 @@ const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix
 const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
 
 /** Full or abbreviated commit hash. Checked so a "hash" can never be read as a git option. */
-const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
+export const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
 
 /**
  * Reads repositories with the user's installed git; switches, creates and deletes branches, fetches,
@@ -325,9 +334,45 @@ export class GitCliDataSource implements GitDataSource {
     return readWorkingTree(await this.folderOf(repoId))
   }
 
-  /** See `workingTree.ts`: the path must be one git lists as changed, so nothing else reaches git. */
-  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
-    return workingTreeDiff(await this.folderOf(repoId), path, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  /** See `workingTree.ts`: the path must be one git lists with that half, so nothing else reaches git. */
+  async getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff> {
+    return workingTreeDiff(await this.folderOf(repoId), path, group, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  /** See `staging.ts`: every path must be one git lists with changes not staged. */
+  async stage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return stagePaths(await this.folderOf(repoId), paths)
+  }
+
+  async unstage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return unstagePaths(await this.folderOf(repoId), paths)
+  }
+
+  /** See `partialStaging.ts`: the hunk must be in the diff git gives now, read afresh. */
+  async stageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return applyRun(await this.folderOf(repoId), request, 'unstaged', this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  async unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return applyRun(await this.folderOf(repoId), request, 'staged', this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
+    return commitIdentity(await this.folderOf(repoId))
+  }
+
+  async setCommitIdentity(repoId: string, identity: CommitIdentity): Promise<OperationResult> {
+    return saveCommitIdentity(await this.folderOf(repoId), identity)
+  }
+
+  /** See `commit.ts`: git's own commit, hooks and signing as the user's config says. */
+  async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
+    return commitStaged(await this.folderOf(repoId), request)
+  }
+
+  /** See `commit.ts`: HEAD's commit, its message, and the remote branches that have it. */
+  async previewAmend(repoId: string): Promise<AmendPreview> {
+    return previewAmend(await this.folderOf(repoId))
   }
 
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */

@@ -210,9 +210,10 @@ describe('App', () => {
     const row = wrapper.get('[data-testid="uncommitted-row"]')
     expect(row.attributes('aria-selected')).toBe('true')
     expect(row.text()).toContain('7 files')
-    expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toContain('7 files changed on develop')
+    expect(wrapper.get('[data-testid="commit-button"]').text()).toBe('Commit 2 files to develop')
     expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
-    expect(wrapper.findAll('[aria-label="Changed files"] [role="option"]')).toHaveLength(7)
+    expect(wrapper.findAll('[aria-label="Staged files"] [role="option"]')).toHaveLength(2)
+    expect(wrapper.findAll('[aria-label="Files not staged"] [role="option"]')).toHaveLength(6)
 
     await rowByText(wrapper, 'checkout/').trigger('click')
     await flushPromises()
@@ -227,6 +228,187 @@ describe('App', () => {
     await flushPromises()
     expect(statusText(wrapper)).toBe('Viewing uncommitted changes')
     expect(wrapper.get('[data-testid="unified-diff"]').text()).toContain('EmptyCart')
+  })
+
+  describe('staging and committing', () => {
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.open = true
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.open = false
+      })
+    })
+    afterEach(() => localStorage.clear())
+
+    async function onStorefront(source: GitDataSource = new MockGitDataSource()) {
+      const wrapper = await mountApp(source)
+      await buttonByText(wrapper, 'storefront-web').trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    const names = (wrapper: Awaited<ReturnType<typeof mountApp>>, list: string) =>
+      wrapper.findAll(`[aria-label="${list}"] [role="option"]`).map((row) => row.find('.truncate').text())
+
+    it('moves a file between the groups with its row’s button, and the whole of one with its heading’s', async () => {
+      const wrapper = await onStorefront()
+      await rowByText(wrapper, 'theme.css').get('[data-testid="stage-toggle"]').trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Staged src/styles/theme.css')
+      expect(names(wrapper, 'Staged files')).toContain('theme.css')
+
+      await buttonByText(wrapper, 'Unstage all').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[aria-label="Staged files"]').exists()).toBe(false)
+      await buttonByText(wrapper, 'Stage all').trigger('click')
+      await flushPromises()
+      expect(names(wrapper, 'Files not staged')).toEqual(['design-tokens'])
+    })
+
+    it('stages a block of a file with its button in the diff, and unstages one from the simple diff', async () => {
+      const wrapper = await onStorefront()
+      const cartIn = (list: string) => wrapper.findAll(`[aria-label="${list}"] [role="option"]`).find((row) => row.text().includes('CartDrawer.tsx'))!
+      await cartIn('Files not staged').trigger('click')
+      await flushPromises()
+      const toggles = () => wrapper.findAll('[data-testid="run-toggle"]')
+      expect(toggles().map((button) => button.attributes('aria-label'))).toEqual([
+        'Stage the block at line 13',
+        'Stage the block at line 17',
+        'Stage the block at line 20',
+        'Stage the block at line 24',
+      ])
+      await toggles()[1]!.trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Staged a block of src/cart/CartDrawer.tsx')
+      expect(cartIn('Files not staged').attributes('aria-selected')).toBe('true')
+      expect(toggles()).toHaveLength(3)
+
+      await cartIn('Staged files').trigger('click')
+      await flushPromises()
+      await buttonByText(wrapper, 'Simple diff').trigger('click')
+      expect(toggles().map((button) => button.text())).toEqual(['Unstage', 'Unstage', 'Unstage'])
+      await toggles()[0]!.trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Unstaged a block of src/cart/CartDrawer.tsx')
+      expect(toggles()).toHaveLength(2)
+    })
+
+    it('commits what is staged with the message written, asking first who is committing', async () => {
+      const wrapper = await onStorefront()
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
+      await wrapper.get('[data-testid="commit-button"]').trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('dialog[aria-labelledby="identity-title"]')
+      expect((dialog.element as HTMLDialogElement).open).toBe(true)
+
+      await dialog.get('input[type="text"]').setValue('Ada Lovelace')
+      await dialog.get('input[type="email"]').setValue('ada@example.com')
+      await dialog.get('form').trigger('submit')
+      await flushPromises()
+      expect((dialog.element as HTMLDialogElement).open).toBe(false)
+      expect(statusText(wrapper)).toBe('Committed cc00001 to develop: Show the empty cart')
+      expect(rowByText(wrapper, 'Show the empty cart').exists()).toBe(true)
+      expect(wrapper.find('[aria-label="Staged files"]').exists()).toBe(false)
+      expect((wrapper.get('input[aria-label="Commit summary"]').element as HTMLInputElement).value).toBe('')
+    })
+
+    it('shows a refused commit under the message, which stays', async () => {
+      const source = new MockGitDataSource(undefined, undefined, { name: 'Ada', email: 'ada@example.com' })
+      source.commit = async () => {
+        throw new Error('The pre-commit hook refused the commit:\nlint failed')
+      }
+      const wrapper = await onStorefront(source)
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
+      await wrapper.get('input[aria-label="Commit summary"]').trigger('keydown', { key: 'Enter', ctrlKey: true })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="commit-failure"]').text()).toContain('lint failed')
+      expect((wrapper.get('input[aria-label="Commit summary"]').element as HTMLInputElement).value).toBe('Show the empty cart')
+      await wrapper.get('[data-testid="commit-failure"] button').trigger('click')
+      expect(wrapper.find('[data-testid="commit-failure"]').exists()).toBe(false)
+    })
+
+    it('cancels the questions, committing nothing', async () => {
+      const wrapper = await onStorefront()
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Show the empty cart')
+      await wrapper.get('[data-testid="commit-button"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('dialog[aria-labelledby="identity-title"]').findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Nothing was committed')
+    })
+
+    it('amends the last commit from "Amend last commit", warning when a remote branch has it, and Push then says why', async () => {
+      const wrapper = await onStorefront(new MockGitDataSource(undefined, undefined, { name: 'Ada', email: 'ada@example.com' }))
+      await wrapper.get('input[aria-label="Commit summary"]').setValue('Half written')
+      await buttonByText(wrapper, 'Push').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="amend-toggle"]').setValue(true)
+      await flushPromises()
+      const summary = wrapper.get<HTMLInputElement>('input[aria-label="Commit summary"]')
+      expect(summary.element.value).toBe('Ignore IDE files')
+      expect(wrapper.get('[data-testid="commit-button"]').text()).toBe('Amend 5f8c2a4')
+      expect(wrapper.get('[data-testid="amend-warning"]').text()).toMatch(/^origin\/develop already has 5f8c2a4\./)
+
+      await summary.setValue('Ignore IDE and OS files')
+      await wrapper.get('[data-testid="commit-button"]').trigger('click')
+      await flushPromises()
+      expect(statusText(wrapper)).toBe('Amended 5f8c2a4 on develop, now cc00001: Ignore IDE and OS files')
+      expect(wrapper.get<HTMLInputElement>('[data-testid="amend-toggle"]').element.checked).toBe(false)
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="Commit summary"]').element.value).toBe('Half written')
+      expect(buttonByText(wrapper, 'Push').attributes('title')).toMatch(/^develop and origin\/develop have diverged/)
+    })
+
+    it('rewords a commit in a repository with nothing changed, from Amend… in its header', async () => {
+      const wrapper = await mountApp(new MockGitDataSource(undefined, undefined, { name: 'Ada', email: 'ada@example.com' }))
+      expect(wrapper.find('[data-testid="uncommitted-row"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="amend-commit"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="uncommitted-row"]').attributes('aria-selected')).toBe('true')
+      expect(wrapper.get('[data-testid="amend-note"]').text()).toBe('Nothing is staged, so amending changes only the message')
+      expect(wrapper.text()).toContain('Nothing has changed since the last commit')
+      await wrapper.get('[data-testid="amend-toggle"]').setValue(false)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="uncommitted-row"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
+    })
+
+    it('holds Amend… back while an operation runs', async () => {
+      const source = new MockGitDataSource()
+      let finish = () => {}
+      source.fetch = () => new Promise((resolve) => (finish = () => resolve({ message: 'Fetched' })))
+      const wrapper = await mountApp(source)
+      expect(wrapper.get('[data-testid="amend-commit"]').attributes('disabled')).toBeUndefined()
+      await buttonByText(wrapper, 'Fetch').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="amend-commit"]').attributes('disabled')).toBeDefined()
+      finish()
+      await flushPromises()
+      expect(wrapper.get('[data-testid="amend-commit"]').attributes('disabled')).toBeUndefined()
+    })
+
+    it('asks who is amending, saying so, when git doesn’t know', async () => {
+      const wrapper = await mountApp()
+      await wrapper.get('[data-testid="amend-commit"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="commit-button"]').trigger('click')
+      await flushPromises()
+      const dialog = wrapper.get('dialog[aria-labelledby="identity-title"]')
+      expect((dialog.element as HTMLDialogElement).open).toBe(true)
+      expect(dialog.text()).toContain('Save and amend')
+    })
+
+    it('offers neither where the host doesn’t', async () => {
+      const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS, operations: ['checkout'] } })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="amend-commit"]').exists()).toBe(false)
+      await buttonByText(wrapper, 'storefront-web').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="commit-button"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="stage-toggle"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="run-toggle"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="uncommitted-details"]').text()).toBe('Uncommitted changes')
+    })
   })
 
   it('checks out a branch and moves HEAD to it', async () => {

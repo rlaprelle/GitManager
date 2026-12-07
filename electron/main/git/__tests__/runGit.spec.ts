@@ -181,3 +181,15 @@ describe('runGit when git says more than it may', () => {
     expect(Buffer.byteLength(diff)).toBeGreaterThan(LIMIT)
   }, 20_000)
 })
+
+describe('runGit writing git’s input', () => {
+  it('hands git its input and closes it, so a command reading to the end finishes', async () => {
+    const hash = await runGit(tmpdir(), ['hash-object', '--stdin'], { input: 'hello\n' })
+    expect(hash.trim()).toBe('ce013625030ba8dba906f756967f9e9ca394464a')
+  }, 20_000)
+
+  it('settles with git’s own result when git exits without reading its input', async () => {
+    // Far more than a pipe holds, so the write is still going when git has gone.
+    expect(await runGit(tmpdir(), ['--version'], { input: 'x'.repeat(16 * 1024 * 1024) })).toMatch(/^git version /)
+  }, 20_000)
+})

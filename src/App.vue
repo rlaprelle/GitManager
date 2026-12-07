@@ -25,7 +25,8 @@ import PaneDivider from '@/components/PaneDivider.vue'
 import RepositoryList from '@/components/RepositoryList.vue'
 import StatusBar from '@/components/StatusBar.vue'
 import ToastStack from '@/components/ToastStack.vue'
-import DiffPanel from '@/components/diff/DiffPanel.vue'
+import DiffPanel, { type UncommittedView } from '@/components/diff/DiffPanel.vue'
+import IdentityDialog from '@/components/IdentityDialog.vue'
 import BranchFileDialog from '@/components/diff/BranchFileDialog.vue'
 
 const props = withDefaults(
@@ -173,6 +174,28 @@ const {
   discardMerge,
   confirmDiscardMerge,
   cancelDiscardMerge,
+  commitDraft,
+  setCommitDraft,
+  commitButton,
+  commitFailure,
+  dismissCommitFailure,
+  moveToOtherGroup,
+  moveRunToOtherGroup,
+  runAction,
+  stageAll,
+  unstageAll,
+  commitStaged,
+  amending,
+  amendTicked,
+  lastCommit,
+  amendToggle,
+  amendWarning,
+  rewordOnly,
+  setAmend,
+  amendLastCommit,
+  identityQuestion,
+  saveIdentity,
+  cancelIdentity,
   toasts,
   dismissToast,
   // The data source is a service, not state: unwrap it in case a parent passed it in reactive props.
@@ -188,9 +211,30 @@ const uncommittedRow = computed(() =>
   hasUncommitted.value ? { count: repository.value!.changedFileCount, lane: uncommittedLane(commits.value, currentBranch.value) } : null,
 )
 
-/** What the diff area heads the uncommitted changes with, while their row is selected. */
-const uncommittedHeader = computed(() =>
-  uncommittedSelected.value ? { count: repository.value?.changedFileCount ?? 0, head: headLabel.value } : null,
+/** What the diff area needs for the uncommitted changes while their row is selected: the commit being written. */
+const uncommittedView = computed<UncommittedView | null>(() =>
+  uncommittedSelected.value
+    ? {
+        draft: commitDraft.value,
+        button: commitButton.value,
+        failure: commitFailure.value,
+        committing: runningOperation.value === 'commit',
+        busy: operationRunning.value,
+        canStage: props.operations.includes('stage'),
+        canCommit: props.operations.includes('commit'),
+        amend: {
+          toggle: amendToggle.value,
+          on: amendTicked.value,
+          warning: amendWarning.value,
+          rewordOnly: rewordOnly.value,
+        },
+      }
+    : null,
+)
+
+/** Amend… in the header of the checked-out branch's last commit, where the host offers committing; null elsewhere. */
+const commitAmend = computed(() =>
+  props.operations.includes('commit') && commit.value !== undefined && commit.value.hash === lastCommit.value ? amendToggle.value : null,
 )
 
 /** Once the history has loaded, the diff panel says why there's no commit to show ('No commits yet'). */
@@ -403,9 +447,11 @@ onUnmounted(() => {
             :class="paneSizes.diff !== null && sizedDiff"
             :file-list-sized="paneSizes.fileList !== null"
             :commit="commit"
-            :uncommitted="uncommittedHeader"
+            :uncommitted="uncommittedView"
             :file-diff="fileDiff"
             :details="commitDetails"
+            :commit-amend="commitAmend"
+            :busy="operationRunning"
             :now="now"
             :empty-message="diffEmptyMessage"
             :files="files"
@@ -415,6 +461,7 @@ onUnmounted(() => {
             :compare-open="compareOpen"
             :diff-mode="diffMode"
             :hunks="activeHunks"
+            :run-action="runAction"
             :diff-message="diffMessage"
             :large-diff="largeDiff"
             :compare-view="compareView"
@@ -435,6 +482,15 @@ onUnmounted(() => {
             @swap="swapComparePaths"
             @resize-file-list="setPaneSize('fileList', $event)"
             @reset-file-list="resetPaneSize('fileList')"
+            @toggle-staging="moveToOtherGroup"
+            @move-run="moveRunToOtherGroup"
+            @stage-all="stageAll"
+            @unstage-all="unstageAll"
+            @commit-draft="setCommitDraft"
+            @commit="commitStaged"
+            @dismiss-commit-failure="dismissCommitFailure"
+            @set-amend="setAmend"
+            @amend-last-commit="amendLastCommit"
           />
         </main>
       </div>
@@ -476,6 +532,14 @@ onUnmounted(() => {
         :selected-commit="commit?.hash ?? null"
         @create="createBranch"
         @close="closeNewBranchDialog"
+      />
+
+      <IdentityDialog
+        :question="identityQuestion"
+        :saving="runningOperation === 'commit'"
+        :amending="amending !== null"
+        @save="saveIdentity"
+        @cancel="cancelIdentity"
       />
 
       <MergeDialog

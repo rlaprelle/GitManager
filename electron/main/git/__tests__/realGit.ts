@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, vi } from 'vitest'
+import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,6 +11,9 @@ import {
   createMergeRepository,
   createRepositoryWithRemote,
   createScratchRepository,
+  addMovedSubmoduleInFixture,
+  createStagingRepository,
+  gitInFixture,
   originOf,
   removeFixtures,
   renameInFixture,
@@ -113,6 +116,33 @@ export const allFixtures = (): StoredRepository[] => [
 ]
 
 let mergeRepositories = 0
+let stagingRepositories = 0
+
+/** Gives a repository a new, bare origin beside it and pushes its main there, tracking it: origin/main has main's last commit. */
+async function pushToNewOrigin(folder: string): Promise<string> {
+  const origin = `${folder}-origin.git`
+  await gitInFixture(fixtures, fixtures.root, 'init', '--quiet', '--bare', origin)
+  await gitInFixture(fixtures, folder, 'remote', 'add', 'origin', origin)
+  await gitInFixture(fixtures, folder, 'push', '--quiet', '--set-upstream', 'origin', 'main')
+  return 'origin/main'
+}
+
+/**
+ * Points git's global config at a fresh, empty file of this test's own until it finishes: what the test saves
+ * there (a name and email for committing) reaches no other test.
+ */
+export async function useOwnGlobalConfig(): Promise<string> {
+  const own = join(fixtures.root, `global-${++ownGlobalConfigs}.gitconfig`)
+  await writeFile(own, '')
+  const previous = process.env['GIT_CONFIG_GLOBAL']
+  process.env['GIT_CONFIG_GLOBAL'] = own
+  onTestFinished(() => {
+    process.env['GIT_CONFIG_GLOBAL'] = previous
+  })
+  return own
+}
+
+let ownGlobalConfigs = 0
 
 /** What the GitDataSource contract is run on: the fixture repositories, and fresh ones for the rules that change them. */
 export const realGitSubjects: ContractSubjects = {
@@ -143,6 +173,30 @@ export const realGitSubjects: ContractSubjects = {
       fastForward: async () => 'feature/ahead',
     }
   },
+  staging: async ({ identity, submodule }) => {
+    // Without an identity, the contract saves one in the global config.
+    if (!identity) await useOwnGlobalConfig()
+    const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
+    await changeInRuns(folder)
+    if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
+    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
+  },
+}
+
+/**
+ * What the staging subject has beyond createStagingRepository's changes (which the desktop suite counts): runs.txt,
+ * committed, then changed in three runs not staged, the first two in one hunk (lines 3 and 5) and the third in
+ * another (line 18).
+ */
+async function changeInRuns(folder: string): Promise<void> {
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)
+  const text = (of: string[]) => of.map((line) => `${line}\n`).join('')
+  await writeFile(join(folder, 'runs.txt'), text(lines))
+  // Only runs.txt: what else is staged stays so.
+  await gitInFixture(fixtures, folder, 'add', 'runs.txt')
+  await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Number the lines', '--', 'runs.txt')
+  const changed = lines.flatMap((line, i) => (i === 2 ? ['line three'] : i === 4 ? ['line five', 'and a half'] : i === 17 ? [] : [line]))
+  await writeFile(join(folder, 'runs.txt'), text(changed))
 }
 
 /**

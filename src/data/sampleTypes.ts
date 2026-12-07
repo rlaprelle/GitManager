@@ -21,7 +21,25 @@ export interface SampleCommit extends Omit<Commit, 'graph'> {
 
 /** An uncommitted change, with what the diff area shows for it. */
 export interface SampleWorkingTreeChange extends WorkingTreeChange {
+  /** All of it, from the last commit to the working tree: each half's diff when only one half is there. */
   diff: FileDiff
+  /** Each half's own diff, for a change that is partly staged. */
+  stagedDiff?: FileDiff
+  unstagedDiff?: FileDiff
+  /** An untracked folder's files' diffs, by path: staging the folder lists them one by one. */
+  folderFiles?: Record<string, FileDiff>
+  /**
+   * A changed text file's three versions, for a sample whose diffs and halves are worked out from them as git works
+   * them out (`changeFromTexts`), so that part of it can be staged. Lines end with LF.
+   */
+  texts?: SampleTexts
+}
+
+/** A text file as the last commit, the index and the working tree have it. */
+export interface SampleTexts {
+  head: string
+  index: string
+  workingTree: string
 }
 
 /**

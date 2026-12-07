@@ -5,6 +5,7 @@ import {
   NO_REMOTE,
   NO_USUAL_REMOTE,
   REMOTE_BUTTONS_UNKNOWN,
+  divergedPushNote,
   remoteButtonsFor,
   upstreamDeletedReason,
   whyNoFetch,
@@ -23,6 +24,21 @@ const available = { available: true, note: null }
 const unavailable = (note: string) => ({ available: false, note })
 
 describe('remoteButtonsFor', () => {
+  it('keeps Push available for a branch that has diverged from its upstream, saying a plain push will be refused and why', () => {
+    const diverged = { ...local('main', onRemote('origin/main')), ahead: 1, behind: 1 }
+    const buttons = remoteButtonsFor(repository(diverged, ['origin/main'], ['origin']), 'main')
+    expect(buttons.push).toEqual({ available: true, note: divergedPushNote('main', 'origin/main') })
+    expect(buttons.push.note).toBe(
+      'main and origin/main have diverged, so a plain push will be refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal',
+    )
+    const elsewhere = { ...local('main', onRemote('team/main')), ahead: 2, behind: 3 }
+    expect(remoteButtonsFor(repository(elsewhere, ['team/main'], ['origin', 'team']), 'main').push.note).toBe(divergedPushNote('main', 'team/main'))
+    // Only ahead, or only behind, is not diverged: nothing to add.
+    for (const counts of [{ ahead: 1, behind: 0 }, { ahead: 0, behind: 1 }]) {
+      expect(remoteButtonsFor(repository({ ...diverged, ...counts }, ['origin/main'], ['origin']), 'main').push).toEqual(available)
+    }
+  })
+
   it('leaves all three available, saying nothing, for a branch that tracks a branch on a remote', () => {
     const usual = repository(local('main', onRemote('origin/main')), ['origin/main'], ['origin'])
     expect(remoteButtonsFor(usual, 'main')).toEqual({ fetch: available, pull: available, push: available })

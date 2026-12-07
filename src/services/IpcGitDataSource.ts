@@ -1,6 +1,7 @@
 import type { GitBridge } from '@/types/bridge'
 import type {
   AddRepositoryResult,
+  AmendPreview,
   BranchStart,
   Branches,
   CheckoutOptions,
@@ -9,7 +10,9 @@ import type {
   CloneProgress,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -19,6 +22,7 @@ import type {
   FileDiff,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
   MergePreview,
   MergeRequest,
@@ -26,6 +30,8 @@ import type {
   OperationResult,
   PickedFile,
   Repository,
+  RunRequest,
+  StagingGroup,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
@@ -70,8 +76,43 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.getWorkingTreeFiles(repoId)
   }
 
-  getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
-    return this.git.getWorkingTreeDiff(repoId, path)
+  getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff> {
+    return this.git.getWorkingTreeDiff(repoId, path, group)
+  }
+
+  /** A plain copy: the composable may hold the paths in a ref, whose proxy IPC can't clone. */
+  stage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return this.git.stage(repoId, [...paths])
+  }
+
+  unstage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return this.git.unstage(repoId, [...paths])
+  }
+
+  /** A plain copy: the hunk comes from the diff on screen, which the composable holds in a ref. */
+  stageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return this.git.stageRun(repoId, plainRun(request))
+  }
+
+  unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return this.git.unstageRun(repoId, plainRun(request))
+  }
+
+  getCommitIdentity(repoId: string): Promise<IdentityCheck> {
+    return this.git.getCommitIdentity(repoId)
+  }
+
+  /** Plain copies here too: the questions keep what is typed in refs. */
+  setCommitIdentity(repoId: string, { name, email }: CommitIdentity): Promise<OperationResult> {
+    return this.git.setCommitIdentity(repoId, { name, email })
+  }
+
+  commit(repoId: string, { message, branch, amend }: CommitRequest): Promise<OperationResult> {
+    return this.git.commit(repoId, amend === undefined ? { message, branch } : { message, branch, amend })
+  }
+
+  previewAmend(repoId: string): Promise<AmendPreview> {
+    return this.git.previewAmend(repoId)
   }
 
   /** Plain copies: the composable keeps the sides in refs, whose proxies IPC can't clone. */
@@ -187,4 +228,12 @@ function plainSide(side: CompareSide): CompareSide {
   return side.kind === 'file'
     ? { kind: 'file', fileId: side.fileId }
     : { kind: 'repository', repoId: side.repoId, branch: side.branch, path: side.path }
+}
+
+function plainRun({ path, hunk, run }: RunRequest): RunRequest {
+  return {
+    path,
+    hunk: { oldStart: hunk.oldStart, newStart: hunk.newStart, context: hunk.context, lines: [...hunk.lines] },
+    run: { start: run.start, end: run.end },
+  }
 }

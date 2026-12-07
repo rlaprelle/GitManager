@@ -14,11 +14,19 @@ const PITCH = ROW.height + ROW.gap
 function mountWindow(count: number, selectedAtFirst = 0) {
   const total = ref(count)
   const selected = ref(selectedAtFirst)
+  const above = ref(0)
   const Windowed = defineComponent({
     setup() {
       const scroller = ref<HTMLElement | null>(null)
       const list = ref<HTMLElement | null>(null)
-      const { rows, height, onScroll } = useRowWindow({ count: () => total.value, selected: () => selected.value, row: ROW, scroller, list })
+      const { rows, height, onScroll } = useRowWindow({
+        count: () => total.value,
+        selected: () => selected.value,
+        row: ROW,
+        scroller,
+        list,
+        above: () => above.value,
+      })
       return { rows, height, onScroll, scroller, list }
     },
     render() {
@@ -37,7 +45,7 @@ function mountWindow(count: number, selectedAtFirst = 0) {
     Object.defineProperty(wrapper.get('[data-testid="list"]').element, 'offsetTop', { configurable: true, value: listTop })
   }
   const drawn = () => (wrapper.vm.rows as number[]).slice()
-  return { wrapper, scroller, total, selected, layOut, drawn }
+  return { wrapper, scroller, total, selected, above, layOut, drawn }
 }
 
 /** 0, 1, … up to, not including, `end`. */
@@ -75,6 +83,16 @@ describe('useRowWindow', () => {
     await nextTick()
     // Scrolled past the end of the new list, until the browser scrolls back: nothing beyond its rows.
     expect(drawn()).toEqual([0])
+  })
+
+  it('measures again when what is above the list changes: a second list under a first', async () => {
+    const { above, layOut, drawn } = mountWindow(1000)
+    layOut({ height: 440, scrollTop: 30 + PITCH * 100 })
+    layOut({ height: 440, scrollTop: 30 + PITCH * 100, listTop: 30 + PITCH * 50 })
+    above.value = 50
+    await nextTick()
+    await nextTick()
+    expect(drawn()).toEqual([0, ...upTo(50 - OVERSCAN_ROWS, 60 + OVERSCAN_ROWS)])
   })
 
   it('measures again when the scroller is resized, and stops watching it when it goes', async () => {

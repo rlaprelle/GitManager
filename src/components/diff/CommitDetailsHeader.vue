@@ -3,19 +3,29 @@ import { computed, ref } from 'vue'
 import type { Commit, CommitDetails, Signature } from '@/types/git'
 import { committedApart, committedBySomeoneElse, messagePreview } from '@/lib/commitDetails'
 import { commitDateLabel, shortHash } from '@/lib/format'
+import type { ButtonState } from '@/lib/remoteButtons'
 import GmIcon from '../GmIcon.vue'
 
-const props = defineProps<{
-  /** The selected commit's row in the history: enough to show at once, while its details load. */
-  commit: Commit
-  /** The commit's details; null while they load, or when they couldn't be. */
-  details: CommitDetails | null
-  now: Date
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** The selected commit's row in the history: enough to show at once, while its details load. */
+    commit: Commit
+    /** The commit's details; null while they load, or when they couldn't be. */
+    details: CommitDetails | null
+    now: Date
+    /** Amend… for the checked-out branch's last commit, and whether it can be used; null for any other commit. */
+    amend?: ButtonState | null
+    /** An operation is running: Amend… waits for it, as the message box's checkbox does. */
+    busy?: boolean
+  }>(),
+  { amend: null, busy: false },
+)
 
 const emit = defineEmits<{
   selectParent: [hash: string]
   copyHash: [hash: string]
+  /** Amend…: this commit's message, in the message box, to reword or add to. */
+  amend: []
 }>()
 
 const subject = computed(() => props.details?.subject ?? props.commit.message)
@@ -85,6 +95,20 @@ const quietButton =
           {{ shortHash(parent) }}
         </button>
       </span>
+      <!-- Unavailable, it can still be focused and pressed, and says why, as Commit does. -->
+      <button
+        v-if="amend"
+        type="button"
+        data-testid="amend-commit"
+        class="inline-flex h-6 flex-none cursor-pointer items-center gap-1.5 rounded-md border border-gm-line-strong bg-gm-raised px-2 text-[12px] text-gm-soft hover:bg-gm-hover hover:text-gm-text aria-disabled:cursor-default aria-disabled:text-gm-disabled aria-disabled:hover:bg-gm-raised disabled:cursor-default disabled:opacity-50"
+        :aria-disabled="amend.available ? undefined : 'true'"
+        :disabled="busy"
+        :title="amend.note ?? 'Reword this commit, or add what is staged to it'"
+        @click="emit('amend')"
+      >
+        <GmIcon name="pencil" :size="13" />
+        Amend…
+      </button>
     </div>
 
     <div v-if="details?.body" class="mt-0.5 flex min-h-0 flex-col items-start gap-1">

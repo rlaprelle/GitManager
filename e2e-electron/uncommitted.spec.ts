@@ -18,16 +18,17 @@ useDesktopApp()
 
 test.describe('uncommitted changes', () => {
   const uncommittedRow = () => window.getByRole('listbox', { name: 'Commits' }).getByTestId('uncommitted-row')
-  const changedFiles = () => window.getByRole('listbox', { name: 'Changed files' })
+  const staged = () => window.getByRole('listbox', { name: 'Staged files' })
+  const notStaged = () => window.getByRole('listbox', { name: 'Files not staged' })
   /**
-   * A file's row, by its whole name ('moved.txt' isn't 'removed.txt'): the row's accessible name is its status
-   * letter, its name, then its folder and marks.
+   * A file's row in a group (Not staged unless told), by its whole name ('moved.txt' isn't 'removed.txt'): the
+   * row's accessible name is its status letter, its name, then its folder and marks.
    */
-  const fileRow = (name: string) => {
+  const fileRow = (name: string, group = notStaged()) => {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return changedFiles().getByRole('option', { name: new RegExp(`^\\S ${escaped}(\\s|$)`) })
+    return group.getByRole('option', { name: new RegExp(`^\\S ${escaped}(\\s|$)`) })
   }
-  const marks = (name: string) => fileRow(name).getByTestId('change-mark')
+  const marks = (name: string, group = notStaged()) => fileRow(name, group).getByTestId('change-mark')
 
   test('opens a repository on its changes: each path once, marked, with a folder’s files and a submodule’s commits', async () => {
     const repo = await createWorkingTreeRepository(fixtures, 'e2e-working-tree')
@@ -35,12 +36,14 @@ test.describe('uncommitted changes', () => {
     await expect(uncommittedRow()).toHaveAttribute('aria-selected', 'true')
     await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 8 files, not committed yet')
     await expect(sidebar().getByRole('button', { name: /^e2e-working-tree/ })).toContainText('8 changed')
-    await expect(diffViewer().getByTestId('uncommitted-details')).toContainText('8 files changed on main since its last commit')
+    await expect(diffViewer().getByTestId('commit-button')).toHaveText('Commit 3 files to main')
 
-    await expect(changedFiles().getByRole('option')).toHaveCount(8)
-    await expect(marks('staged.txt')).toHaveText(['staged'])
+    await expect(staged().getByRole('option')).toHaveCount(3)
+    await expect(notStaged().getByRole('option')).toHaveCount(6)
+    await expect(marks('staged.txt', staged())).toHaveCount(0)
+    await expect(marks('partly.txt', staged())).toHaveText(['partly staged'])
     await expect(marks('partly.txt')).toHaveText(['partly staged'])
-    await expect(fileRow('moved.txt')).toContainText('renamed from to-move.txt')
+    await expect(fileRow('moved.txt', staged())).toContainText('renamed from to-move.txt')
     await expect(marks('changed.txt')).toHaveCount(0)
     await expect(marks('new.txt')).toHaveText(['untracked'])
     await expect(marks('core')).toHaveText(['submodule'])
@@ -74,7 +77,7 @@ test.describe('uncommitted changes', () => {
     await window.keyboard.press('F5')
     await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 2 files, not committed yet')
     await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).toContainText('2 changed')
-    await expect(changedFiles().getByRole('option')).toHaveCount(2)
+    await expect(notStaged().getByRole('option')).toHaveCount(2)
     // README.md stays selected, and its diff is read again.
     await expect(fileRow('README.md')).toHaveAttribute('aria-selected', 'true')
     await expect(window.getByTestId('unified-diff')).toContainText('# edited again')
@@ -97,7 +100,8 @@ test.describe('uncommitted changes', () => {
     await window.keyboard.press('F5')
     await uncommittedRow().click()
     await expect(marks('session.ts')).toHaveText(['conflict'])
-    await expect(marks('login.ts')).toHaveText(['staged'])
+    await expect(fileRow('login.ts', staged())).toBeVisible()
+    await expect(marks('login.ts', staged())).toHaveCount(0)
     await fileRow('session.ts').click()
     await expect(window.getByTestId('unified-diff')).toContainText('<<<<<<<')
   })

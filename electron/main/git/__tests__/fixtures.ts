@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -407,5 +407,54 @@ export async function createUncommittedRepository(fixtures: Fixtures, name: stri
   await writeFile(join(repo, 'staged.txt'), 'staged\n')
   await userGit(fixtures, repo, 'add', 'staged.txt')
   await writeFile(join(repo, 'loose.txt'), 'loose\n')
+  return repo
+}
+
+/**
+ * A repository for staging and committing, main checked out, with its own user.name and user.email (as a user's
+ * would; or, without `identity`, none anywhere and `user.useConfigOnly`, so that git won't guess one):
+ * - partly.txt: changed and staged, then changed again;
+ * - staged.txt: changed and staged;
+ * - changed.txt: changed, nothing staged;
+ * - new.txt: untracked;
+ * - build/: an untracked folder of two files, one.txt and two.txt.
+ */
+export async function createStagingRepository(fixtures: Fixtures, name: string, { identity }: { identity: boolean }): Promise<string> {
+  const repo = await copyTemplate(fixtures, await templateOf(fixtures, 'staging', buildStagingRepository), name)
+  if (identity) return repo
+  await userGit(fixtures, repo, 'config', '--unset', 'user.name')
+  await userGit(fixtures, repo, 'config', '--unset', 'user.email')
+  await userGit(fixtures, repo, 'config', 'user.useConfigOnly', 'true')
+  return repo
+}
+
+/**
+ * Adds and commits a submodule, libs/core, then checks it out at its first commit rather than its second and leaves
+ * a file it doesn't track inside it; nothing else the repository has staged or changed is touched.
+ */
+export async function addMovedSubmoduleInFixture(fixtures: Fixtures, repo: string): Promise<void> {
+  const core = await createScratchRepository(fixtures, `${basename(repo)}-core`)
+  await commitInFixture(fixtures, core, 'core.txt', 'core\n', 'Core')
+  await userGit(fixtures, repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', core, 'libs/core')
+  await userGit(fixtures, repo, 'commit', '--quiet', '-m', 'Add core', '--', '.gitmodules', 'libs/core')
+  await userGit(fixtures, join(repo, 'libs', 'core'), 'checkout', '--quiet', 'HEAD~1')
+  await writeFile(join(repo, 'libs', 'core', 'scratch.txt'), 'scratch\n')
+}
+
+async function buildStagingRepository(fixtures: Fixtures, name: string): Promise<string> {
+  const repo = await createScratchRepository(fixtures, name)
+  await userGit(fixtures, repo, 'config', 'user.name', 'Grace Hopper')
+  await userGit(fixtures, repo, 'config', 'user.email', 'grace@example.com')
+  for (const path of ['partly.txt', 'staged.txt', 'changed.txt']) await writeFile(join(repo, path), `${path}\n`)
+  await commitInFixture(fixtures, repo, 'changed.txt', 'changed.txt\n', 'Add the files')
+  await writeFile(join(repo, 'partly.txt'), 'partly.txt\nstaged\n')
+  await writeFile(join(repo, 'staged.txt'), 'staged.txt\nstaged\n')
+  await userGit(fixtures, repo, 'add', 'partly.txt', 'staged.txt')
+  await writeFile(join(repo, 'partly.txt'), 'partly.txt\nstaged\nnot staged\n')
+  await writeFile(join(repo, 'changed.txt'), 'changed.txt\nchanged\n')
+  await writeFile(join(repo, 'new.txt'), 'new\n')
+  await mkdir(join(repo, 'build'))
+  await writeFile(join(repo, 'build', 'one.txt'), '1\n')
+  await writeFile(join(repo, 'build', 'two.txt'), '2\n')
   return repo
 }

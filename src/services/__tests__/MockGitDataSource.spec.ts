@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { unfinishedCommitReason } from '@/lib/commit'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
+import { NO_COMMIT_YET } from '@/lib/commit'
+import { NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
 
 describeGitDataSourceContract('MockGitDataSource', {
   repositories: async () => ({
@@ -34,6 +37,13 @@ describeGitDataSourceContract('MockGitDataSource', {
         return 'main'
       },
     }
+  },
+  // storefront-web has one uncommitted change of each kind, some staged, on develop.
+  staging: async ({ identity }) => {
+    const source = new MockGitDataSource(undefined, 0, identity ? { name: 'Sam Rivera', email: 'sam@example.com' } : null)
+    // develop tracks origin/develop, which a push moves to its last commit.
+    const pushed = async () => (await source.push('storefront', 'develop'), 'origin/develop')
+    return { source, repoId: 'storefront', branch: 'develop', pushed }
   },
 })
 
@@ -257,5 +267,72 @@ describe('MockGitDataSource merging', () => {
     await expect(detached.previewMerge('inventory', 'main')).rejects.toThrow(
       'no branch is checked out: check out the branch to merge into first',
     )
+  })
+})
+
+describe('MockGitDataSource staging a block of a file', () => {
+  it('refuses one of several runs of a sample that has only its diff, with no texts to apply it to', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const storefront = repositories.find((repo) => repo.id === 'storefront')!
+    const hunk = { oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b', ' c', '-d'] }
+    storefront.workingTree = [
+      {
+        path: 'notes.txt',
+        status: 'M',
+        kind: 'file',
+        untracked: false,
+        staged: 'none',
+        stagedHalf: null,
+        unstagedHalf: { status: 'M' },
+        conflicted: false,
+        diff: { kind: 'hunks', hunks: [hunk] },
+      },
+    ]
+    const source = new MockGitDataSource(repositories)
+    await expect(source.stageRun('storefront', { path: 'notes.txt', hunk, run: { start: 3, end: 4 } })).rejects.toThrow(
+      'The samples have only the diff of notes.txt',
+    )
+  })
+})
+
+describe('MockGitDataSource amending', () => {
+  it('refuses to preview an amend with no branch checked out, and on a branch the samples don’t list', async () => {
+    const detached = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    await expect(detached.previewAmend('inventory')).rejects.toThrow(NO_BRANCH_CHECKED_OUT)
+    const unborn = sourceWithInventory((inventory) => (inventory.currentBranch = 'new-start'))
+    await expect(unborn.previewAmend('inventory')).rejects.toThrow(NO_COMMIT_YET)
+  })
+
+  it('keeps the amended commit while another local branch still has it, counting nothing new against a branch that tracks nothing', async () => {
+    const source = sourceWithInventory((inventory) => {
+      const checkedOut = inventory.localBranches.find((local) => local.name === inventory.currentBranch)!
+      inventory.localBranches.push({ name: 'copy', ahead: 0, behind: 0, tipHash: checkedOut.tipHash, upstream: null })
+      checkedOut.upstream = null
+    })
+    const [repo] = await source.listRepositories()
+    const before = (await source.getBranches('inventory')).local.find((branch) => branch.name === repo!.currentBranch)!
+    const { hash } = await source.previewAmend('inventory')
+    await source.setCommitIdentity('inventory', { name: 'Sam', email: 'sam@example.com' })
+    await source.commit('inventory', { message: 'Reworded', branch: repo!.currentBranch!, amend: hash })
+    const { commits } = await source.getHistory('inventory', 100)
+    expect(commits.map((commit) => commit.hash)).toContain(hash)
+    const local = (await source.getBranches('inventory')).local.find((branch) => branch.name === repo!.currentBranch)
+    expect(local).toMatchObject({ ahead: before.ahead, behind: before.behind })
+  })
+})
+
+describe('MockGitDataSource committing', () => {
+  it('refuses while git is in the middle of something, as git and the Commit button do', async () => {
+    const source = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+    source.getUnfinishedOperation = async () => 'merge'
+    await expect(source.commit('storefront', { message: 'Summary', branch: 'develop' })).rejects.toThrow(unfinishedCommitReason('merge'))
+  })
+
+  it('refuses to amend, or to read the commit to amend, while git is in the middle of something', async () => {
+    const source = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+    const { hash } = await source.previewAmend('storefront')
+    source.getUnfinishedOperation = async () => 'rebase'
+    await expect(source.previewAmend('storefront')).rejects.toThrow(unfinishedCommitReason('rebase'))
+    await expect(source.commit('storefront', { message: 'Summary', branch: 'develop', amend: hash })).rejects.toThrow(unfinishedCommitReason('rebase'))
   })
 })

@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CLONE_CANCELLED, cloneCancelledLeavingFiles, isCloneCancelled } from '../../../../src/lib/clone'
 import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
+import { nothingToStage, nothingToUnstage } from '../../../../src/lib/staging'
+import type { ChangeHalf, FileStatus, StagingGroup } from '../../../../src/types/git'
 import { FOLDER_FILES_SHOWN } from '../workingTree'
 import { GitCliDataSource } from '../GitCliDataSource'
 import {
@@ -561,8 +563,8 @@ describe('GitCliDataSource reading uncommitted changes', () => {
   let folder: string
   const source = () => sourceFor({ id: 'tree', path: folder })
   const changed = (lines: string[]) => lines.filter((line) => line[0] !== ' ')
-  const hunkLines = async (path: string) => {
-    const diff = await source().getWorkingTreeDiff('tree', path)
+  const hunkLines = async (path: string, group: StagingGroup) => {
+    const diff = await source().getWorkingTreeDiff('tree', path, group)
     if (diff.kind !== 'hunks') throw new Error(`${path}: ${diff.kind}`)
     return changed(diff.hunks.flatMap((hunk) => hunk.lines))
   }
@@ -571,43 +573,57 @@ describe('GitCliDataSource reading uncommitted changes', () => {
     folder = await createWorkingTreeRepository(fixtures, 'working-tree')
   })
 
-  it('lists each changed path once, with how much of it is staged, and the count says as many', async () => {
+  it('lists each changed path once, with each of its halves and how much of it is staged, and the count says as many', async () => {
     const files = await source().getWorkingTreeFiles('tree')
-    const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false }
+    const plain = { kind: 'file', untracked: false, conflicted: false }
+    const notStaged = (status: FileStatus) => ({ staged: 'none', stagedHalf: null, unstagedHalf: { status } })
+    const staged = (half: ChangeHalf) => ({ staged: 'all', stagedHalf: half, unstagedHalf: null })
     expect(files).toEqual([
-      { ...plain, path: 'changed.txt', status: 'M' },
-      { ...plain, path: 'libs/core', status: 'M', kind: 'submodule' },
-      { ...plain, path: 'moved.txt', status: 'R', oldPath: 'to-move.txt', staged: 'all' },
-      { ...plain, path: 'partly.txt', status: 'M', staged: 'part' },
-      { ...plain, path: 'removed.txt', status: 'D' },
-      { ...plain, path: 'staged.txt', status: 'M', staged: 'all' },
-      { ...plain, path: 'build/', status: 'A', kind: 'folder', untracked: true },
-      { ...plain, path: 'new.txt', status: 'A', untracked: true },
+      { ...plain, ...notStaged('M'), path: 'changed.txt', status: 'M' },
+      { ...plain, ...notStaged('M'), path: 'libs/core', status: 'M', kind: 'submodule' },
+      { ...plain, ...staged({ status: 'R', oldPath: 'to-move.txt' }), path: 'moved.txt', status: 'R', oldPath: 'to-move.txt' },
+      { ...plain, path: 'partly.txt', status: 'M', staged: 'part', stagedHalf: { status: 'M' }, unstagedHalf: { status: 'M' } },
+      { ...plain, ...notStaged('D'), path: 'removed.txt', status: 'D' },
+      { ...plain, ...staged({ status: 'M' }), path: 'staged.txt', status: 'M' },
+      { ...plain, ...notStaged('A'), path: 'build/', status: 'A', kind: 'folder', untracked: true },
+      { ...plain, ...notStaged('A'), path: 'new.txt', status: 'A', untracked: true },
     ])
     const [summary] = await source().listRepositories()
     expect(summary!.changedFileCount).toBe(files.length)
   })
 
-  it('diffs each file against the last commit, staged and not staged together', async () => {
-    expect(await hunkLines('changed.txt')).toEqual(['+changed'])
-    expect(await hunkLines('staged.txt')).toEqual(['+staged'])
-    expect(await hunkLines('partly.txt')).toEqual(['+staged', '+not staged'])
-    expect(await hunkLines('removed.txt')).toEqual(['-removed.txt'])
-    expect(await hunkLines('new.txt')).toEqual(['+new'])
+  it('diffs what is staged against the last commit, and what isn’t against the index', async () => {
+    expect(await hunkLines('changed.txt', 'unstaged')).toEqual(['+changed'])
+    expect(await hunkLines('staged.txt', 'staged')).toEqual(['+staged'])
+    expect(await hunkLines('partly.txt', 'staged')).toEqual(['+staged'])
+    expect(await hunkLines('partly.txt', 'unstaged')).toEqual(['+not staged'])
+    expect(await hunkLines('removed.txt', 'unstaged')).toEqual(['-removed.txt'])
+    expect(await hunkLines('new.txt', 'unstaged')).toEqual(['+new'])
   })
 
-  it('diffs a moved file against its old self, which is no change at all', async () => {
-    expect(await source().getWorkingTreeDiff('tree', 'moved.txt')).toEqual({ kind: 'hunks', hunks: [] })
+  it('diffs a staged move against its old self, which is no change at all', async () => {
+    expect(await source().getWorkingTreeDiff('tree', 'moved.txt', 'staged')).toEqual({ kind: 'hunks', hunks: [] })
   })
 
   it('lists an untracked folder’s files', async () => {
-    expect(await source().getWorkingTreeDiff('tree', 'build/')).toEqual({ kind: 'folder', files: ['build/one.txt', 'build/two.txt'], more: 0 })
+    expect(await source().getWorkingTreeDiff('tree', 'build/', 'unstaged')).toEqual({
+      kind: 'folder',
+      files: ['build/one.txt', 'build/two.txt'],
+      more: 0,
+    })
   })
 
-  it('gives a submodule’s commit before and now, and whether it has changes of its own', async () => {
+  it('gives a submodule’s commit in the index and the one checked out, and whether it has changes of its own', async () => {
     const core = join(folder, 'libs', 'core')
     const [now, recorded] = [(await fixtureGit(core, 'rev-parse', 'HEAD')).trim(), (await fixtureGit(core, 'rev-parse', 'HEAD@{1}')).trim()]
-    expect(await source().getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: now, changesInside: true })
+    expect(await source().getWorkingTreeDiff('tree', 'libs/core', 'unstaged')).toEqual({ kind: 'submodule', from: recorded, to: now, changesInside: true })
+  })
+
+  it('refuses a half a change hasn’t, naming the path', async () => {
+    await expect(source().getWorkingTreeDiff('tree', 'changed.txt', 'staged')).rejects.toThrow(nothingToUnstage('changed.txt'))
+    await expect(source().getWorkingTreeDiff('tree', 'new.txt', 'staged')).rejects.toThrow(nothingToUnstage('new.txt'))
+    await expect(source().getWorkingTreeDiff('tree', 'staged.txt', 'unstaged')).rejects.toThrow(nothingToStage('staged.txt'))
+    await expect(source().getWorkingTreeDiff('tree', 'moved.txt', 'unstaged')).rejects.toThrow(nothingToStage('moved.txt'))
   })
 
   describe('a submodule at the last commit’s commit, which diff-index alone shows nothing for', () => {
@@ -621,22 +637,36 @@ describe('GitCliDataSource reading uncommitted changes', () => {
 
     it('with only files it doesn’t track inside', async () => {
       const { recorded, source } = await atRecordedCommit('submodule-untracked-only')
-      expect(await source.getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: recorded, changesInside: true })
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core', 'unstaged')).toEqual({
+        kind: 'submodule',
+        from: recorded,
+        to: recorded,
+        changesInside: true,
+      })
     })
 
-    it('staged at another commit, then checked out back', async () => {
+    it('staged at another commit, then checked out back: each half is a move between the two', async () => {
       const { repo, core, recorded, source } = await atRecordedCommit('submodule-staged-elsewhere')
       await rm(join(core, 'scratch.txt'))
       await gitInFixture(fixtures, core, 'checkout', '--quiet', 'HEAD~1')
+      const older = (await fixtureGit(core, 'rev-parse', 'HEAD')).trim()
       await gitInFixture(fixtures, repo, 'add', 'libs/core')
       await gitInFixture(fixtures, core, 'checkout', '--quiet', recorded)
-      expect(await source.getWorkingTreeDiff('tree', 'libs/core')).toEqual({ kind: 'submodule', from: recorded, to: recorded, changesInside: false })
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core', 'staged')).toEqual({ kind: 'submodule', from: recorded, to: older, changesInside: false })
+      expect(await source.getWorkingTreeDiff('tree', 'libs/core', 'unstaged')).toEqual({
+        kind: 'submodule',
+        from: older,
+        to: recorded,
+        changesInside: false,
+      })
     })
   })
 
   it('refuses a path that has no uncommitted changes, before it reaches git as anything', async () => {
-    await expect(source().getWorkingTreeDiff('tree', 'README.md')).rejects.toThrow('README.md has no uncommitted changes')
-    await expect(source().getWorkingTreeDiff('tree', '--output=x')).rejects.toThrow('has no uncommitted changes')
+    for (const group of ['staged', 'unstaged'] as const) {
+      await expect(source().getWorkingTreeDiff('tree', 'README.md', group)).rejects.toThrow('README.md has no uncommitted changes')
+      await expect(source().getWorkingTreeDiff('tree', '--output=x', group)).rejects.toThrow('has no uncommitted changes')
+    }
   })
 
   it('names a folder’s first files and counts the rest', async () => {
@@ -644,32 +674,36 @@ describe('GitCliDataSource reading uncommitted changes', () => {
     await mkdir(join(many, 'out'))
     const total = FOLDER_FILES_SHOWN + 3
     for (let i = 0; i < total; i++) await writeFile(join(many, 'out', `${String(i).padStart(5, '0')}.txt`), '')
-    const diff = await sourceFor({ id: 'many', path: many }).getWorkingTreeDiff('many', 'out/')
+    const diff = await sourceFor({ id: 'many', path: many }).getWorkingTreeDiff('many', 'out/', 'unstaged')
     expect(diff).toMatchObject({ kind: 'folder', more: 3 })
     expect(diff.kind === 'folder' && diff.files.length).toBe(FOLDER_FILES_SHOWN)
   })
 
-  it('says a diff over the limit is too large to show, for a known file and a new one', async () => {
+  it('says a diff over the limit is too large to show, for a known file, a new one and a staged one', async () => {
     const huge = await createScratchRepository(fixtures, 'huge-uncommitted')
     await commitInFixture(fixtures, huge, 'big.txt', 'small\n', 'Small')
     await writeFile(join(huge, 'big.txt'), 'x'.repeat(4096))
     await writeFile(join(huge, 'new.txt'), 'y'.repeat(4096))
+    await writeFile(join(huge, 'staged.txt'), 'z'.repeat(4096))
+    await gitInFixture(fixtures, huge, 'add', 'staged.txt')
     const limited = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: huge }]), async () => null, async () => null, 1024)
-    await expect(limited.getWorkingTreeDiff('huge', 'big.txt')).rejects.toThrow(DIFF_TOO_LARGE)
-    await expect(limited.getWorkingTreeDiff('huge', 'new.txt')).rejects.toThrow(DIFF_TOO_LARGE)
+    await expect(limited.getWorkingTreeDiff('huge', 'big.txt', 'unstaged')).rejects.toThrow(DIFF_TOO_LARGE)
+    await expect(limited.getWorkingTreeDiff('huge', 'new.txt', 'unstaged')).rejects.toThrow(DIFF_TOO_LARGE)
+    await expect(limited.getWorkingTreeDiff('huge', 'staged.txt', 'staged')).rejects.toThrow(DIFF_TOO_LARGE)
   })
 
-  it('marks the files an unfinished merge left with conflicts, and diffs one with its conflict markers', async () => {
+  it('marks the files an unfinished merge left with conflicts, and diffs one with its conflict markers, all of it not staged', async () => {
     const merging = await createMergeRepository(fixtures, 'merge-left-unfinished')
     await gitInFixture(fixtures, merging, 'merge', 'feature/login').catch(() => {})
     const source = sourceFor({ id: 'merging', path: merging })
     const files = await source.getWorkingTreeFiles('merging')
     expect(files).toEqual([
-      { path: 'login.ts', status: 'A', kind: 'file', untracked: false, staged: 'all', conflicted: false },
-      { path: 'session.ts', status: 'M', kind: 'file', untracked: false, staged: 'none', conflicted: true },
+      { path: 'login.ts', status: 'A', kind: 'file', untracked: false, staged: 'all', stagedHalf: { status: 'A' }, unstagedHalf: null, conflicted: false },
+      { path: 'session.ts', status: 'M', kind: 'file', untracked: false, staged: 'none', stagedHalf: null, unstagedHalf: { status: 'M' }, conflicted: true },
     ])
-    const diff = await source.getWorkingTreeDiff('merging', 'session.ts')
+    const diff = await source.getWorkingTreeDiff('merging', 'session.ts', 'unstaged')
     expect(diff.kind === 'hunks' && diff.hunks.flatMap((hunk) => hunk.lines)).toContain('+<<<<<<< HEAD')
+    await expect(source.getWorkingTreeDiff('merging', 'session.ts', 'staged')).rejects.toThrow(nothingToUnstage('session.ts'))
   })
 
   it('diffs against nothing before the first commit', async () => {
@@ -679,8 +713,8 @@ describe('GitCliDataSource reading uncommitted changes', () => {
       ['staged.txt', 'A', 'all', false],
       ['loose.txt', 'A', 'none', true],
     ])
-    expect(await source.getWorkingTreeDiff('fresh', 'staged.txt')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+staged'] }] })
-    expect(await source.getWorkingTreeDiff('fresh', 'loose.txt')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+loose'] }] })
+    expect(await source.getWorkingTreeDiff('fresh', 'staged.txt', 'staged')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+staged'] }] })
+    expect(await source.getWorkingTreeDiff('fresh', 'loose.txt', 'unstaged')).toMatchObject({ kind: 'hunks', hunks: [{ lines: ['+loose'] }] })
   })
 
   it('lists nothing for a clean working tree', async () => {
