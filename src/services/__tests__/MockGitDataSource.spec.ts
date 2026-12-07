@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
+import { unfinishedCommitReason } from '@/lib/commit'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 
@@ -288,5 +289,13 @@ describe('MockGitDataSource staging a block of a file', () => {
     await expect(source.stageRun('storefront', { path: 'notes.txt', hunk, run: { start: 3, end: 4 } })).rejects.toThrow(
       'The samples have only the diff of notes.txt',
     )
+  })
+})
+
+describe('MockGitDataSource committing', () => {
+  it('refuses while git is in the middle of something, as git and the Commit button do', async () => {
+    const source = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+    source.getUnfinishedOperation = async () => 'merge'
+    await expect(source.commit('storefront', { message: 'Summary', branch: 'develop' })).rejects.toThrow(unfinishedCommitReason('merge'))
   })
 })

@@ -36,6 +36,12 @@ export interface ChangeHalf {
   status: FileStatus
   /** Where a renamed half ('R') was before; absent for every other status. */
   oldPath?: string
+  /**
+   * Set only on a submodule's unstaged half that is all inside it: the commit it has checked out is the one the
+   * index records, and what changed is its own files, which are committed in the submodule itself. Git can't stage
+   * that half here (`git add` does nothing with it), so neither source will.
+   */
+  insideSubmodule?: true
 }
 
 /**

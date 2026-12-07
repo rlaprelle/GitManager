@@ -1,19 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  EMPTY_SUMMARY,
-  IDENTITY_MISSING,
-  NOTHING_STAGED,
-  branchChangedSince,
-  committedMessage,
-  hookRefusal,
-  identityProblem,
-  identitySavedMessage,
-  subjectOf,
-  unfinishedCommitReason,
-} from '../../../src/lib/commit'
-import { NO_BRANCH_CHECKED_OUT } from '../../../src/lib/remoteButtons'
+import { IDENTITY_MISSING, commitRefusal, committedMessage, hookRefusal, identityProblem, identitySavedMessage, subjectOf } from '../../../src/lib/commit'
 import type { CommitIdentity, CommitRequest, IdentityCheck, OperationResult } from '../../../src/types/git'
 import { checkedOutBranch, unfinishedOperation } from './merge'
 import { GitError, runGit } from './runGit'
@@ -23,25 +11,18 @@ import { readWorkingTree } from './workingTree'
 // hooks run (never --no-verify) and it is signed as the user's config says: the app adds nothing to either.
 
 /**
- * Commits the index on the checked-out branch, after refusing, in the order the user can do something about,
- * whatever git would refuse less clearly or shouldn't be asked to do.
+ * Commits the index on the checked-out branch, after refusing (with `commitRefusal`, as the button and the mock do)
+ * whatever git would refuse less clearly or shouldn't be asked to do, then a commit git doesn't know who makes.
  */
 export async function commitStaged(folder: string, { message, branch }: CommitRequest): Promise<OperationResult> {
-  if (!subjectOf(message)) throw new GitError(EMPTY_SUMMARY)
-  await refuseAnotherBranch(folder, branch)
-  const unfinished = await unfinishedOperation(folder)
-  if (unfinished !== null) throw new GitError(unfinishedCommitReason(unfinished))
-  if (!(await readWorkingTree(folder)).some((change) => change.stagedHalf)) throw new GitError(NOTHING_STAGED)
+  const [checkedOut, unfinished, changes] = await Promise.all([checkedOutBranch(folder), unfinishedOperation(folder), readWorkingTree(folder)])
+  const stagedCount = changes.filter((change) => change.stagedHalf).length
+  const refusal = commitRefusal({ branch: checkedOut, expected: branch, unfinished, stagedCount, summary: subjectOf(message) })
+  if (refusal !== null) throw new GitError(refusal)
   if (!(await identityReady(folder))) throw new GitError(IDENTITY_MISSING)
   await commitWithHooksTraced(folder, message)
   const hash = (await runGit(folder, ['rev-parse', '--verify', 'HEAD'])).trim()
   return { message: committedMessage(hash, branch, message) }
-}
-
-async function refuseAnotherBranch(folder: string, expected: string): Promise<void> {
-  const checkedOut = await checkedOutBranch(folder)
-  if (checkedOut === null) throw new GitError(NO_BRANCH_CHECKED_OUT)
-  if (checkedOut !== expected) throw new GitError(branchChangedSince(expected, checkedOut))
 }
 
 /**

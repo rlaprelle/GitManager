@@ -7,6 +7,7 @@ import {
   branchChangedSince,
   commitButtonFor,
   commitMessageOf,
+  commitRefusal,
   committedMessage,
   hookRefusal,
   identityProblem,
@@ -58,6 +59,23 @@ describe('commitButtonFor', () => {
   it('leaves out what it doesn’t know: the branch on a detached HEAD, the count with nothing staged', () => {
     expect(commitButtonFor({ ...ready, branch: null }).label).toBe('Commit 2 files')
     expect(commitButtonFor({ ...ready, stagedCount: 0 }).label).toBe('Commit to develop')
+  })
+})
+
+describe('commitRefusal', () => {
+  const ready: CommitState = { branch: 'develop', expected: 'develop', stagedCount: 2, summary: 'Fix the cart', unfinished: null }
+
+  it('gives the sources’ first reason in the button’s order, with the branch asked for checked after there is one', () => {
+    const refusal = (fields: Partial<CommitState>) => commitRefusal({ ...ready, ...fields })
+    const everything: Partial<CommitState> = { expected: 'main', stagedCount: 0, summary: '', unfinished: 'merge' }
+    expect(refusal({ ...everything, branch: null })).toBe(NO_BRANCH_CHECKED_OUT)
+    expect(refusal(everything)).toBe(branchChangedSince('main', 'develop'))
+    expect(refusal({ ...everything, expected: 'develop' })).toBe(unfinishedCommitReason('merge'))
+    expect(refusal({ stagedCount: 0, summary: '' })).toBe(NOTHING_STAGED)
+    expect(refusal({ summary: ' ' })).toBe(EMPTY_SUMMARY)
+    expect(refusal({})).toBeNull()
+    // The button knows no other branch than the one checked out.
+    expect(refusal({ expected: undefined })).toBeNull()
   })
 })
 

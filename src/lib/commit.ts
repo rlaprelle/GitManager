@@ -46,12 +46,18 @@ export function subjectOf(message: string): string {
   return message.split(/\r?\n/)[0]!.trim()
 }
 
-/** What the Commit button needs to know. */
+/** What decides whether a commit can be made: what the Commit button knows, and what each source reads first. */
 export interface CommitState {
   /** The checked-out branch, or null when HEAD is detached. */
   branch: string | null
-  /** How many rows the Staged group has. */
+  /**
+   * The branch the user pressed Commit for, which a source checks is still the one checked out; the button leaves it
+   * out, since the branch it shows is the checked-out one.
+   */
+  expected?: string
+  /** How many paths have something staged: the Staged group's rows. */
   stagedCount: number
+  /** The message's first line, which the commit is known by. */
   summary: string
   /** Something started outside the app that git is still in the middle of; null when there is none. */
   unfinished: UnfinishedOperation | null
@@ -73,13 +79,19 @@ function commitLabel({ branch, stagedCount }: CommitState): string {
   return branch ? `Commit${files} to ${branch}` : `Commit${files}`
 }
 
-function commitAvailability({ branch, stagedCount, summary, unfinished }: CommitState): ButtonState {
-  const reason = whyNoCommit(branch, stagedCount, summary, unfinished)
+function commitAvailability(commit: CommitState): ButtonState {
+  const reason = commitRefusal(commit)
   return reason ? { available: false, note: reason } : { available: true, note: null }
 }
 
-function whyNoCommit(branch: string | null, stagedCount: number, summary: string, unfinished: UnfinishedOperation | null): string | null {
+/**
+ * Why a commit can't be made, the most fundamental reason first; null when it can. The button and both sources
+ * refuse with this, so all three give the same reason; a source then asks git who commits, last, since only git
+ * knows (IDENTITY_MISSING).
+ */
+export function commitRefusal({ branch, expected, stagedCount, summary, unfinished }: CommitState): string | null {
   if (!branch) return NO_BRANCH_CHECKED_OUT
+  if (expected !== undefined && expected !== branch) return branchChangedSince(expected, branch)
   if (unfinished) return unfinishedCommitReason(unfinished)
   if (stagedCount === 0) return NOTHING_STAGED
   if (!summary.trim()) return EMPTY_SUMMARY

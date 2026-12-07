@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -426,6 +426,19 @@ export async function createStagingRepository(fixtures: Fixtures, name: string, 
   await userGit(fixtures, repo, 'config', '--unset', 'user.email')
   await userGit(fixtures, repo, 'config', 'user.useConfigOnly', 'true')
   return repo
+}
+
+/**
+ * Adds and commits a submodule, libs/core, then checks it out at its first commit rather than its second and leaves
+ * a file it doesn't track inside it; nothing else the repository has staged or changed is touched.
+ */
+export async function addMovedSubmoduleInFixture(fixtures: Fixtures, repo: string): Promise<void> {
+  const core = await createScratchRepository(fixtures, `${basename(repo)}-core`)
+  await commitInFixture(fixtures, core, 'core.txt', 'core\n', 'Core')
+  await userGit(fixtures, repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', core, 'libs/core')
+  await userGit(fixtures, repo, 'commit', '--quiet', '-m', 'Add core', '--', '.gitmodules', 'libs/core')
+  await userGit(fixtures, join(repo, 'libs', 'core'), 'checkout', '--quiet', 'HEAD~1')
+  await writeFile(join(repo, 'libs', 'core', 'scratch.txt'), 'scratch\n')
 }
 
 async function buildStagingRepository(fixtures: Fixtures, name: string): Promise<string> {

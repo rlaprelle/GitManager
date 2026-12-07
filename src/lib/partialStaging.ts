@@ -1,6 +1,5 @@
 import type { Hunk, LineRun, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
-import { type StagingRow, halfIn, nothingToStage, nothingToUnstage } from './staging'
-import { noUncommittedChanges } from './workingTree'
+import { type StagingRow, canMove, refusalToMove } from './staging'
 
 // Staging part of a file: one run of changed lines at a time. A run is removals and additions with no context line
 // between them, so one of git's hunks may hold several. Staging a run is applying, to the index, a patch of its hunk
@@ -19,10 +18,11 @@ export type PatchDirection = 'stage' | 'unstage'
 
 /**
  * What the Stage or Unstage button of each run in a row's diff does: nothing (no buttons) for a row that isn't an
- * uncommitted change's, a conflicted file's (staged whole, once resolved), or a folder's or submodule's.
+ * uncommitted change's, one whose half can't be moved at all (`canMove`: changes inside a submodule), a conflicted
+ * file's (staged whole, once resolved), or a folder's or submodule's.
  */
 export function runActionFor(row: StagingRow | undefined): PatchDirection | null {
-  if (!row || row.conflicted || row.kind !== 'file') return null
+  if (!row || !canMove(row) || row.conflicted || row.kind !== 'file') return null
   return directionFrom(row.group)
 }
 
@@ -77,16 +77,17 @@ export function runLineNumber(hunk: Hunk, run: LineRun): number {
 
 /**
  * The change a run is asked of, if it may have one in `group`, as both data sources check before reading its diff.
- * Throws a path not listed now, one whose half in `group` there isn't, a conflicted file (staging one says it is
- * resolved, so it is staged whole), and a folder or submodule (they have no lines).
+ * Throws what moving the whole path would (`refusalToMove`: a path not listed now, one whose half in `group` there
+ * isn't, changes inside a submodule), then a conflicted file (staging one says it is resolved, so it is staged
+ * whole), and a folder or submodule (they have no lines).
  */
 export function changeWithRuns(changes: WorkingTreeChange[], group: StagingGroup, path: string): WorkingTreeChange {
   const change = changes.find((candidate) => candidate.path === path)
-  if (!change) throw new Error(noUncommittedChanges(path))
-  if (!halfIn(change, group)) throw new Error(group === 'staged' ? nothingToUnstage(path) : nothingToStage(path))
-  if (change.conflicted) throw new Error(conflictedRun(path))
-  if (change.kind !== 'file') throw new Error(noRunsIn(path))
-  return change
+  const refusal = refusalToMove(change, path, group)
+  if (refusal !== null) throw new Error(refusal)
+  if (change!.conflicted) throw new Error(conflictedRun(path))
+  if (change!.kind !== 'file') throw new Error(noRunsIn(path))
+  return change!
 }
 
 /**

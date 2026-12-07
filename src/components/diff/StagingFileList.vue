@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { StagingGroup } from '@/types/git'
 import { useListKeys } from '@/composables/useListKeys'
 import { useRowWindow } from '@/composables/useRowWindow'
-import { type StagingRow, groupCount } from '@/lib/staging'
+import { type StagingRow, canMove, groupCount, pathsToStageAll, pathsToUnstageAll } from '@/lib/staging'
 import { hasSecondLine } from '@/lib/workingTree'
 import GmIcon from '../GmIcon.vue'
 import ChangedFileLabel from './ChangedFileLabel.vue'
@@ -123,7 +123,8 @@ interface Group {
   count: number
   drawn: { index: number; local: number; row: StagingRow }[]
   height: number
-  all: { label: string; emit: () => void }
+  /** Stage all or Unstage all, offered only when it has something to move. */
+  all: { label: string; shown: boolean; emit: () => void }
   toggle: { title: string; icon: 'plus' | 'minus' }
 }
 
@@ -137,7 +138,7 @@ const groups = computed<Group[]>(() => [
     count: stagedCount.value,
     drawn: drawnRows(stagedWindow.rows.value, 0),
     height: stagedWindow.height.value,
-    all: { label: 'Unstage all', emit: () => emit('unstageAll') },
+    all: { label: 'Unstage all', shown: pathsToUnstageAll(props.rows).length > 0, emit: () => emit('unstageAll') },
     toggle: { title: 'Unstage', icon: 'minus' },
   },
   {
@@ -149,7 +150,7 @@ const groups = computed<Group[]>(() => [
     count: unstagedCount.value,
     drawn: drawnRows(unstagedWindow.rows.value, stagedCount.value),
     height: unstagedWindow.height.value,
-    all: { label: 'Stage all', emit: () => emit('stageAll') },
+    all: { label: 'Stage all', shown: pathsToStageAll(props.rows).length > 0, emit: () => emit('stageAll') },
     toggle: { title: 'Stage', icon: 'plus' },
   },
 ])
@@ -181,7 +182,7 @@ const allButton =
           <h3 class="m-0 text-[11px] font-semibold tracking-[0.06em] whitespace-nowrap text-gm-faint uppercase">
             {{ group.heading }} <span aria-hidden="true">·</span> {{ group.count }}
           </h3>
-          <button v-if="group.count > 0 && canStage" type="button" :class="allButton" :disabled="busy" @click="group.all.emit">
+          <button v-if="group.all.shown && canStage" type="button" :class="allButton" :disabled="busy" @click="group.all.emit">
             {{ group.all.label }}
           </button>
         </div>
@@ -212,9 +213,10 @@ const allButton =
           >
             <ChangedFileLabel :file="row" />
             <!-- For the mouse: an option holds nothing that takes the focus, and the keys have Enter and Space. Only the
-                 selected row and the one under the pointer have it, so the others keep its width for their names. -->
+                 selected row and the one under the pointer have it, so the others keep its width for their names. A
+                 submodule's half that is only changes inside it has none: those are committed in the submodule. -->
             <button
-              v-if="canStage"
+              v-if="canStage && canMove(row)"
               type="button"
               tabindex="-1"
               aria-hidden="true"

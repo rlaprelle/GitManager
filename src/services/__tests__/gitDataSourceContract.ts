@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { invertHunks } from '@/lib/diff'
 import { noUncommittedChanges } from '@/lib/workingTree'
 import { EMPTY_SUMMARY, IDENTITY_MISSING, NOTHING_STAGED, branchChangedSince, identitySavedMessage } from '@/lib/commit'
-import { halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
+import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import type { CloneProgress, Commit, CompareSide, Hunk, Repository, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
@@ -72,9 +72,14 @@ export interface StagingSubject {
   branch: string
 }
 
-/** Whether a staging subject's git knows the name and email to commit with. */
 export interface StagingOptions {
+  /** Whether git knows the name and email to commit with. */
   identity: boolean
+  /**
+   * The changes include a submodule, not staged, checked out at another commit than the last commit records and with
+   * changes inside it (a source may have one without being asked).
+   */
+  submodule?: boolean
 }
 
 /** Enough to cover every sample commit while keeping real-git runs quick. */
@@ -151,6 +156,27 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       expect(listed.map((change) => change.path).sort()).toEqual(inside.files)
       for (const change of listed) expect(change, change.path).toMatchObject({ kind: 'file', status: 'A', untracked: false, staged: 'all' })
       expect(await countOf(subject)).toBe(after.length)
+    })
+
+    it('stages a submodule’s checked-out commit, and refuses, staging nothing, what is left inside it', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const before = await changesOf(subject)
+      const submodule = first(before, (change) => change.kind === 'submodule' && change.staged === 'none', 'submodule not staged')
+      const other = first(before, onlyChanged, 'tracked file changed and not staged')
+      expect(submodule.unstagedHalf).toEqual({ status: 'M' })
+      await source.stage(repoId, [submodule.path])
+      expect(await changeAt(subject, submodule.path)).toMatchObject({
+        staged: 'part',
+        stagedHalf: { status: 'M' },
+        unstagedHalf: { status: 'M', insideSubmodule: true },
+      })
+      const staged = await changesOf(subject)
+      await expect(source.stage(repoId, [other.path, submodule.path])).rejects.toThrow(changesInsideSubmodule(submodule.path))
+      expect(await changesOf(subject)).toEqual(staged)
+      // Its commit can still be unstaged, which leaves it as it was.
+      await source.unstage(repoId, [submodule.path])
+      expect(await changeAt(subject, submodule.path)).toEqual(submodule)
     })
 
     it('refuses, staging nothing, a path it doesn’t list, one with nothing to stage or unstage, and no paths', async () => {
@@ -283,6 +309,18 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       expect(await changesOf(subject)).toEqual(before)
     })
 
+    it('refuses a run of the changes inside a submodule, as it refuses staging them whole', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const submodule = first(await changesOf(subject), (change) => change.kind === 'submodule' && change.staged === 'none', 'submodule not staged')
+      await source.stage(repoId, [submodule.path])
+      const staged = await changesOf(subject)
+      const { hunk } = await fileWithRuns(subject)
+      const request = { path: submodule.path, hunk, run: changeRuns(hunk)[0]! }
+      await expect(source.stageRun(repoId, request)).rejects.toThrow(changesInsideSubmodule(submodule.path))
+      expect(await changesOf(subject)).toEqual(staged)
+    })
+
     it('commits what is staged at the top of the history, on the checked-out branch, leaving what isn’t staged', async () => {
       const subject = await createStagingSubject({ identity: true })
       const { source, repoId, branch } = subject
@@ -319,6 +357,20 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       await source.unstage(repoId, staged)
       await expect(source.commit(repoId, { message: 'Summary', branch })).rejects.toThrow(NOTHING_STAGED)
       expect(await source.getHistory(repoId, 5)).toEqual(history)
+    })
+
+    it('refuses with the first reason in one order, the Commit button’s, whatever else holds', async () => {
+      const subject = await createStagingSubject({ identity: false })
+      const { source, repoId, branch } = subject
+      // No summary, another branch named, and (below) nothing staged and nobody known to commit: the branch comes first.
+      await expect(source.commit(repoId, { message: '', branch: 'not-checked-out' })).rejects.toThrow(branchChangedSince('not-checked-out', branch))
+      await source.unstage(repoId, (await changesOf(subject)).filter((change) => change.stagedHalf).map((change) => change.path))
+      await expect(source.commit(repoId, { message: '', branch })).rejects.toThrow(NOTHING_STAGED)
+      const unstaged = first(await changesOf(subject), onlyChanged, 'tracked file changed and not staged')
+      await source.stage(repoId, [unstaged.path])
+      await expect(source.commit(repoId, { message: '', branch })).rejects.toThrow(EMPTY_SUMMARY)
+      // Who commits is asked last, since only git knows.
+      await expect(source.commit(repoId, { message: 'Summary', branch })).rejects.toThrow(IDENTITY_MISSING)
     })
 
     it('says when it doesn’t know who commits, refusing to commit, until a name and email are saved', async () => {

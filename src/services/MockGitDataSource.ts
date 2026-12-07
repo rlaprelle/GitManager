@@ -28,9 +28,8 @@ import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
 import { runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import {
-  EMPTY_SUMMARY,
   IDENTITY_MISSING,
-  branchChangedSince,
+  commitRefusal,
   committedMessage,
   identityProblem,
   identitySavedMessage,
@@ -289,13 +288,18 @@ export class MockGitDataSource implements GitDataSource {
   /** A new commit at the top of the sample history, on the checked-out branch, of what is staged. */
   async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
-    if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
-    if (repo.currentBranch !== request.branch) throw new Error(branchChangedSince(request.branch, repo.currentBranch))
     const subject = subjectOf(request.message)
-    if (!subject) throw new Error(EMPTY_SUMMARY)
-    const { files, left } = commitSample(repo.workingTree)
+    const refusal = commitRefusal({
+      branch: repo.currentBranch,
+      expected: request.branch,
+      unfinished: await this.getUnfinishedOperation(repoId),
+      stagedCount: repo.workingTree.filter((change) => change.stagedHalf).length,
+      summary: subject,
+    })
+    if (refusal !== null) throw new Error(refusal)
     if (!this.identity) throw new Error(IDENTITY_MISSING)
-    const local = this.localBranch(repo, repo.currentBranch)
+    const { files, left } = commitSample(repo.workingTree)
+    const local = this.localBranch(repo, request.branch)
     const hash = `cc${String(++this.commitsMade).padStart(5, '0')}`
     repo.commits.unshift({
       hash,

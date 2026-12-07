@@ -19,7 +19,7 @@ import {
   runUnstagedMessage,
   sameHunk,
 } from '../partialStaging'
-import { nothingToStage, nothingToUnstage, stagingRows } from '../staging'
+import { changesInsideSubmodule, nothingToStage, nothingToUnstage, stagingRows } from '../staging'
 import { noUncommittedChanges } from '../workingTree'
 
 const NOTE = '\\ No newline at end of file'
@@ -113,6 +113,15 @@ describe('runActionFor', () => {
     ])
     expect(rows.map(runActionFor)).toEqual([null, null, null])
   })
+
+  it('offers nothing for a half that can’t be moved at all, whatever else it is: changes inside a submodule', () => {
+    const [, inside] = stagingRows([
+      change({ path: 'libs/core', staged: 'part', stagedHalf: { status: 'M' }, unstagedHalf: { status: 'M', insideSubmodule: true } }),
+    ])
+    expect(inside).toMatchObject({ group: 'unstaged', insideSubmodule: true })
+    // A file's kind, so that only the rule about moving a half keeps its buttons away.
+    expect(runActionFor(inside)).toBeNull()
+  })
 })
 
 describe('changeWithRuns', () => {
@@ -128,6 +137,8 @@ describe('changeWithRuns', () => {
     expect(() => changeWithRuns([change({ conflicted: true })], 'unstaged', 'a.txt')).toThrow(conflictedRun('a.txt'))
     expect(() => changeWithRuns([change({ path: 'lib', kind: 'submodule' })], 'unstaged', 'lib')).toThrow(noRunsIn('lib'))
     expect(() => changeWithRuns([change({ path: 'out/', kind: 'folder' })], 'unstaged', 'out/')).toThrow(noRunsIn('out/'))
+    const inside = change({ path: 'libs/core', kind: 'submodule', unstagedHalf: { status: 'M', insideSubmodule: true } })
+    expect(() => changeWithRuns([inside], 'unstaged', 'libs/core')).toThrow(changesInsideSubmodule('libs/core'))
   })
 })
 
