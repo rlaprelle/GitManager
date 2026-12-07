@@ -17,6 +17,7 @@ export const IpcChannel = {
   GetCommitIdentity: 'git:get-commit-identity',
   SetCommitIdentity: 'git:set-commit-identity',
   Commit: 'git:commit',
+  PreviewAmend: 'git:preview-amend',
   CompareFiles: 'git:compare-files',
   ChooseCompareFile: 'compare:choose-file',
   ListBranchFiles: 'git:list-branch-files',

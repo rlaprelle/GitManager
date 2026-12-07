@@ -3,6 +3,8 @@ import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositor
 import type { SampleRepository } from '@/data/sampleTypes'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
+import { NO_COMMIT_YET } from '@/lib/commit'
+import { NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
 
 describeGitDataSourceContract('MockGitDataSource', {
   repositories: async () => ({
@@ -36,11 +38,12 @@ describeGitDataSourceContract('MockGitDataSource', {
     }
   },
   // storefront-web has one uncommitted change of each kind, some staged, on develop.
-  staging: async ({ identity }) => ({
-    source: new MockGitDataSource(undefined, 0, identity ? { name: 'Sam Rivera', email: 'sam@example.com' } : null),
-    repoId: 'storefront',
-    branch: 'develop',
-  }),
+  staging: async ({ identity }) => {
+    const source = new MockGitDataSource(undefined, 0, identity ? { name: 'Sam Rivera', email: 'sam@example.com' } : null)
+    // develop tracks origin/develop, which a push moves to its last commit.
+    const pushed = async () => (await source.push('storefront', 'develop'), 'origin/develop')
+    return { source, repoId: 'storefront', branch: 'develop', pushed }
+  },
 })
 
 /** A source on its own copy of the samples, with inventory-service (the first) changed "outside the app". */
@@ -263,5 +266,31 @@ describe('MockGitDataSource merging', () => {
     await expect(detached.previewMerge('inventory', 'main')).rejects.toThrow(
       'no branch is checked out: check out the branch to merge into first',
     )
+  })
+})
+
+describe('MockGitDataSource amending', () => {
+  it('refuses to preview an amend with no branch checked out, and on a branch the samples don’t list', async () => {
+    const detached = sourceWithInventory((inventory) => (inventory.currentBranch = null))
+    await expect(detached.previewAmend('inventory')).rejects.toThrow(NO_BRANCH_CHECKED_OUT)
+    const unborn = sourceWithInventory((inventory) => (inventory.currentBranch = 'new-start'))
+    await expect(unborn.previewAmend('inventory')).rejects.toThrow(NO_COMMIT_YET)
+  })
+
+  it('keeps the amended commit while another local branch still has it, counting nothing new against a branch that tracks nothing', async () => {
+    const source = sourceWithInventory((inventory) => {
+      const checkedOut = inventory.localBranches.find((local) => local.name === inventory.currentBranch)!
+      inventory.localBranches.push({ name: 'copy', ahead: 0, behind: 0, tipHash: checkedOut.tipHash, upstream: null })
+      checkedOut.upstream = null
+    })
+    const [repo] = await source.listRepositories()
+    const before = (await source.getBranches('inventory')).local.find((branch) => branch.name === repo!.currentBranch)!
+    const { hash } = await source.previewAmend('inventory')
+    await source.setCommitIdentity('inventory', { name: 'Sam', email: 'sam@example.com' })
+    await source.commit('inventory', { message: 'Reworded', branch: repo!.currentBranch!, amend: hash })
+    const { commits } = await source.getHistory('inventory', 100)
+    expect(commits.map((commit) => commit.hash)).toContain(hash)
+    const local = (await source.getBranches('inventory')).local.find((branch) => branch.name === repo!.currentBranch)
+    expect(local).toMatchObject({ ahead: before.ahead, behind: before.behind })
   })
 })

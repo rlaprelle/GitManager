@@ -1,6 +1,6 @@
 import type { CommitIdentity, UnfinishedOperation } from '@/types/git'
 import { pluralize, shortHash } from './format'
-import { NO_BRANCH_CHECKED_OUT, type ButtonState } from './remoteButtons'
+import { FORCE_PUSH_IN_TERMINAL, NO_BRANCH_CHECKED_OUT, type ButtonState } from './remoteButtons'
 
 // Committing what is staged: whether Commit can run and why not, the message, and what both data sources say,
 // written once so the button, the mock and real git can't disagree.
@@ -10,6 +10,9 @@ export const NOTHING_STAGED = 'Nothing is staged: stage the changes to commit fi
 
 /** Why Commit can't run without a summary; also what both sources refuse a message with none in. */
 export const EMPTY_SUMMARY = 'Write a summary of the commit first'
+
+/** Why Amend can't run on a branch with no commit yet. */
+export const NO_COMMIT_YET = 'There is no commit to amend yet'
 
 /** Git can't make a commit without knowing who makes it. */
 export const IDENTITY_MISSING = 'Git needs your name and email before it can commit'
@@ -55,10 +58,14 @@ export interface CommitState {
   summary: string
   /** Something started outside the app that git is still in the middle of; null when there is none. */
   unfinished: UnfinishedOperation | null
+  /** In amend mode: the full hash of the commit being amended. Absent (or null) for a new commit. */
+  amending?: string | null
+  /** The checked-out branch's last commit now: null before its first, undefined while the branches aren't known. */
+  lastCommit?: string | null
 }
 
 export interface CommitButton {
-  /** 'Commit 2 files to develop'. */
+  /** 'Commit 2 files to develop', or 'Amend a1b2c3d'. */
   label: string
   state: ButtonState
 }
@@ -68,22 +75,83 @@ export function commitButtonFor(commit: CommitState): CommitButton {
   return { label: commitLabel(commit), state: commitAvailability(commit) }
 }
 
-function commitLabel({ branch, stagedCount }: CommitState): string {
+function commitLabel({ branch, stagedCount, amending }: CommitState): string {
+  if (amending) return `Amend ${shortHash(amending)}`
   const files = stagedCount > 0 ? ` ${pluralize(stagedCount, 'file', 'files')}` : ''
   return branch ? `Commit${files} to ${branch}` : `Commit${files}`
 }
 
-function commitAvailability({ branch, stagedCount, summary, unfinished }: CommitState): ButtonState {
-  const reason = whyNoCommit(branch, stagedCount, summary, unfinished)
+function commitAvailability(commit: CommitState): ButtonState {
+  const reason = commit.amending ? whyNoAmending(commit, commit.amending) : whyNoCommit(commit)
   return reason ? { available: false, note: reason } : { available: true, note: null }
 }
 
-function whyNoCommit(branch: string | null, stagedCount: number, summary: string, unfinished: UnfinishedOperation | null): string | null {
+function whyNoCommit({ branch, stagedCount, summary, unfinished }: CommitState): string | null {
   if (!branch) return NO_BRANCH_CHECKED_OUT
   if (unfinished) return unfinishedCommitReason(unfinished)
   if (stagedCount === 0) return NOTHING_STAGED
   if (!summary.trim()) return EMPTY_SUMMARY
   return null
+}
+
+/** An amend needs no staged changes (it may only reword), but the commit it was opened on must still be the last. */
+function whyNoAmending({ branch, summary, unfinished, lastCommit }: CommitState, amending: string): string | null {
+  if (!branch) return NO_BRANCH_CHECKED_OUT
+  if (unfinished) return unfinishedCommitReason(unfinished)
+  if (lastCommit !== undefined && lastCommit !== amending) return lastCommitMoved(branch, amending)
+  if (!summary.trim()) return EMPTY_SUMMARY
+  return null
+}
+
+/** What deciding whether amend mode can be turned on needs to know. */
+export interface AmendState {
+  branch: string | null
+  /** The checked-out branch's last commit: null before its first, undefined while the branches aren't known. */
+  lastCommit: string | null | undefined
+  unfinished: UnfinishedOperation | null
+}
+
+/**
+ * Whether the last commit can be amended, and why not. Until the branches are known nothing is held back: the
+ * data source refuses in the same words.
+ */
+export function amendAvailability({ branch, lastCommit, unfinished }: AmendState): ButtonState {
+  const reason = whyNoAmend(branch, lastCommit, unfinished)
+  return reason ? { available: false, note: reason } : { available: true, note: null }
+}
+
+/** Why the last commit can't be amended, most fundamental first; null when it can. Both data sources refuse with these. */
+export function whyNoAmend(branch: string | null, lastCommit: string | null | undefined, unfinished: UnfinishedOperation | null): string | null {
+  if (!branch) return NO_BRANCH_CHECKED_OUT
+  if (unfinished) return unfinishedCommitReason(unfinished)
+  if (lastCommit === null) return NO_COMMIT_YET
+  return null
+}
+
+/** The branch has a new last commit since amend mode was turned on (a commit made in a terminal, say). */
+export function lastCommitMoved(branch: string, amending: string): string {
+  return `${branch} has moved on from ${shortHash(amending)}: turn Amend last commit off and on again to amend its new last commit`
+}
+
+/** A commit's message as the message box shows it: the first line as the summary, the rest as the description. */
+export function draftOfMessage(message: string): { summary: string; description: string } {
+  const [summary = '', ...rest] = message.replace(/\s+$/, '').split(/\r?\n/)
+  return { summary: summary.trim(), description: rest.join('\n').replace(/^(\s*\n)+/, '') }
+}
+
+/**
+ * The warning amend mode shows when a remote branch already has the commit: it names one (the branch's upstream
+ * when that is one of them), and says that the push afterwards needs a force push.
+ */
+export function pushedAmendWarning(hash: string, branch: string, onRemote: string[], upstream: string | null): string {
+  const named = upstream !== null && onRemote.includes(upstream) ? upstream : onRemote[0]!
+  const others = onRemote.length > 1 ? ` (and ${pluralize(onRemote.length - 1, 'other remote branch', 'other remote branches')})` : ''
+  return `${named}${others} already has ${shortHash(hash)}. Once it is amended, pushing ${branch} needs ${FORCE_PUSH_IN_TERMINAL}`
+}
+
+/** What an amend says: 'Amended a1b2c3d on develop, now e4f5a6b: Show the empty cart'. */
+export function amendedMessage(before: string, after: string, branch: string, message: string): string {
+  return `Amended ${shortHash(before)} on ${branch}, now ${shortHash(after)}: ${subjectOf(message)}`
 }
 
 /** What a commit made says: 'Committed a1b2c3d to develop: Show the empty cart'. */

@@ -29,15 +29,19 @@ import { stagedMessage, unstagedMessage } from '@/lib/staging'
 import {
   EMPTY_SUMMARY,
   IDENTITY_MISSING,
+  amendedMessage,
   branchChangedSince,
   committedMessage,
   identityProblem,
   identitySavedMessage,
+  lastCommitMoved,
   subjectOf,
+  whyNoAmend,
 } from '@/lib/commit'
 import { layoutLanes, primaryBranchTip } from '@/lib/laneLayout'
 import type {
   AddRepositoryResult,
+  AmendPreview,
   Branches,
   CheckoutOptions,
   CheckoutResult,
@@ -77,7 +81,7 @@ import type {
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
-import { commitSample, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
+import { commitSample, sampleDiffOf, stageSample, takeStaged, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
 const SAMPLE_REMOTE = 'origin'
@@ -279,6 +283,7 @@ export class MockGitDataSource implements GitDataSource {
     if (repo.currentBranch !== request.branch) throw new Error(branchChangedSince(request.branch, repo.currentBranch))
     const subject = subjectOf(request.message)
     if (!subject) throw new Error(EMPTY_SUMMARY)
+    if (request.amend !== undefined) return this.amend(repo, request, request.amend)
     const { files, left } = commitSample(repo.workingTree)
     if (!this.identity) throw new Error(IDENTITY_MISSING)
     const local = this.localBranch(repo, repo.currentBranch)
@@ -299,6 +304,55 @@ export class MockGitDataSource implements GitDataSource {
     if (local.upstream && !local.upstream.gone) local.ahead += 1
     moveLabel(repo, local.name, hash)
     return { message: committedMessage(hash, local.name, request.message) }
+  }
+
+  /**
+   * The branch's last commit made again at the top of the history, with the new message and what is staged added.
+   * The commit it replaces leaves the history unless another branch still has it (a remote one, once pushed).
+   */
+  private amend(repo: SampleRepository, request: CommitRequest, amending: string): OperationResult {
+    const local = this.localBranch(repo, request.branch)
+    if (local.tipHash !== amending) throw new Error(lastCommitMoved(local.name, amending))
+    const { files, left } = takeStaged(repo.workingTree)
+    if (!this.identity) throw new Error(IDENTITY_MISSING)
+    const before = this.sampleCommit(repo.id, amending)
+    const upstreamHadIt = this.upstreamHas(repo, local, amending)
+    const hash = `cc${String(++this.commitsMade).padStart(5, '0')}`
+    const subject = subjectOf(request.message)
+    const added = new Set(files.map((file) => file.path))
+    repo.commits.unshift({
+      ...structuredClone(before),
+      hash,
+      message: subject,
+      body: request.message.trim().slice(subject.length).trim(),
+      refs: [],
+      committer: { name: this.identity.name, email: this.identity.email, date: new Date().toISOString() },
+      files: [...structuredClone(before.files).filter((file) => !added.has(file.path)), ...files],
+    })
+    repo.workingTree = left
+    local.tipHash = hash
+    if (upstreamHadIt) Object.assign(local, { ahead: local.ahead + 1, behind: local.behind + 1 })
+    moveLabel(repo, local.name, hash)
+    if (!reachedByAnyBranch(repo).has(amending)) repo.commits = repo.commits.filter((commit) => commit.hash !== amending)
+    return { message: amendedMessage(amending, hash, local.name, request.message) }
+  }
+
+  /** Whether the branch's upstream (a remote branch it can still see) has the commit. */
+  private upstreamHas(repo: SampleRepository, local: LocalBranch, hash: string): boolean {
+    const upstream = repo.remoteBranches.find((remote) => remote.name === local.upstream?.name && !local.upstream.gone)
+    return upstream !== undefined && reachableFrom(repo, upstream.tipHash).has(hash)
+  }
+
+  /** The checked-out branch's tip, with its message whole and the remote branches it is on. */
+  async previewAmend(repoId: string): Promise<AmendPreview> {
+    const repo = this.repository(repoId)
+    const tip = repo.localBranches.find((local) => local.name === repo.currentBranch)?.tipHash ?? null
+    // The samples leave nothing unfinished.
+    const refusal = whyNoAmend(repo.currentBranch, tip, null)
+    if (refusal) throw new Error(refusal)
+    const { message, body } = this.sampleCommit(repoId, tip!)
+    const onRemote = repo.remoteBranches.filter((remote) => reachableFrom(repo, remote.tipHash).has(tip!)).map((remote) => remote.name)
+    return { hash: tip!, message: body ? `${message}\n\n${body}` : message, onRemote }
   }
 
   /**
@@ -596,6 +650,12 @@ function isRemoteDefault(repo: SampleRepository, { kind, name }: ListedBranch): 
 }
 
 /** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch, which isn't one of them. */
+/** Every commit some branch, local or remote, has. */
+function reachedByAnyBranch(repo: SampleRepository): Set<string> {
+  const tips = [...repo.localBranches, ...repo.remoteBranches].map((branch) => branch.tipHash)
+  return new Set(tips.flatMap((tip) => [...reachableFrom(repo, tip)]))
+}
+
 function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<string> {
   const everyBranch = (['local', 'remote'] as const).flatMap((kind) =>
     listedBranches(repo, kind).map(({ name, tipHash }) => ({ kind, name, tipHash })),

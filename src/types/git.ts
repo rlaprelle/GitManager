@@ -361,12 +361,27 @@ export type CompareSide =
   | { kind: 'repository'; repoId: string; branch: string | null; path: string }
   | { kind: 'file'; fileId: string }
 
-/** A commit to make of what is staged. */
+/** A commit to make of what is staged, or, with `amend`, the checked-out branch's last commit to make again. */
 export interface CommitRequest {
   /** The whole message: the summary, then a blank line and the description when there is one. */
   message: string
   /** The checked-out branch the user saw: the commit is refused if another is checked out by then. */
   branch: string
+  /**
+   * Amends rather than adds: the full hash of the branch's last commit as `previewAmend` saw it. Refused if the
+   * branch has moved on since. Nothing staged is allowed then (a reword); what is staged joins the commit.
+   */
+  amend?: string
+}
+
+/** The commit an amend would make again: the checked-out branch's last commit. */
+export interface AmendPreview {
+  /** Its full hash. */
+  hash: string
+  /** Its whole message, as git keeps it. */
+  message: string
+  /** The remote branches that already have it ('origin/main'), so amending it means a force push; empty when none. */
+  onRemote: string[]
 }
 
 /** Who git records as a commit's author and committer: `user.name` and `user.email`. */

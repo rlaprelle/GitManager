@@ -29,8 +29,13 @@ export function unstageSample(tree: SampleWorkingTreeChange[], paths: string[]):
 
 /** What a commit takes (each change's staged half, as a commit's file), and what it leaves (their unstaged halves). */
 export function commitSample(tree: SampleWorkingTreeChange[]): { files: SampleFileChange[]; left: SampleWorkingTreeChange[] } {
+  if (!tree.some((change) => change.stagedHalf)) throw new Error(NOTHING_STAGED)
+  return takeStaged(tree)
+}
+
+/** The same, with nothing staged allowed (an amend may only reword): it takes nothing and leaves everything. */
+export function takeStaged(tree: SampleWorkingTreeChange[]): { files: SampleFileChange[]; left: SampleWorkingTreeChange[] } {
   const committed = tree.filter((change) => change.stagedHalf)
-  if (committed.length === 0) throw new Error(NOTHING_STAGED)
   const files = committed.map((change) => ({
     path: change.path,
     ...change.stagedHalf!,

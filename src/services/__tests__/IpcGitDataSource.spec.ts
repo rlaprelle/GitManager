@@ -25,6 +25,7 @@ function recordingBridge() {
     getCommitIdentity: (...args) => (calls.push(['getCommitIdentity', ...args]), mock.getCommitIdentity(...args)),
     setCommitIdentity: (...args) => (calls.push(['setCommitIdentity', ...args]), mock.setCommitIdentity(...args)),
     commit: (...args) => (calls.push(['commit', ...args]), mock.commit(...args)),
+    previewAmend: (...args) => (calls.push(['previewAmend', ...args]), mock.previewAmend(...args)),
     compareFiles: (...args) => (calls.push(['compareFiles', ...args]), mock.compareFiles(...args)),
     chooseCompareFile: (...args) => (calls.push(['chooseCompareFile', ...args]), mock.chooseCompareFile()),
     listBranchFiles: (...args) => (calls.push(['listBranchFiles', ...args]), mock.listBranchFiles(...args)),
@@ -107,12 +108,17 @@ describe('IpcGitDataSource staging and committing', () => {
     await source.setCommitIdentity('storefront', reactive({ ...identity }))
     const { message } = await source.commit('storefront', reactive({ message: 'Theme the cart', branch: 'develop' }))
     expect(message).toContain('to develop: Theme the cart')
+    const { hash } = await source.previewAmend('storefront')
+    const amended = await source.commit('storefront', reactive({ message: 'Theme the whole cart', branch: 'develop', amend: hash }))
+    expect(amended.message).toContain('on develop, now')
     expect(calls).toEqual([
       ['stage', 'storefront', ['src/styles/theme.css', '.env.example']],
       ['unstage', 'storefront', ['.env.example']],
       ['getCommitIdentity', 'storefront'],
       ['setCommitIdentity', 'storefront', identity],
       ['commit', 'storefront', { message: 'Theme the cart', branch: 'develop' }],
+      ['previewAmend', 'storefront'],
+      ['commit', 'storefront', { message: 'Theme the whole cart', branch: 'develop', amend: hash }],
     ])
     // structuredClone is what IPC does to arguments: it throws on a Vue proxy.
     expect(() => structuredClone(calls)).not.toThrow()
