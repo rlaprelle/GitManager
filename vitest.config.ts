@@ -3,13 +3,14 @@ import { configDefaults, defineConfig, mergeConfig } from 'vitest/config'
 import viteConfig from './vite.config.ts'
 
 // Same shape as create-vue's template: Vitest's default file pattern picks up
-// src/**/__tests__/*.spec.ts; Playwright's e2e/ specs are excluded.
+// src/**/__tests__/*.spec.ts; Playwright's specs are excluded, but not the unit tests of the desktop suite's
+// helpers (e2e-electron/support/__tests__).
 export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
       environment: 'jsdom',
-      exclude: [...configDefaults.exclude, 'e2e/**', 'e2e-electron/**', '.claude/**'],
+      exclude: [...configDefaults.exclude, 'e2e/**', 'e2e-electron/*.spec.ts', '.claude/**'],
       root: fileURLToPath(new URL('./', import.meta.url)),
       // Only measured by `npm run test:coverage`; `npm test` stays as fast as it was.
       coverage: {
