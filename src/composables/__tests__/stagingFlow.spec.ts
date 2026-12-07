@@ -326,6 +326,32 @@ describe('staging and unstaging a block of a file', () => {
     expect(selected(gm)).toBe(`- ${CART}`)
   })
 
+  it('runs until the diff is read again, so a second block pressed at once isn’t one of the old hunks', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    const [first, second] = runsOnScreen(gm)
+    held.hold('getWorkingTreeDiff')
+    const moving = gm.moveRunToOtherGroup(first!.hunkIndex, first!.run)
+    await settle()
+    // The rows are read again, the diff not yet: the old hunks are still on screen, so their buttons must wait.
+    expect(held.callsTo('getWorkingTreeDiff')).toHaveLength(1)
+    expect(gm.runningOperation.value).toBe('stage')
+    await gm.moveRunToOtherGroup(second!.hunkIndex, second!.run)
+    await held.callsTo('getWorkingTreeDiff')[0]!.release()
+    await moving
+    expect(gm.runningOperation.value).toBeNull()
+    expect(gm.toasts.value).toEqual([])
+    expect(gm.status.value).toBe('Staged a block of src/cart/CartDrawer.tsx')
+
+    // The diff as it is now: its next block can be pressed at once.
+    held.letThrough('getWorkingTreeDiff')
+    const [next] = runsOnScreen(gm)
+    await gm.moveRunToOtherGroup(next!.hunkIndex, next!.run)
+    expect(gm.toasts.value).toEqual([])
+    expect(runCount(gm.activeHunks.value)).toBe(2)
+  })
+
   it('does nothing for a hunk that isn’t on screen', async () => {
     const held = heldSource(sampleSource().source)
     const gm = await onStorefront(held.source)

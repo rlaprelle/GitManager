@@ -1304,9 +1304,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     runOperation,
     refreshFinished: () => refreshInFlight,
     reload,
-    // Staging is done once the rows are read again: the diff of the row selected then follows, and a key pressed
-    // meanwhile (Enter on the next row) is a staging of its own rather than one refused for this one.
-    rereadUncommitted: (repoId, choose) => rereadUncommitted(repoId, choose, 'after'),
+    // A whole file's staging is done once the rows are read again: the diff of the row selected then follows, and a
+    // key pressed meanwhile (Enter on the next row) is a staging of its own rather than one refused for this one. A
+    // run's waits for the diff too (the flow says which), since its buttons name the hunks on screen.
+    rereadUncommitted,
     rereadUnfinished: async (repoId) => {
       await unfinishedLoad.refresh(() => source.getUnfinishedOperation(repoId), reportFailure('the repository’s state'))
     },
