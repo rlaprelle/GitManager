@@ -35,7 +35,8 @@ describe('runGit stopping a command', () => {
     const EXIT_WAIT_MS = 20_000
 
     /**
-     * Starts git, and aborts once git itself has exited (no fixed wait is long enough on a busy machine).
+     * Starts git, and aborts once git itself has exited (no fixed wait is long enough on a busy machine),
+     * failing if it hasn't within EXIT_WAIT_MS.
      * Says whether git had exited when the stop came, since the test means nothing if it hadn't.
      */
     async function abortOnceFinished(args: string[]): Promise<{ running: Promise<string>; hadExited: boolean; aborted: number }> {
@@ -49,7 +50,11 @@ describe('runGit stopping a command', () => {
       }
       const running = runGit(tmpdir(), args, { signal: stop.signal }, stopping)
       running.catch(() => {})
-      await Promise.race([exited, wait(EXIT_WAIT_MS)])
+      let giveUp: ReturnType<typeof setTimeout> | undefined
+      const outOfTime = new Promise<'out of time'>((resolve) => (giveUp = setTimeout(() => resolve('out of time'), EXIT_WAIT_MS)))
+      const first = await Promise.race([exited.then(() => 'exited' as const), outOfTime])
+      clearTimeout(giveUp)
+      expect(first, `git exited within ${EXIT_WAIT_MS} ms`).toBe('exited')
       const aborted = Date.now()
       stop.abort()
       return { running, hadExited, aborted }
