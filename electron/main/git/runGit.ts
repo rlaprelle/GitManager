@@ -105,6 +105,8 @@ const NO_SIGN_IN = { GCM_INTERACTIVE: 'never' }
 export interface Stopping {
   stop: (child: StoppableProcess) => void
   exitWaitMs: number
+  /** Hands a test git's process as it starts, so it can wait for git to exit before aborting. */
+  started?: (child: ChildProcess) => void
 }
 
 export const STOPPING: Stopping = { stop: (child) => stopProcessTree(child), exitWaitMs: 5_000 }
@@ -138,6 +140,7 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
         reject(new GitError(gitMessage(stderr) || error.message, stderr, stdout))
       },
     )
+    stopping.started?.(child)
     if (options.onStderr) child.stderr?.on('data', (chunk: string) => options.onStderr!(chunk))
     const stopAndSettle = () => {
       stopping.stop(child)
