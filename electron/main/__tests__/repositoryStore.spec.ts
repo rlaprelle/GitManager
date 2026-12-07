@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { RepositoryStore } from '../repositoryStore'
+import { RENAME_LONGEST_WAIT_MS, RENAME_TOTAL_WAIT_MS, RepositoryStore } from '../repositoryStore'
 
 let folder: string
 let file: string
@@ -65,11 +65,13 @@ describe('RepositoryStore', () => {
     expect(await store.add('d:/')).toEqual({ repository: root, added: false })
   })
 
-  it('carries on with the next change after one fails', async () => {
+  it('carries on with the next change or read after one fails', async () => {
     await writeFile(file, '{ not json')
     const store = new RepositoryStore(file)
     await expect(store.add('C:\\dev\\api')).rejects.toThrow('repositories.json')
+    await expect(store.list()).rejects.toThrow('repositories.json')
     await rm(file)
+    expect(await store.list()).toEqual([])
     expect(await store.add('C:\\dev\\api')).toMatchObject({ added: true })
   })
 
@@ -97,5 +99,120 @@ describe('RepositoryStore', () => {
     const store = new RepositoryStore(file)
     await expect(store.list()).rejects.toThrow()
     await expect(store.add('C:\\dev\\api')).rejects.toThrow()
+  })
+
+  describe('saving while another program has the file open', () => {
+    /** The error Windows gives a rename onto a file another handle has open. */
+    const failure = (code: string) => Object.assign(new Error(`${code}: rename failed`), { code })
+
+    /** A rename that fails with each of `codes` in turn, then renames for real; it records each attempt. */
+    function renameFailing(...codes: string[]) {
+      const attempts: string[] = []
+      const fake = async (from: string, to: string) => {
+        attempts.push(from)
+        const code = codes[attempts.length - 1]
+        if (code) throw failure(code)
+        await rename(from, to)
+      }
+      return { attempts, rename: fake }
+    }
+
+    /** A wait that returns at once and records how long it was asked to wait. */
+    function recordedWait() {
+      const waits: number[] = []
+      return { waits, wait: async (ms: number) => void waits.push(ms) }
+    }
+
+    const exists = (path: string) => access(path).then(() => true, () => false)
+
+    it('tries the rename again while the file is held open, and saves the list once it is let go', async () => {
+      const held = renameFailing('EPERM', 'EPERM')
+      // The real wait: two short ones.
+      const store = new RepositoryStore(file, held.rename)
+      const api = await added(store, 'C:\\dev\\api')
+      expect(held.attempts).toHaveLength(3)
+      expect(await new RepositoryStore(file).list()).toEqual([api])
+    })
+
+    it('tries again for each error Windows gives a file held open, waiting longer each time up to a limit', async () => {
+      const held = renameFailing('EACCES', 'EBUSY', 'EPERM')
+      const timer = recordedWait()
+      const store = new RepositoryStore(file, held.rename, timer.wait)
+      await added(store, 'C:\\dev\\api')
+      expect(held.attempts).toHaveLength(4)
+      expect(timer.waits).toHaveLength(3)
+      expect(timer.waits[1]).toBeGreaterThan(timer.waits[0]!)
+      expect(timer.waits[2]).toBeGreaterThan(timer.waits[1]!)
+      expect(Math.max(...timer.waits)).toBeLessThanOrEqual(RENAME_LONGEST_WAIT_MS)
+    })
+
+    it('gives up with the last error once the time allowed runs out, leaving the old list and no temporary file', async () => {
+      const store = new RepositoryStore(file)
+      await added(store, 'C:\\dev\\api')
+      const before = await readFile(file, 'utf8')
+      const timer = recordedWait()
+      const never = async () => {
+        throw failure('EPERM')
+      }
+      const held = new RepositoryStore(file, never, timer.wait)
+      await expect(held.add('C:\\dev\\web')).rejects.toMatchObject({ code: 'EPERM' })
+      const waited = timer.waits.reduce((sum, ms) => sum + ms, 0)
+      expect(waited).toBeLessThanOrEqual(RENAME_TOTAL_WAIT_MS)
+      expect(waited).toBeGreaterThan(RENAME_TOTAL_WAIT_MS - RENAME_LONGEST_WAIT_MS)
+      expect(Math.max(...timer.waits)).toBe(RENAME_LONGEST_WAIT_MS)
+      expect(await readFile(file, 'utf8')).toBe(before)
+      expect(await exists(`${file}.tmp`)).toBe(false)
+    })
+
+    it('fails at once on any other error, and the next read and change still go ahead', async () => {
+      const full = renameFailing('ENOSPC')
+      const timer = recordedWait()
+      const store = new RepositoryStore(file, full.rename, timer.wait)
+      await expect(store.add('C:\\dev\\api')).rejects.toMatchObject({ code: 'ENOSPC' })
+      expect(full.attempts).toHaveLength(1)
+      expect(timer.waits).toEqual([])
+      expect(await exists(`${file}.tmp`)).toBe(false)
+      expect(await store.list()).toEqual([])
+      const api = await added(store, 'C:\\dev\\api')
+      expect(await store.list()).toEqual([api])
+    })
+
+    it('reads the list only after a save in progress has finished, never the file it is replacing', async () => {
+      let release = () => {}
+      const renamed: string[] = []
+      const slowRename = async (from: string, to: string) => {
+        renamed.push(from)
+        await new Promise<void>((resolve) => (release = resolve))
+        await rename(from, to)
+      }
+      const store = new RepositoryStore(file, slowRename)
+      const adding = added(store, 'C:\\dev\\api')
+      await expect.poll(() => renamed).toHaveLength(1)
+      let listed: unknown = null
+      const listing = store.list().then((list) => (listed = list))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(listed).toBeNull()
+      release()
+      const api = await adding
+      await listing
+      expect(listed).toEqual([api])
+    })
+
+    // Only Windows refuses to rename onto a file another handle has open; elsewhere the first rename succeeds.
+    it.skipIf(process.platform !== 'win32')('saves on Windows while a reader holds the file open, once it lets go', async () => {
+      const store = new RepositoryStore(file)
+      await added(store, 'C:\\dev\\api')
+      const attempts: string[] = []
+      const counted = new RepositoryStore(file, async (from, to) => {
+        attempts.push(from)
+        await rename(from, to)
+      })
+      const reader = await open(file, 'r')
+      const adding = added(counted, 'C:\\dev\\web')
+      await expect.poll(() => attempts.length).toBeGreaterThan(1)
+      await reader.close()
+      const web = await adding
+      expect((await new RepositoryStore(file).list()).at(-1)).toEqual(web)
+    })
   })
 })
