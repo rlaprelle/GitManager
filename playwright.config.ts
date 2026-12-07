@@ -1,8 +1,10 @@
 import { defineConfig, devices } from '@playwright/test'
+import { testServerPort } from './config/testServerPort'
 import { reporters } from './e2e/support/reporters'
 
-// Uncommon port so the test server never collides with other local Vite apps.
-const PORT = 4317
+// A port of this run's own, free when the run starts (GIT_MANAGER_E2E_PORT, to choose one), so that other
+// worktrees can run the suite at the same time and another local app can't be in the way.
+const PORT = await testServerPort(process.env)
 
 export default defineConfig({
   testDir: './e2e',
