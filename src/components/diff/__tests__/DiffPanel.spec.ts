@@ -358,6 +358,8 @@ describe('DiffPanel heading a commit with its details', () => {
     await panel.setProps({ commitAmend: { available: true, note: null } })
     await panel.get('[data-testid="amend-commit"]').trigger('click')
     expect(panel.emitted('amendLastCommit')).toEqual([[]])
+    await panel.setProps({ busy: true })
+    expect(panel.get('[data-testid="amend-commit"]').attributes('disabled')).toBeDefined()
   })
 
   it('keeps Compare two files… beside the details', async () => {

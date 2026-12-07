@@ -15,8 +15,10 @@ const props = withDefaults(
     now: Date
     /** Amend… for the checked-out branch's last commit, and whether it can be used; null for any other commit. */
     amend?: ButtonState | null
+    /** An operation is running: Amend… waits for it, as the message box's checkbox does. */
+    busy?: boolean
   }>(),
-  { amend: null },
+  { amend: null, busy: false },
 )
 
 const emit = defineEmits<{
@@ -98,8 +100,9 @@ const quietButton =
         v-if="amend"
         type="button"
         data-testid="amend-commit"
-        class="inline-flex h-6 flex-none cursor-pointer items-center gap-1.5 rounded-md border border-gm-line-strong bg-gm-raised px-2 text-[12px] text-gm-soft hover:bg-gm-hover hover:text-gm-text aria-disabled:cursor-default aria-disabled:text-gm-disabled aria-disabled:hover:bg-gm-raised"
+        class="inline-flex h-6 flex-none cursor-pointer items-center gap-1.5 rounded-md border border-gm-line-strong bg-gm-raised px-2 text-[12px] text-gm-soft hover:bg-gm-hover hover:text-gm-text aria-disabled:cursor-default aria-disabled:text-gm-disabled aria-disabled:hover:bg-gm-raised disabled:cursor-default disabled:opacity-50"
         :aria-disabled="amend.available ? undefined : 'true'"
+        :disabled="busy"
         :title="amend.note ?? 'Reword this commit, or add what is staged to it'"
         @click="emit('amend')"
       >

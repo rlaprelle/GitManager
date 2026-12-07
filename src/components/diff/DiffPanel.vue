@@ -51,6 +51,8 @@ const props = withDefaults(defineProps<{
   details?: CommitDetails | null
   /** Amend… in the commit's header: set for the checked-out branch's last commit only. */
   commitAmend?: ButtonState | null
+  /** An operation is running: the commit's Amend… waits for it. */
+  busy?: boolean
   /** What the commit's dates are told against ('Today 11:42'). */
   now?: Date
   /** Shown instead of files and diff when there's no commit ('No commits yet'). */
@@ -72,7 +74,7 @@ const props = withDefaults(defineProps<{
   largeDiff?: DiffSize | null
   /** True once the file list has a dragged width (App sets it as --gm-file-list-size). */
   fileListSized?: boolean
-}>(), { details: null, commitAmend: null, now: () => new Date(), uncommitted: null, fileDiff: null })
+}>(), { details: null, commitAmend: null, busy: false, now: () => new Date(), uncommitted: null, fileDiff: null })
 
 const emit = defineEmits<{
   selectParent: [hash: string]
@@ -193,6 +195,7 @@ const toolbarButton =
           :details="details"
           :now="now"
           :amend="commitAmend"
+          :busy="busy"
           @select-parent="emit('selectParent', $event)"
           @copy-hash="emit('copyHash', $event)"
           @amend="emit('amendLastCommit')"

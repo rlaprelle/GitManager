@@ -656,13 +656,13 @@ function isRemoteDefault(repo: SampleRepository, { kind, name }: ListedBranch): 
   return kind === 'remote' && repo.remoteBranches.some((candidate) => candidate.name === name && candidate.isDefault === true)
 }
 
-/** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch, which isn't one of them. */
 /** Every commit some branch, local or remote, has. */
 function reachedByAnyBranch(repo: SampleRepository): Set<string> {
   const tips = [...repo.localBranches, ...repo.remoteBranches].map((branch) => branch.tipHash)
   return new Set(tips.flatMap((tip) => [...reachableFrom(repo, tip)]))
 }
 
+/** Commits that only `deleted` reach; the samples have no tags, and HEAD is always on a branch, which isn't one of them. */
 function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<string> {
   const everyBranch = (['local', 'remote'] as const).flatMap((kind) =>
     listedBranches(repo, kind).map(({ name, tipHash }) => ({ kind, name, tipHash })),

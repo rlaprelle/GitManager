@@ -449,6 +449,7 @@ onUnmounted(() => {
             :file-diff="fileDiff"
             :details="commitDetails"
             :commit-amend="commitAmend"
+            :busy="operationRunning"
             :now="now"
             :empty-message="diffEmptyMessage"
             :files="files"

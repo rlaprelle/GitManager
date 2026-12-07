@@ -345,6 +345,20 @@ describe('App', () => {
       expect(wrapper.get('[data-testid="commit-details"] h2').text()).toBe('Add reservation expiry job')
     })
 
+    it('holds Amend… back while an operation runs', async () => {
+      const source = new MockGitDataSource()
+      let finish = () => {}
+      source.fetch = () => new Promise((resolve) => (finish = () => resolve({ message: 'Fetched' })))
+      const wrapper = await mountApp(source)
+      expect(wrapper.get('[data-testid="amend-commit"]').attributes('disabled')).toBeUndefined()
+      await buttonByText(wrapper, 'Fetch').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="amend-commit"]').attributes('disabled')).toBeDefined()
+      finish()
+      await flushPromises()
+      expect(wrapper.get('[data-testid="amend-commit"]').attributes('disabled')).toBeUndefined()
+    })
+
     it('asks who is amending, saying so, when git doesn’t know', async () => {
       const wrapper = await mountApp()
       await wrapper.get('[data-testid="amend-commit"]').trigger('click')

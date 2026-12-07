@@ -52,6 +52,12 @@ describe('CommitDetailsHeader Amend…', () => {
     await amend.trigger('click')
     expect(header.emitted('amend')).toEqual([[]])
   })
+
+  it('is disabled while an operation runs, as the message box’s checkbox is', async () => {
+    const header = mountHeader()
+    await header.setProps({ amend: { available: true, note: null }, busy: true })
+    expect(header.get('[data-testid="amend-commit"]').attributes('disabled')).toBeDefined()
+  })
 })
 
 const LONG_BODY = ['One.', 'Two.', 'Three.', 'Four.', 'Five.'].join('\n')
