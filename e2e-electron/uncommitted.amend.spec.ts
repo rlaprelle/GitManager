@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { createRepositoryWithRemote, createStagingRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
+import { createMergeRepository, createRepositoryWithRemote, createStagingRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
+import { unfinishedCommitReason } from '../src/lib/commit'
 import { commitHeading, diffViewer, fixtures, launch, status, useDesktopApp, window } from './support/desktopApp'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with the installed git.
@@ -74,5 +75,34 @@ test.describe('amending the last commit', () => {
       'title',
       'main and origin/main have diverged, so a plain push will be refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal',
     )
+  })
+
+  test('can’t be used while a merge started in a terminal is unfinished, and both the box and Amend… say why', async () => {
+    const repo = await createMergeRepository(fixtures, 'e2e-amend-unfinished')
+    await gitInFixture(fixtures, repo, 'merge', '--quiet', 'feature/login').catch(() => {})
+    const before = await gitInFixture(fixtures, repo, 'rev-parse', 'HEAD')
+    const reason = unfinishedCommitReason('merge')
+    await launch([{ id: 'unfinished', path: repo }])
+
+    // The conflicted merge's changes open first: the box is there, with Amend last commit held back.
+    await expect(window.getByTestId('uncommitted-row')).toHaveAttribute('aria-selected', 'true')
+    await expect(amendToggle()).toHaveAttribute('aria-disabled', 'true')
+    await expect(amendToggle()).toHaveAttribute('title', reason)
+    await amendToggle().focus()
+    await window.keyboard.press('Space')
+    await expect(status()).toHaveText(reason)
+    await expect(amendToggle()).not.toBeChecked()
+
+    // The checked-out branch's last commit offers Amend…, held back for the same reason.
+    await window.getByRole('listbox', { name: 'Commits' }).getByRole('option', { name: /Sessions last 30 minutes/ }).click()
+    await expect(commitHeading()).toHaveText('Sessions last 30 minutes')
+    const amendCommit = diffViewer().getByTestId('amend-commit')
+    await expect(amendCommit).toHaveAttribute('aria-disabled', 'true')
+    await expect(amendCommit).toHaveAttribute('title', reason)
+    await amendCommit.focus()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText(reason)
+    await expect(window.getByTestId('uncommitted-row')).toHaveAttribute('aria-selected', 'false')
+    expect(await gitInFixture(fixtures, repo, 'rev-parse', 'HEAD')).toBe(before)
   })
 })
