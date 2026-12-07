@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { createLongRepository, fixtureGit } from '../electron/main/git/__tests__/fixtures'
 import { historyRowClearance } from '../e2e/support/pageChecks'
 import { app, commitHash, commitHeading, diffViewer, fixtures, launch, status, useDesktopApp, window } from './support/desktopApp'
+import { withMachineLock } from './support/machineLock'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with the installed git.
 // This file: the history: long histories, a commit’s details, going to a parent, and the keys. The others, by
@@ -35,10 +36,14 @@ test('heads the diff with a real commit’s details, and copies its full hash to
   const details = diffViewer().getByTestId('commit-details')
   await expect(details).toContainText(`${name} <${email}>`)
 
-  await app!.evaluate(({ clipboard }) => clipboard.clear())
-  await details.getByRole('button', { name: 'Copy the full hash' }).click()
-  await expect(status()).toHaveText(`Copied the full hash of ${hash!.slice(0, 7)}`)
-  expect(await app!.evaluate(({ clipboard }) => clipboard.readText())).toBe(hash)
+  // The Windows clipboard is one for the machine: another run of this suite (from another worktree) must not
+  // write it between this one's clearing it and reading it back.
+  await withMachineLock('e2e-clipboard', async () => {
+    await app!.evaluate(({ clipboard }) => clipboard.clear())
+    await details.getByRole('button', { name: 'Copy the full hash' }).click()
+    await expect(status()).toHaveText(`Copied the full hash of ${hash!.slice(0, 7)}`)
+    expect(await app!.evaluate(({ clipboard }) => clipboard.readText())).toBe(hash)
+  })
 })
 
 test('goes to a parent beyond the history shown, loading only the next page', async () => {

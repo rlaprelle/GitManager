@@ -5,6 +5,8 @@ import { reporters } from './e2e/support/reporters'
 // No web server: each test launches Electron itself.
 export default defineConfig({
   testDir: './e2e-electron',
+  // The unit tests of the suite's helpers (support/__tests__) are Vitest's.
+  testIgnore: '**/__tests__/**',
   reporter: reporters,
   // Fetches Electron's binary, if this checkout hasn't yet, before the workers all try to at once.
   globalSetup: './e2e-electron/support/installElectron.ts',
