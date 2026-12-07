@@ -72,6 +72,10 @@ export interface CommitFailure {
 /** Amend mode, in one repository: the commit it makes again, and the message being written for it. */
 export interface AmendMode {
   repoId: string
+  /** The branch whose last commit it amends; amending is refused while another is checked out. */
+  branch: string
+  /** That branch's upstream when amend mode was turned on, which the warning names first. */
+  upstream: string | null
   preview: AmendPreview
   draft: CommitDraft
 }
@@ -119,9 +123,8 @@ export function useStagingFlow(host: StagingFlowHost) {
   /** Said while amending a commit a remote branch already has: pushing afterwards needs a force push. */
   const amendWarning = computed<string | null>(() => {
     const mode = amending.value
-    const branch = host.repository.value?.currentBranch
-    if (!mode || !branch || mode.preview.onRemote.length === 0) return null
-    return pushedAmendWarning(mode.preview.hash, branch, mode.preview.onRemote, host.checkedOut.value?.upstream?.name ?? null)
+    if (!mode || mode.preview.onRemote.length === 0) return null
+    return pushedAmendWarning(mode.preview.hash, mode.branch, mode.preview.onRemote, mode.upstream)
   })
 
   /** Amending with nothing staged: only the message will change. */
@@ -138,6 +141,7 @@ export function useStagingFlow(host: StagingFlowHost) {
   const commitButton = computed<CommitButton>(() =>
     commitButtonFor({
       branch: host.repository.value?.currentBranch ?? null,
+      expected: amending.value?.branch,
       stagedCount: groupCount(host.rows.value, 'staged'),
       summary: commitDraft.value.summary,
       unfinished: host.unfinished.value,
@@ -257,8 +261,9 @@ export function useStagingFlow(host: StagingFlowHost) {
     const mode = amend.value?.repoId === repo.id ? amend.value : null
     const draft = mode?.draft ?? drafts.value[repo.id] ?? store.load(repo.id)
     try {
-      const request = { message: commitMessageOf(draft.summary, draft.description), branch: repo.currentBranch ?? '' }
-      report.info((await source.commit(repo.id, mode ? { ...request, amend: mode.preview.hash } : request)).message)
+      const message = commitMessageOf(draft.summary, draft.description)
+      const request = mode ? { message, branch: mode.branch, amend: mode.preview.hash } : { message, branch: repo.currentBranch ?? '' }
+      report.info((await source.commit(repo.id, request)).message)
     } catch (error) {
       reportCommitFailure(repo, errorMessage(error))
       // A hook that failed may have changed files (a formatter) before it did.
@@ -340,10 +345,13 @@ export function useStagingFlow(host: StagingFlowHost) {
       return false
     }
     if (amending.value) return true
+    // Available, so a branch is checked out.
+    const branch = repo.currentBranch!
+    const upstream = host.checkedOut.value?.upstream?.name ?? null
     amendStarting.value = true
     try {
       const preview = await source.previewAmend(repo.id)
-      amend.value = { repoId: repo.id, preview, draft: draftOfMessage(preview.message) }
+      amend.value = { repoId: repo.id, branch, upstream, preview, draft: draftOfMessage(preview.message) }
       failure.value = null
       sayAmending(preview.hash)
       return true

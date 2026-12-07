@@ -6,6 +6,7 @@ import {
   IDENTITY_MISSING,
   NOTHING_STAGED,
   amendedMessage,
+  amendBranchLeft,
   branchChangedSince,
   identitySavedMessage,
   lastCommitMoved,
@@ -364,7 +365,7 @@ function describeAmendingRules(name: string, createStagingSubject: (options: Sta
       const elsewhere = '0123456789abcdef0123456789abcdef01234567'
       // No summary, a commit that is no longer the last, and another branch named: the branch comes first.
       await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch: 'not-checked-out', amend: elsewhere })).rejects.toThrow(
-        branchChangedSince('not-checked-out', branch),
+        amendBranchLeft('not-checked-out', branch),
       )
       await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch, amend: elsewhere })).rejects.toThrow(lastCommitMoved(branch, elsewhere))
       await expect(source.commit(repoId, { message: ' \n\nOnly a description', branch, amend: hash })).rejects.toThrow(EMPTY_SUMMARY)

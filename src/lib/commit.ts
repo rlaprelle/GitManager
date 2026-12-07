@@ -60,8 +60,9 @@ export interface CommitState {
   /** The checked-out branch, or null when HEAD is detached. */
   branch: string | null
   /**
-   * The branch the user pressed Commit for, which a source checks is still the one checked out; the button leaves it
-   * out, since the branch it shows is the checked-out one.
+   * The branch the user pressed Commit for, which a source checks is still the one checked out. A new commit's button
+   * leaves it out, since the branch it shows is the checked-out one; in amend mode it is the branch amend mode was
+   * turned on for.
    */
   expected?: string
   /** How many paths have something staged: the Staged group's rows. */
@@ -108,9 +109,9 @@ export function commitRefusal(commit: CommitState): string | null {
 }
 
 /** What stops any commit or amend on this branch: none checked out, another than asked for, or an operation unfinished. */
-function placeRefusal({ branch, expected, unfinished }: Pick<CommitState, 'branch' | 'expected' | 'unfinished'>): string | null {
+function placeRefusal({ branch, expected, unfinished, amending }: Pick<CommitState, 'branch' | 'expected' | 'unfinished' | 'amending'>): string | null {
   if (!branch) return NO_BRANCH_CHECKED_OUT
-  if (expected !== undefined && expected !== branch) return branchChangedSince(expected, branch)
+  if (expected !== undefined && expected !== branch) return isAmend(amending) ? amendBranchLeft(expected, branch) : branchChangedSince(expected, branch)
   if (unfinished) return unfinishedCommitReason(unfinished)
   return null
 }
@@ -194,6 +195,14 @@ export function committedMessage(hash: string, branch: string, message: string):
 /** The branch checked out now isn't the one the user saw when they pressed Commit. */
 export function branchChangedSince(expected: string, checkedOut: string | null): string {
   return `${checkedOut ?? 'A detached HEAD'} is checked out now, not ${expected}: nothing was committed`
+}
+
+/**
+ * Amend mode was turned on for one branch's last commit, and another is checked out now: said before Amend is
+ * pressed (the button keeps the branch it was turned on for), and by a source that is asked anyway.
+ */
+export function amendBranchLeft(expected: string, checkedOut: string): string {
+  return `${checkedOut} is checked out now, not ${expected}, whose last commit is being amended: check out ${expected} again, or turn Amend last commit off`
 }
 
 /** A hook that refused the commit, with the end of what it said. */

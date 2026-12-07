@@ -7,6 +7,7 @@ import {
   NO_COMMIT_YET,
   amendAvailability,
   amendedMessage,
+  amendBranchLeft,
   branchChangedSince,
   draftOfMessage,
   lastCommitMoved,
@@ -157,7 +158,8 @@ describe('commitRefusal', () => {
     const refusal = (fields: Partial<CommitState>) => commitRefusal({ ...ready, stagedCount: 0, amending: 'a1b2c3d4e5f6', lastCommit: 'a1b2c3d4e5f6', ...fields })
     const everything: Partial<CommitState> = { expected: 'main', unfinished: 'merge', lastCommit: 'ffffffffffff', summary: '' }
     expect(refusal({ ...everything, branch: null })).toBe(NO_BRANCH_CHECKED_OUT)
-    expect(refusal(everything)).toBe(branchChangedSince('main', 'develop'))
+    // Another branch checked out since amend mode was turned on: said for the amend, before it is pressed.
+    expect(refusal(everything)).toBe(amendBranchLeft('main', 'develop'))
     expect(refusal({ ...everything, expected: 'develop' })).toBe(unfinishedCommitReason('merge'))
     expect(refusal({ lastCommit: 'ffffffffffff', summary: '' })).toBe(lastCommitMoved('develop', 'a1b2c3d4e5f6'))
     expect(refusal({ lastCommit: null, summary: '' })).toBe(NO_COMMIT_YET)
@@ -185,6 +187,9 @@ describe('what a commit says', () => {
   it('says when another branch is checked out', () => {
     expect(branchChangedSince('develop', 'main')).toBe('main is checked out now, not develop: nothing was committed')
     expect(branchChangedSince('develop', null)).toBe('A detached HEAD is checked out now, not develop: nothing was committed')
+    expect(amendBranchLeft('develop', 'main')).toBe(
+      'main is checked out now, not develop, whose last commit is being amended: check out develop again, or turn Amend last commit off',
+    )
   })
 })
 

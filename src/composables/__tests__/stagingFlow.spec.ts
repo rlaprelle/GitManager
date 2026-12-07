@@ -7,6 +7,7 @@ import {
   NOTHING_CHANGED,
   NOTHING_STAGED,
   NO_COMMIT_YET,
+  amendBranchLeft,
   lastCommitMoved,
   pushedAmendWarning,
   unfinishedCommitReason,
@@ -652,6 +653,54 @@ describe('amending', () => {
     expect(gm.identityQuestion.value).not.toBeNull()
     await gm.saveIdentity(IDENTITY)
     expect(gm.status.value).toBe(`Amended ${LAST} on develop, now cc00001: Ignore IDE files`)
+  })
+
+  it('stays on through a checkout, with its message and warning about its own branch, and won’t amend another, saying why', async () => {
+    const held = heldSource(sampleSource().source)
+    const gm = await onStorefront(held.source)
+    await gm.push()
+    await gm.setAmend(true)
+    gm.setCommitDraft({ summary: 'Ignore IDE and OS files', description: '' })
+    const warning = pushedAmendWarning(LAST, 'develop', ['origin/develop'], 'origin/develop')
+    expect(gm.amendWarning.value).toBe(warning)
+
+    await gm.checkoutBranch('main')
+    expect(gm.repository.value?.currentBranch).toBe('main')
+    expect(gm.amending.value?.preview.hash).toBe(LAST)
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE and OS files')
+    expect(gm.amendWarning.value).toBe(warning)
+    expect(gm.commitButton.value).toEqual({ label: `Amend ${LAST}`, state: { available: false, note: amendBranchLeft('develop', 'main') } })
+    held.hold('commit')
+    await gm.commitStaged()
+    expect(gm.status.value).toBe(amendBranchLeft('develop', 'main'))
+    expect(held.callsTo('commit')).toEqual([])
+
+    // Back on develop, it amends develop's last commit, and says so to the source.
+    await gm.checkoutBranch('develop')
+    const amending = gm.commitStaged()
+    await settle()
+    expect(held.callsTo('commit')[0]!.args).toEqual(['storefront', { message: 'Ignore IDE and OS files', branch: 'develop', amend: LAST }])
+    await held.callsTo('commit')[0]!.release()
+    await amending
+    expect(gm.status.value).toBe(`Amended ${LAST} on develop, now cc00001: Ignore IDE and OS files`)
+  })
+
+  it('says so when a refresh finds another branch checked out outside the app', async () => {
+    const { source } = sampleSource()
+    const gm = await onStorefront(source)
+    await gm.setAmend(true)
+    await source.checkout('storefront', { local: 'main' }, {})
+    await gm.refresh()
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: amendBranchLeft('develop', 'main') })
+    expect(gm.commitDraft.value.summary).toBe('Ignore IDE files')
+  })
+
+  it('won’t amend a new branch made from the commit, which has the same last commit', async () => {
+    const gm = await onStorefront()
+    await gm.setAmend(true)
+    await gm.createBranch({ name: 'copy', start: { kind: 'local', name: 'develop' }, checkout: true })
+    expect(gm.repository.value?.currentBranch).toBe('copy')
+    expect(gm.commitButton.value.state).toEqual({ available: false, note: amendBranchLeft('develop', 'copy') })
   })
 
   it('ends when another repository opens', async () => {
