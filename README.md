@@ -4,7 +4,7 @@ A calm, dark-themed git client that puts the questions you ask most often on one
 
 Git Manager is for developers who juggle several repositories and want a quick visual answer without reaching for the command line. That might be a service, its API client, a front end and a dotfiles repo all at once.
 
-> **Status:** the Windows desktop app works on your real repositories with your installed Git for Windows: add or clone repositories, browse their branches, history and diffs, stage changes (whole files or a block at a time), commit them and amend the last commit, create, check out and delete branches, fetch, pull and push, and merge branches, resolving conflicts on screen. The browser version runs on built-in sample repositories, where the buttons work against sample data (Add repository only says what the desktop app would ask for). See [Real repositories](#real-repositories).
+> **Status:** the Windows desktop app works on your real repositories with your installed Git for Windows: add or clone repositories, browse their branches, history and diffs, stage changes (whole files or a block at a time), commit them and amend the last commit, create, check out and delete branches, fetch, pull and push, and merge branches, resolving conflicts on screen. The browser version runs on built-in sample repositories, where the buttons work against sample data (Add repository only says what the desktop app would ask for). See [Install](#install) and [Your repositories](#your-repositories).
 
 ## What you can do
 
@@ -54,6 +54,26 @@ Git Manager is for developers who juggle several repositories and want a quick v
 - **Dense but quiet.** A dark palette, monospace type for anything git produces (hashes, paths, code), and colour reserved for meaning: green for additions, red for deletions, and the accent colour for what's selected.
 - **Works narrow.** On a small window or a phone, the panes stack instead of shrinking past usefulness.
 
+## Install
+
+Download the installer from this repository's [Releases](https://github.com/rlaprelle/GitManager/releases) and run it. It installs for the current user only and needs no admin rights. You also need [Git for Windows](https://git-scm.com/download/win) 2.38 or newer (October 2022, the first that can work a merge out without touching your files); if git is missing or older, the app says so instead of starting.
+
+- **The installer is unsigned.** Windows SmartScreen warns about a downloaded copy ("Windows protected your PC" → **More info** → **Run anyway**).
+- **Updates itself.** The installed app checks this repository's [Releases](https://github.com/rlaprelle/GitManager/releases) when it starts and every 4 hours, downloads a newer version in the background, and offers **Restart now** in the status bar. An update you don't restart for installs when you quit. Development runs never check.
+- **Works offline.** Fonts (Inter and JetBrains Mono) ship with the app, and a Content-Security-Policy lets the page load only its own files. The installer includes the fonts' licences in `resources\licenses`.
+
+## Your repositories
+
+The app reads only what's on screen (a repository's branches, a page of history, one commit's files, one file's diff), so a large repository is never read in full: the history shows the newest 200 commits, and **Show more commits** adds 200 at a time.
+
+- **It works alongside your own git.** Reading never takes git's locks, so it can't get in the way of your own git commands. Checkout, Pull and the rest run your installed git as your own commands do, with your settings, credential helper, SSH keys and hooks.
+- **Only Fetch, Pull, Push, cloning and deleting a remote branch may ask you to sign in.**
+- **Your repository list** is kept in `%APPDATA%\git-manager\repositories.json`.
+- **Renamed files** show as one change ("renamed from …", or "moved from …" when only the folder changed), diffed against their old version.
+- **Not tried yet:** submodules (a merge that moves one goes ahead as git's would, leaving the submodule's own checkout as it is) and Git LFS (an LFS checkout that needs to sign in will fail).
+- **A branch checked out in another worktree** can't be checked out here; git's message says where it is.
+- **No menu.** In the installed app Ctrl+R and Ctrl+Shift+I do nothing, and F5 refreshes; `npm run dev:app` keeps both for development.
+
 ## Quick start
 
 You need [Node.js](https://nodejs.org/) (developed and tested on Node 24), and for the desktop app [Git for Windows](https://git-scm.com/download/win) 2.38 or newer. In PowerShell:
@@ -65,7 +85,7 @@ npm run dev
 
 Then open the address Vite prints (usually http://localhost:5173).
 
-To run it as the Windows desktop app instead:
+To run it as the Windows desktop app instead (it uses the same port as `npm run dev`, so stop that first):
 
 ```powershell
 npm run dev:app        # opens an Electron window; edits to the UI reload live
@@ -95,9 +115,6 @@ npm run icon           # regenerate build/icon.ico after editing build/icon.svg 
 - **Each worktree runs its tests on its own.** Two worktrees can run any of the suites at the same time. Run `npm ci` in each first: one without its own `node_modules` quietly uses the main checkout's packages (Node looks in the folders above), which may be other versions, and shares its Electron. The browser tests start their own server on a port that is free when the run starts, so they never touch a dev server you have running; set `GIT_MANAGER_E2E_PORT` to choose the port.
 - **While you work, run the affected tests.** `npm run test:affected` prints the files changed since your branch left `origin/dev`, why each counts, and what that leads to: the unit tests that import them (Vitest's `--changed`), and the acceptance spec files of the areas they belong to (a map in `scripts/affectedTests.ts`; each suite has a spec file per area, `e2e/<area>.spec.ts` and `e2e-electron/<area>.spec.ts`). A changed file the map has no area for, such as `App.vue`, the composable or the styles, runs the whole of each suite it could reach, and a config or `package.json` runs everything. A changed spec file, or a deleted or renamed file the map names, also runs the map's own unit test (`scripts/__tests__/affectedTests.spec.ts`), which checks the map against the files there are. It can't see effects outside the map, such as a style change that breaks a layout check filed under another area: that is what running all four checks before a pull request is for.
 - **The desktop tests keep off your screen.** Their windows are never shown, so you can go on working while they run: nothing appears, takes the focus, or catches what you type. To watch a test, show its window and run it alone: `$env:GIT_MANAGER_HIDDEN_WINDOW='0'; npx playwright test -c playwright.electron.config.ts --workers 1 -g "<title>"`. The one thing a run shares with you is the Windows clipboard, which one test writes and reads back: two runs take turns at it, but if another program is holding it at that moment, that test fails.
-- **Works offline.** Fonts (Inter and JetBrains Mono) ship with the app, and a Content-Security-Policy lets the page load only its own files. The installer includes the fonts' licences in `resources\licenses`.
-- **The installer is unsigned.** Windows SmartScreen warns about a downloaded copy ("Windows protected your PC" → **More info** → **Run anyway**). It installs for the current user only and needs no admin rights.
-- **Updates itself.** The installed app checks this repository's [Releases](https://github.com/rlaprelle/GitManager/releases) when it starts and every 4 hours, downloads a newer version in the background, and offers **Restart now** in the status bar. An update you don't restart for installs when you quit. Development runs never check.
 
 ### Checking that a change to the tests loses nothing
 
@@ -180,17 +197,6 @@ Dependabot's security updates are off, so an alert's fix is made by hand. Depend
 ```powershell
 gh api --method DELETE repos/rlaprelle/GitManager/automated-security-fixes
 ```
-
-### Real repositories
-
-The interface talks to git through a single TypeScript interface, `GitDataSource` (`src/services/GitDataSource.ts`). It asks only for what the screen shows (a repository's branches, a page of history, one commit's files, one file's diff), so large repositories never have to be read in full: the history shows the newest 200 commits, and **Show more commits** at the end of the list adds 200 at a time.
-
-- **Desktop app:** its Electron main process runs your installed Git for Windows, so it uses your own git settings, and passes results to the interface over the preload bridge. Reading never takes git's locks, so it can't get in the way of your own git commands; Checkout, Pull and the rest run git as your own commands do, with your credential helper, SSH keys and hooks. If git is missing or older than 2.38 (October 2022, the first that can work a merge out without touching your files), the app says so instead of starting. Your repository list is kept in `%APPDATA%\git-manager\repositories.json`.
-- **Browser version:** keeps the sample data (`MockGitDataSource`), so the interface can be developed and tested without touching a real repository.
-
-Renamed files show as one change ("renamed from …", or "moved from …" when only the folder changed), diffed against their old version. A merge that moves a submodule goes ahead as git's would, leaving the submodule's own checkout as it is. Otherwise not tried yet: submodules and Git LFS (an LFS checkout that needs to sign in will fail: only Fetch, Pull, Push, cloning and deleting a remote branch may ask you to sign in). A branch checked out in another worktree can't be checked out here; git's message says where it is.
-
-The installed app has no menu: Ctrl+R (reload) and Ctrl+Shift+I (DevTools) do nothing, and F5 refreshes. `npm run dev:app` keeps both for development.
 
 ## Built with
 
