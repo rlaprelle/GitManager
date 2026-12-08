@@ -137,7 +137,7 @@ Because the installer is unsigned, an update is trusted by the SHA-512 checksum 
 
 - **Unit tests under coverage** (`.github/workflows/unit-tests.yml`): the unit tests, failing below 99% coverage.
 - **Typecheck** (`.github/workflows/typecheck.yml`): `npm run typecheck`, since the unit tests strip types without checking them.
-- **Browser acceptance tests** and **Desktop acceptance tests** (`.github/workflows/acceptance-tests.yml`, a job each): the two Playwright suites, `npm run test:e2e` and `npm run test:e2e:app`. A failed run keeps its report, traces and screenshots as an artifact on the run's page, and so does a release run whose build job fails. Nothing is retried; [CONTRIBUTING.md](CONTRIBUTING.md#4-run-all-four-checks) says what to do about a test that fails, even only now and then.
+- **Browser acceptance tests** and **Desktop acceptance tests** (`.github/workflows/acceptance-tests.yml`, a job each): the two Playwright suites, `npm run test:e2e` and `npm run test:e2e:app`. A failed run keeps its report, traces and screenshots as an artifact on the run's page, and so does a release run whose build job fails. Nothing is retried; [CONTRIBUTING.md](CONTRIBUTING.md#4-run-all-four-checks) says what is expected when a test fails, even only now and then.
 
 All four run on Windows. A pull request whose check never appears is usually waiting for a job that was renamed: the checks' names are in both rule files. No workflow has path filters: a required check that never starts holds the pull request for ever.
 

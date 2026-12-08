@@ -150,7 +150,7 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 - **When a test fails** (one that fails only now and then fails its check too: nothing is retried):
   1. Find the cause: the failure, its trace, the test. Re-run it once, and under load or with `--repeat-each` if you need to. A re-run that passes ends nothing: keep looking. A failure that comes back holds the pull request until it is fixed.
   2. Cause found → fix it now, in the test or the app, whoever caused it: in this change if it's in scope, otherwise on its own branch off `dev` straight away. "It only fails under load" is no reason to wait.
-  3. Only if it neither reproduces nor has a cause you can find → an issue labelled `bug` before the pull request merges: the test, a link to the failed run, what you tried. It is looked at again within the sprint.
+  3. Only after you have read its trace and run it with `--repeat-each 20` under load, and it neither reproduces nor has a cause you can find → an issue labelled `bug` before the pull request merges: the test, a link to the failed run, what you tried. It is looked at again within the sprint.
   4. Never add `retries`, and never skip or quarantine a test to get green.
 - Work on `claude/<feature>` in a worktree off `dev`, and stop with the branch committed. When asked: push it and open a PR into `dev`. PRs go `dev` → `main`, except a hotfix (CONTRIBUTING.md): only when the user calls for one, branch off `origin/main`, PR into `main`, then PR `main` back into `dev` through a branch off `dev`. Never push or open a PR unless asked.
 
