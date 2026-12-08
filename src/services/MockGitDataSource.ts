@@ -508,7 +508,9 @@ export class MockGitDataSource implements GitDataSource {
 
   /**
    * Moves the branch's upstream (and its label in the history) to the branch, creating it again if it was
-   * deleted. A branch that tracks nothing goes to origin under its own name, and tracks that from then on.
+   * deleted. A branch that tracks nothing goes to origin under its own name, and tracks that from then on. A branch
+   * both ahead of its upstream and behind it (as amending a pushed commit leaves it) is refused with
+   * `divergedPushRefusal`, moving nothing.
    */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
