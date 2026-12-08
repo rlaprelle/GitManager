@@ -162,7 +162,7 @@ An override is a debt: it puts a package under code that never asked for that ve
 
 ### A major version of Electron
 
-It is taken every time, in the sprint its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
+It is taken every time, soon after its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
 
 1. **The installed build.** On the pull request's branch, run `npm run dist` and install what it leaves in `release\`. It replaces the copy you have installed, and uses the same list of repositories. Check that the app starts, opens a repository and shows its history, and that Ctrl+R and Ctrl+Shift+I do nothing. Being version `0.0.0-dev`, it soon offers to update to the newest release, which has the old Electron: leave **Restart now** alone until you have finished. Pressing it then puts the released app back.
 2. **The update.** The next release is the first with the new Electron. With the release before it installed, publish the new one and start the installed app: the status bar offers **Restart now**, and the app comes back as the new version.
