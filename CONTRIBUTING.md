@@ -71,6 +71,8 @@ A pull request runs the same four, on Windows, and can't merge until they pass. 
 
 **Each pull request leaves every test passing**, whether or not it caused the failure. Nothing is retried, so a test that fails only now and then fails its check too: every effort goes into finding and fixing its cause. Filing it as an issue labelled `bug` is the last resort, and skipping, quarantining or retrying it is never one.
 
+**If a test your change didn't touch fails**, say so in the pull request with a link to the failed run: the maintainer will help you fix it there, or fix it separately first. If its cause can't be found, the **Flaky test** issue form files it.
+
 ### 5. Open a pull request into `dev`
 
 ```powershell
