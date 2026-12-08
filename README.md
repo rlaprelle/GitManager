@@ -4,7 +4,7 @@ A calm, dark-themed git client that puts the questions you ask most often on one
 
 Git Manager is for developers who juggle several repositories and want a quick visual answer without reaching for the command line. That might be a service, its API client, a front end and a dotfiles repo all at once.
 
-> **Status:** the Windows desktop app works on your real repositories with your installed Git for Windows: add or clone repositories, browse their branches, history and diffs, create, check out and delete branches, fetch, pull and push, and merge branches, resolving conflicts on screen. The browser version runs on built-in sample repositories, where the buttons work against sample data (Add repository only says what the desktop app would ask for). See [Real repositories](#real-repositories).
+> **Status:** the Windows desktop app works on your real repositories with your installed Git for Windows: add or clone repositories, browse their branches, history and diffs, stage changes (whole files or a block at a time), commit them and amend the last commit, create, check out and delete branches, fetch, pull and push, and merge branches, resolving conflicts on screen. The browser version runs on built-in sample repositories, where the buttons work against sample data (Add repository only says what the desktop app would ask for). See [Real repositories](#real-repositories).
 
 ## What you can do
 

@@ -1,26 +1,22 @@
 # CLAUDE.md
 
-Vue 3 + TypeScript + Vite + Tailwind v4 single-screen git client UI, hosted two ways: in a browser on in-memory sample data (`MockGitDataSource`), and as a Windows-only Electron app (electron-vite + electron-builder) that reads real repositories with the user's installed git CLI in the main process (`GitCliDataSource`, no JGit/Java backend). The desktop app can clone repositories, create, check out and delete branches, fetch, pull (fast-forward only), push, and merge branches, resolving conflicts in the app. Deep dive: `docs/ARCHITECTURE.md`.
+Vue 3 + TypeScript + Vite + Tailwind v4 single-screen git client UI, hosted two ways: in a browser on in-memory sample data (`MockGitDataSource`), and as a Windows-only Electron app (electron-vite + electron-builder) that reads real repositories with the user's installed git CLI in the main process (`GitCliDataSource`, no JGit/Java backend). What it can do: README, "What you can do". Deep dive: `docs/ARCHITECTURE.md`.
 
 ## Commands (PowerShell)
 
 ```powershell
-npm install
-npm run dev            # Vite dev server (http://localhost:5173 by default)
-npm test               # Vitest, jsdom — unit + component + App wiring
-npm run test:watch     # Vitest in watch mode
-npm run test:coverage  # the same tests, measured (V8): fails under 99% statements, branches, functions or lines; report in coverage/
-npm run test:e2e       # Playwright; starts its own Vite on a port free at the start of the run (--strictPort)
-npm run typecheck      # vue-tsc -b (app, vitest, node, electron project references)
-npm run build          # vue-tsc -b && vite build → dist/
-npm run dev:app        # electron-vite dev: Electron window, renderer from Vite on 5173
-npm run build:app      # vue-tsc -b && electron-vite build → out/
-npm run test:e2e:app   # electron-vite build, then Playwright against out/ (playwright.electron.config.ts)
+npm run dev            # browser app on sample data, http://localhost:5173
+npm run dev:app        # desktop app (Electron), renderer from Vite on 5173
+npm test               # unit + component + App wiring (Vitest, jsdom)
+npm run test:coverage  # the same, failing under 99% on any measure; report in coverage/
+npm run test:e2e       # browser suite (Playwright), on its own Vite and port
+npm run test:e2e:app   # builds out/, then the desktop suite against it
 npm run test:affected  # only the tests a change since origin/dev can affect, all three suites (-- <base> for another); says why
+npm run typecheck
 node scripts/compare-runs.ts <before> <after>   # what a change to the tests lost: tests, covered lines (README: recording a run)
-npm run dist           # build:app, then electron-builder NSIS installer → release/ (never publishes)
-gh workflow run release.yml --ref main -f bump=patch   # release (patch|minor|major; same as Actions → Release → Run workflow); never edit the version
-npm run icon           # node scripts/build-icon.ts: build/icon*.svg → build/icon.ico (committed)
+npm run dist           # the installer → release/ (never publishes)
+gh workflow run release.yml --ref main -f bump=patch   # release (patch|minor|major; same as Actions → Release → Run workflow)
+npm run icon           # build/icon*.svg → build/icon.ico (committed)
 ```
 
 - First e2e run on a machine: `npx playwright install chromium`.
