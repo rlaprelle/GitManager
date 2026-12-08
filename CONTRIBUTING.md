@@ -44,7 +44,13 @@ Use one branch per feature or fix, named for what it does (`feature/delete-branc
 
 ### 3. Write it, with its tests
 
-- **[CLAUDE.md](CLAUDE.md)** has the code's rules and conventions. It is written for coding agents, but the rules apply to everyone. **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** explains how the pieces fit.
+- **The code's rules** are in full in [CLAUDE.md](CLAUDE.md), which is written for coding agents (its "Git workflow" is theirs; yours is this file). The ones you'll meet first:
+  - Components only display: state and actions live in `useGitManager`, and components never call git.
+  - Git is reached only through `GitDataSource`; the sample data and real git pass the same contract tests.
+  - Colours come from the `gm-*` tokens in `src/style.css`, never raw hex.
+  - Messages to the user go through the Reporter (`src/composables/reporter.ts`), at the level that matches what they mean.
+
+  **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** explains how the pieces fit.
 - **Tests come with the change**, not after it. A new capability needs unit tests and a Playwright test that uses it through the screen. Watch each test fail before you trust it.
 - **Coverage stays at 99% or above**, with nothing excluded.
 - **Update the documentation** your change makes untrue.
