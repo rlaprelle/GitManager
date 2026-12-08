@@ -13,8 +13,9 @@ Both `dev` and `main` take changes only through pull requests, from everyone, th
 ## Before you start
 
 - **Open an issue first** for a new feature or a change in behaviour, and wait for a reply, so you don't build something that won't be merged. A small fix (a typo, an obvious bug) can go straight to a pull request.
-- **Found a bug?** Open an issue with your Windows version, `git --version`, the app's version if you installed it, and the steps that show the bug.
+- **Found a bug?** Open an issue with the **Bug report** form, which asks for what it needs.
 - **On Linux or macOS?** You can work on the interface and run most of the tests; [README, "Quick start"](README.md#quick-start) says what has been checked where.
+- **Licence.** By contributing, you agree that your work is released under the project's [MIT License](LICENSE).
 
 ## Make a change
 
@@ -90,8 +91,6 @@ If it finishes an issue, put `Closes #12` in a **commit message**. The issue sta
 2. **Review.** Only the maintainer can merge. Comments and reviews from anyone else are welcome, but don't count as approval.
 3. **Changes.** Push new commits rather than rewriting ones already reviewed, and resolve each conversation once it's dealt with. If your branch conflicts with `dev`, merge `upstream/dev` into it.
 4. **Merge.** The maintainer merges with a merge commit, so your commits go into the history as they are: give each one a message that says what it does. Afterwards you can delete your branch.
-
-By contributing, you agree that your work is released under the project's [MIT License](LICENSE).
 
 ## Releases
 
