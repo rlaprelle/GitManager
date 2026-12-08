@@ -53,6 +53,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/CommitGraphCell.vue': ['history'],
   'src/components/diff/CommitDetailsHeader.vue': ['history'],
   'src/components/diff/ChangedFileList.vue': ['history', 'diff', 'uncommitted', 'app'],
+  'src/components/diff/ChangedFileLabel.vue': ['history', 'diff', 'uncommitted', 'app'],
   'src/composables/parentFlow.ts': ['history'],
   'src/composables/useRowWindow.ts': ['history', 'diff'],
   'src/lib/rowWindow.ts': ['history', 'diff'],
@@ -64,15 +65,15 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/listKeys.ts': ['history', 'repositories', 'branches', 'diff', 'uncommitted', 'app'],
 
   'src/components/diff/DiffPanel.vue': ['diff', 'uncommitted', 'history'],
-  'src/components/diff/UnifiedDiff.vue': ['diff'],
-  'src/components/diff/SideBySideDiff.vue': ['diff'],
+  'src/components/diff/UnifiedDiff.vue': ['diff', 'uncommitted'],
+  'src/components/diff/SideBySideDiff.vue': ['diff', 'uncommitted'],
   'src/components/diff/DiffLineText.vue': ['diff'],
   'src/components/diff/DiffModeToggle.vue': ['diff'],
   'src/components/diff/ComparePathInputs.vue': ['diff'],
   'src/components/diff/CompareSidePicker.vue': ['diff'],
   'src/components/diff/BranchFileDialog.vue': ['diff'],
-  'src/lib/diff.ts': ['diff'],
-  'src/lib/parseDiff.ts': ['diff'],
+  'src/lib/diff.ts': ['diff', 'uncommitted'],
+  'src/lib/parseDiff.ts': ['diff', 'uncommitted'],
   'src/lib/largeDiff.ts': ['diff'],
   'electron/main/git/compareSides.ts': ['diff'],
 
@@ -80,6 +81,20 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/diff/SubmoduleChange.vue': ['uncommitted'],
   'src/lib/workingTree.ts': ['uncommitted'],
   'electron/main/git/workingTree.ts': ['uncommitted'],
+  'electron/main/git/staging.ts': ['uncommitted'],
+  'electron/main/git/commit.ts': ['uncommitted'],
+  'src/components/diff/StagingFileList.vue': ['uncommitted'],
+  'src/components/diff/CommitComposer.vue': ['uncommitted'],
+  'src/components/IdentityDialog.vue': ['uncommitted'],
+  'src/composables/stagingFlow.ts': ['uncommitted'],
+  'src/composables/commitDrafts.ts': ['uncommitted'],
+  'src/lib/staging.ts': ['uncommitted'],
+  'src/lib/commit.ts': ['uncommitted'],
+  'src/services/mockWorkingTree.ts': ['uncommitted'],
+  'src/components/diff/RunToggle.vue': ['uncommitted'],
+  'src/lib/partialStaging.ts': ['uncommitted'],
+  'src/services/mockFileTexts.ts': ['uncommitted'],
+  'electron/main/git/partialStaging.ts': ['uncommitted'],
 
   'src/components/PaneDivider.vue': ['layout'],
   'src/composables/usePaneSizes.ts': ['layout'],
@@ -91,7 +106,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/composables/mergeFlow.ts': ['merge'],
   'src/composables/mergeDrafts.ts': ['merge'],
   'src/lib/merge.ts': ['merge'],
-  'src/lib/mergeChunks.ts': ['merge'],
+  'src/lib/mergeChunks.ts': ['merge', 'uncommitted'],
   'src/lib/mergeRibbon.ts': ['merge'],
   'electron/main/git/merge.ts': ['merge'],
 }
@@ -156,7 +171,10 @@ export function areaOfSpec(path: string): string {
 
 const isAcceptanceSpec = (path: string) => /^(e2e|e2e-electron)\/[^/]+\.spec\.ts$/.test(path)
 const isUnitTest = (path: string) => /\/__tests__\//.test(path)
-const isTestedCode = (path: string) => /^(src|electron|scripts|config)\//.test(path)
+/** A unit test's own spec file, which only Vitest runs (a helper beside it, such as fixtures.ts, may be imported by more). */
+const isUnitSpec = (path: string) => /\/__tests__\/[^/]+\.spec\.ts$/.test(path)
+/** Code unit tests import. Of the desktop suite's helpers only `support/` has any (machineLock's). */
+const isTestedCode = (path: string) => /^(src|electron|scripts|config|e2e-electron\/support)\//.test(path)
 
 /** What one changed file asks of the suites. */
 interface Reach {
@@ -173,6 +191,7 @@ function reachOf(path: string): Reach {
   if (isAcceptanceSpec(path)) {
     return path.startsWith('e2e/') ? { browser: path, why: 'a browser spec: that file' } : { desktop: path, why: 'a desktop spec: that file' }
   }
+  if (isUnitSpec(path)) return { unit: true, why: 'a unit test: Vitest runs it' }
   const wholeBrowser = startsWithAny(path, WHOLE_BROWSER_SUITE)
   const wholeDesktop = startsWithAny(path, WHOLE_DESKTOP_SUITE)
   if (wholeBrowser || wholeDesktop) {

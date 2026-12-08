@@ -65,11 +65,12 @@ A pull request runs the same four, on Windows, and can't merge until they pass. 
 
 A failing test gets fixed, even if it was failing before you started.
 
-**A test that fails only now and then** still fails its check, because nothing is retried:
+**A test that fails** fails its check, even if it fails only now and then, because nothing is retried. When one does:
 
-1. Re-run the failed job once, by hand, to tell a flake from a break. (If you can't, ask the maintainer to.) If it fails again, it is a break.
-2. If it passes the second time, open an issue labelled `bug` before the pull request merges. Name the test and link the failed run, which keeps the test's trace.
-3. The flake is fixed within the sprint it appeared in. A test is never skipped, and never given retries, to get a pull request through.
+1. Find the cause. Read the failure, its trace and the test, and re-run it once. If you need to, run it under load or with `--repeat-each`. A failure that comes back is a break: it holds the pull request until its cause is found and fixed.
+2. **If you find the cause, fix it now.** That applies whether the fault is in the test or the app, and whether or not your change caused it. Put the fix in your pull request if it's in scope, or otherwise on its own branch off `dev` straight away. Failing only now and then, or only on a busy machine, doesn't make it something to file for later.
+3. **Only if you can't reproduce it and can't tell what went wrong,** open an issue labelled `bug` before the pull request merges. Name the test, link the failed run (which keeps its trace), and say what you tried. It is looked at again within the sprint it appeared in.
+4. A test is never skipped, and never given retries, to get a pull request through.
 
 ### 5. Open a pull request into `dev`
 

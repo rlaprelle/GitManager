@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { reactive } from 'vue'
 import type { GitBridge } from '@/types/bridge'
-import type { CloneProgress } from '@/types/git'
+import type { CloneProgress, StagingGroup } from '@/types/git'
 import { IpcGitDataSource } from '../IpcGitDataSource'
 import { MockGitDataSource } from '../MockGitDataSource'
 
@@ -20,6 +20,14 @@ function recordingBridge() {
     getFileDiff: (...args) => (calls.push(['getFileDiff', ...args]), mock.getFileDiff(...args)),
     getWorkingTreeFiles: (...args) => (calls.push(['getWorkingTreeFiles', ...args]), mock.getWorkingTreeFiles(...args)),
     getWorkingTreeDiff: (...args) => (calls.push(['getWorkingTreeDiff', ...args]), mock.getWorkingTreeDiff(...args)),
+    stage: (...args) => (calls.push(['stage', ...args]), mock.stage(...args)),
+    unstage: (...args) => (calls.push(['unstage', ...args]), mock.unstage(...args)),
+    stageRun: (...args) => (calls.push(['stageRun', ...args]), mock.stageRun(...args)),
+    unstageRun: (...args) => (calls.push(['unstageRun', ...args]), mock.unstageRun(...args)),
+    getCommitIdentity: (...args) => (calls.push(['getCommitIdentity', ...args]), mock.getCommitIdentity(...args)),
+    setCommitIdentity: (...args) => (calls.push(['setCommitIdentity', ...args]), mock.setCommitIdentity(...args)),
+    commit: (...args) => (calls.push(['commit', ...args]), mock.commit(...args)),
+    previewAmend: (...args) => (calls.push(['previewAmend', ...args]), mock.previewAmend(...args)),
     compareFiles: (...args) => (calls.push(['compareFiles', ...args]), mock.compareFiles(...args)),
     chooseCompareFile: (...args) => (calls.push(['chooseCompareFile', ...args]), mock.chooseCompareFile()),
     listBranchFiles: (...args) => (calls.push(['listBranchFiles', ...args]), mock.listBranchFiles(...args)),
@@ -91,6 +99,60 @@ describe('IpcGitDataSource creating a branch', () => {
   })
 })
 
+describe('IpcGitDataSource staging and committing', () => {
+  it('forwards each call, sending plain copies of what the composable keeps in reactive state, which IPC couldn’t clone', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const identity = { name: 'Ada Lovelace', email: 'ada@example.com' }
+    expect(await source.stage('storefront', reactive(['src/styles/theme.css', '.env.example']))).toEqual({ message: 'Staged 2 files' })
+    expect(await source.unstage('storefront', reactive(['.env.example']))).toEqual({ message: 'Unstaged .env.example' })
+    expect(await source.getCommitIdentity('storefront')).toEqual({ ready: false, name: '', email: '' })
+    await source.setCommitIdentity('storefront', reactive({ ...identity }))
+    const { message } = await source.commit('storefront', reactive({ message: 'Theme the cart', branch: 'develop' }))
+    expect(message).toContain('to develop: Theme the cart')
+    const { hash } = await source.previewAmend('storefront')
+    const amended = await source.commit('storefront', reactive({ message: 'Theme the whole cart', branch: 'develop', amend: hash }))
+    expect(amended.message).toContain('on develop, now')
+    expect(calls).toEqual([
+      ['stage', 'storefront', ['src/styles/theme.css', '.env.example']],
+      ['unstage', 'storefront', ['.env.example']],
+      ['getCommitIdentity', 'storefront'],
+      ['setCommitIdentity', 'storefront', identity],
+      ['commit', 'storefront', { message: 'Theme the cart', branch: 'develop' }],
+      ['previewAmend', 'storefront'],
+      ['commit', 'storefront', { message: 'Theme the whole cart', branch: 'develop', amend: hash }],
+    ])
+    // structuredClone is what IPC does to arguments: it throws on a Vue proxy.
+    expect(() => structuredClone(calls)).not.toThrow()
+  })
+
+  it('sends a run as a plain copy of the hunk on screen, which the composable keeps in a ref', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const path = 'src/cart/CartDrawer.tsx'
+    const hunkOf = async (group: StagingGroup) => {
+      const diff = await source.getWorkingTreeDiff('storefront', path, group)
+      return diff.kind === 'hunks' ? diff.hunks[0]! : expect.unreachable(`${path} has no lines`)
+    }
+    // The first run not staged: the line that takes `remove` from useCart. The first staged: EmptyCart's import.
+    const notStaged = await hunkOf('unstaged')
+    expect(await source.stageRun('storefront', reactive({ path, hunk: notStaged, run: { start: 3, end: 5 } }))).toEqual({
+      message: `Staged a block of ${path}`,
+    })
+    const staged = await hunkOf('staged')
+    expect(await source.unstageRun('storefront', { path, hunk: reactive(staged), run: reactive({ start: 1, end: 2 }) })).toEqual({
+      message: `Unstaged a block of ${path}`,
+    })
+    expect(calls.slice(-4)).toEqual([
+      ['getWorkingTreeDiff', 'storefront', path, 'unstaged'],
+      ['stageRun', 'storefront', { path, hunk: notStaged, run: { start: 3, end: 5 } }],
+      ['getWorkingTreeDiff', 'storefront', path, 'staged'],
+      ['unstageRun', 'storefront', { path, hunk: staged, run: { start: 1, end: 2 } }],
+    ])
+    expect(() => structuredClone(calls)).not.toThrow()
+  })
+})
+
 describe('IpcGitDataSource deleting a branch', () => {
   it('sends plain copies of what the composable keeps in reactive state, which IPC couldn’t clone', async () => {
     const { bridge, calls } = recordingBridge()
@@ -117,7 +179,7 @@ describe('IpcGitDataSource', () => {
     await source.getCommitFiles('inventory', '9f3a1c2')
     await source.getFileDiff('inventory', '9f3a1c2', 'src/main/resources/application.yml')
     await source.getWorkingTreeFiles('inventory')
-    await source.getWorkingTreeDiff('storefront', '.env.example')
+    await source.getWorkingTreeDiff('storefront', '.env.example', 'unstaged')
     await source.compareFiles(
       reactive({ kind: 'repository' as const, repoId: 'inventory', branch: null, path: 'a.yml' }),
       { kind: 'repository', repoId: 'inventory', branch: 'main', path: 'pom.xml' },
@@ -141,7 +203,7 @@ describe('IpcGitDataSource', () => {
       ['getCommitFiles', 'inventory', '9f3a1c2'],
       ['getFileDiff', 'inventory', '9f3a1c2', 'src/main/resources/application.yml'],
       ['getWorkingTreeFiles', 'inventory'],
-      ['getWorkingTreeDiff', 'storefront', '.env.example'],
+      ['getWorkingTreeDiff', 'storefront', '.env.example', 'unstaged'],
       [
         'compareFiles',
         { kind: 'repository', repoId: 'inventory', branch: null, path: 'a.yml' },

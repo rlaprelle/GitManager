@@ -16,6 +16,11 @@ export interface RowWindowOptions {
   scroller: Ref<HTMLElement | null>
   /** What holds the rows, somewhere down the scroller (under a heading). */
   list: Ref<HTMLElement | null>
+  /**
+   * What else moves the list down the scroller, where something above it changes height: a second list under a
+   * first (Not staged under Staged). Its rows' count is always watched.
+   */
+  above?: () => unknown
 }
 
 export interface RowWindow {
@@ -50,6 +55,7 @@ export function useRowWindow(options: RowWindowOptions): RowWindow {
   onBeforeUnmount(() => resizes?.disconnect())
   // Another commit's files: the heading over them, and how far the browser lets the scroller stay scrolled, may change.
   watch(options.count, measure, { flush: 'post' })
+  if (options.above) watch(options.above, measure, { flush: 'post' })
 
   const rows = computed(() => {
     const count = options.count()

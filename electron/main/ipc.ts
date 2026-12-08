@@ -6,14 +6,19 @@ import type {
   CheckoutOptions,
   CheckoutTarget,
   CloneRequest,
+  CommitIdentity,
+  CommitRequest,
   CompareSide,
   CreateBranchRequest,
   DeleteBranchRequest,
   ListedBranch,
   MergeRequest,
   MergeResolution,
+  RunRequest,
+  StagingGroup,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
+import { COMMIT_HASH } from './git/GitCliDataSource'
 import type { UpdateChecks } from './updates'
 
 /** The part of ipcMain the handlers need, so they can be tested without Electron. */
@@ -56,7 +61,17 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.GetCommitFiles, (repoId, hash) => source.getCommitFiles(text(repoId), text(hash)))
   handle(IpcChannel.GetFileDiff, (repoId, hash, path) => source.getFileDiff(text(repoId), text(hash), text(path)))
   handle(IpcChannel.GetWorkingTreeFiles, (repoId) => source.getWorkingTreeFiles(text(repoId)))
-  handle(IpcChannel.GetWorkingTreeDiff, (repoId, path) => source.getWorkingTreeDiff(text(repoId), text(path)))
+  handle(IpcChannel.GetWorkingTreeDiff, (repoId, path, group) =>
+    source.getWorkingTreeDiff(text(repoId), text(path), stagingGroup(group)),
+  )
+  handle(IpcChannel.Stage, (repoId, paths) => source.stage(text(repoId), texts(paths)))
+  handle(IpcChannel.Unstage, (repoId, paths) => source.unstage(text(repoId), texts(paths)))
+  handle(IpcChannel.StageRun, (repoId, request) => source.stageRun(text(repoId), runRequest(request)))
+  handle(IpcChannel.UnstageRun, (repoId, request) => source.unstageRun(text(repoId), runRequest(request)))
+  handle(IpcChannel.GetCommitIdentity, (repoId) => source.getCommitIdentity(text(repoId)))
+  handle(IpcChannel.SetCommitIdentity, (repoId, identity) => source.setCommitIdentity(text(repoId), commitIdentity(identity)))
+  handle(IpcChannel.Commit, (repoId, request) => source.commit(text(repoId), commitRequest(request)))
+  handle(IpcChannel.PreviewAmend, (repoId) => source.previewAmend(text(repoId)))
   handle(IpcChannel.CompareFiles, (left, right) => source.compareFiles(compareSide(left), compareSide(right)))
   handle(IpcChannel.ChooseCompareFile, () => source.chooseCompareFile())
   handle(IpcChannel.ListBranchFiles, (repoId, branch) => source.listBranchFiles(text(repoId), text(branch)))
@@ -128,6 +143,66 @@ function cloneRequest(value: unknown): CloneRequest {
 function text(value: unknown): string {
   if (typeof value !== 'string') throw new Error(`Expected text, got ${typeof value}`)
   return value
+}
+
+/** A list of text: the paths to stage or unstage, which the source checks against what git lists. */
+function texts(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('Expected a list of paths')
+  return value.map(text)
+}
+
+function stagingGroup(value: unknown): StagingGroup {
+  if (value !== 'staged' && value !== 'unstaged') throw new Error('Expected "staged" or "unstaged"')
+  return value
+}
+
+/**
+ * Exactly a path, a hunk and where the run is in it, rebuilt from their checked fields so nothing else reaches the
+ * source; it checks that the hunk is in the diff now, and the run one of its runs.
+ */
+function runRequest(value: unknown): RunRequest {
+  const request = plainObject(value)
+  const hunk = plainObject(request?.['hunk'])
+  const run = plainObject(request?.['run'])
+  if (request === null || hunk === null || run === null) throw new Error('Expected a run of lines: { path, hunk, run }')
+  return {
+    path: text(request['path']),
+    hunk: { oldStart: lineNumber(hunk['oldStart']), newStart: lineNumber(hunk['newStart']), context: text(hunk['context']), lines: hunkLines(hunk['lines']) },
+    run: { start: lineNumber(run['start']), end: lineNumber(run['end']) },
+  }
+}
+
+function hunkLines(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('Expected a hunk’s lines')
+  return value.map(text)
+}
+
+/** A line number, or a place in a list of lines: a whole number, 0 or more. */
+function lineNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) throw new Error('Expected a whole number, 0 or more')
+  return value
+}
+
+/** Exactly a name and an email, as text; the source checks what they say. */
+function commitIdentity(value: unknown): CommitIdentity {
+  const identity = plainObject(value)
+  if (identity === null) throw new Error('Expected a name and an email: { name, email }')
+  return { name: text(identity['name']), email: text(identity['email']) }
+}
+
+/** Exactly a message and the branch it is for, as text, and the commit an amend is of when there is one. */
+function commitRequest(value: unknown): CommitRequest {
+  const request = plainObject(value)
+  if (request === null) throw new Error('Expected a commit: { message, branch, amend? }')
+  const made = { message: text(request['message']), branch: text(request['branch']) }
+  return request['amend'] === undefined ? made : { ...made, amend: commitHash(request['amend']) }
+}
+
+/** A commit's hash, as text: its presence alone makes a commit an amend, so it can't be empty, or anything but hex. */
+function commitHash(value: unknown): string {
+  const hash = text(value)
+  if (!COMMIT_HASH.test(hash)) throw new Error(`Not a commit hash: ${hash}`)
+  return hash
 }
 
 const NOT_A_CHECKOUT_TARGET = 'Expected a branch to check out: { local } or { remote }'

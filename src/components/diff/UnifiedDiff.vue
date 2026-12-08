@@ -1,10 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Hunk } from '@/types/git'
+import type { Hunk, LineRun } from '@/types/git'
 import { type UnifiedLine, toUnifiedLines } from '@/lib/diff'
+import type { PatchDirection } from '@/lib/partialStaging'
 import DiffLineText from './DiffLineText.vue'
+import RunToggle from './RunToggle.vue'
 
-const props = defineProps<{ hunks: Hunk[] }>()
+const props = withDefaults(
+  defineProps<{
+    hunks: Hunk[]
+    /** What each run's button does; null for none (a commit's diff, or a comparison). */
+    runAction?: PatchDirection | null
+    /** An operation is running: the buttons wait for it. */
+    busy?: boolean
+  }>(),
+  { runAction: null, busy: false },
+)
+
+const emit = defineEmits<{ moveRun: [hunkIndex: number, run: LineRun] }>()
 
 const lines = computed(() => toUnifiedLines(props.hunks))
 
@@ -23,16 +36,25 @@ const STYLE: Record<UnifiedLine['kind'], { row: string; sign: string; text: stri
     <div
       v-for="(line, i) in lines"
       :key="i"
-      class="grid min-h-5 grid-cols-[48px_48px_20px_minmax(0,1fr)]"
+      class="relative grid min-h-5 grid-cols-[48px_48px_20px_minmax(0,1fr)]"
       :class="STYLE[line.kind].row"
       :data-kind="line.kind"
     >
       <span class="pr-2 text-right text-gm-faint select-none">{{ line.oldNo ?? '' }}</span>
       <span class="pr-2 text-right text-gm-faint select-none">{{ line.newNo ?? '' }}</span>
       <span class="text-center select-none" :class="STYLE[line.kind].sign">{{ STYLE[line.kind].marker }}</span>
-      <span class="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]" :class="STYLE[line.kind].text"
+      <span
+        class="whitespace-pre-wrap [overflow-wrap:anywhere]"
+        :class="[STYLE[line.kind].text, line.run && runAction ? 'pr-[84px]' : 'pr-3']"
         ><DiffLineText :text="line.text"
       /></span>
+      <RunToggle
+        v-if="line.run && runAction"
+        :action="runAction"
+        :start="line.run"
+        :busy="busy"
+        @press="emit('moveRun', line.run.hunkIndex, line.run.run)"
+      />
     </div>
   </div>
 </template>

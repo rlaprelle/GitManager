@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Commit, WorkingTreeChange } from '@/types/git'
-import { changeMarks, entryName, isWorkingTreeChange, noUncommittedChanges, uncommittedLane } from '../workingTree'
+import { changeMarks, entryName, hasSecondLine, isWorkingTreeChange, noUncommittedChanges, statusLetter, uncommittedLane } from '../workingTree'
 
 const change = (fields: Partial<WorkingTreeChange>): WorkingTreeChange => ({
   path: 'a.txt',
@@ -8,6 +8,8 @@ const change = (fields: Partial<WorkingTreeChange>): WorkingTreeChange => ({
   kind: 'file',
   untracked: false,
   staged: 'none',
+  stagedHalf: null,
+  unstagedHalf: { status: 'M' },
   conflicted: false,
   ...fields,
 })
@@ -33,22 +35,39 @@ describe('entryName', () => {
   })
 })
 
+describe('hasSecondLine', () => {
+  it('is there for a folder, a rename or a mark, and not for a plain file at the top', () => {
+    expect(hasSecondLine({ path: 'README.md', status: 'M' })).toBe(false)
+    expect(hasSecondLine({ path: 'src/a.ts', status: 'M' })).toBe(true)
+    expect(hasSecondLine({ path: 'b.ts', status: 'R', oldPath: 'a.ts' })).toBe(true)
+    expect(hasSecondLine(change({ path: 'new.txt', untracked: true }))).toBe(true)
+  })
+})
+
+describe('statusLetter', () => {
+  it('is git’s ? for an untracked path, and the status otherwise', () => {
+    expect(statusLetter(change({ path: 'new.txt', status: 'A', untracked: true }))).toBe('?')
+    expect(statusLetter(change({ path: 'new.txt', status: 'A' }))).toBe('A')
+    expect(statusLetter({ path: 'a.ts', status: 'D' })).toBe('D')
+  })
+})
+
 describe('changeMarks', () => {
   it('says nothing about a commit’s file, or a change that is only in the working tree', () => {
     expect(changeMarks({ path: 'a.txt', status: 'M' })).toEqual([])
     expect(changeMarks(change({}))).toEqual([])
   })
 
-  it('says how much is staged', () => {
-    expect(changeMarks(change({ staged: 'all' }))).toEqual([{ label: 'staged', tone: 'staged' }])
+  it('says a change is partly staged, which puts it in both groups, and leaves the rest to its group', () => {
+    expect(changeMarks(change({ staged: 'all' }))).toEqual([])
     expect(changeMarks(change({ staged: 'part' }))).toEqual([{ label: 'partly staged', tone: 'staged' }])
   })
 
   it('puts a conflict first, and says what kind of path it is', () => {
     expect(changeMarks(change({ conflicted: true }))).toEqual([{ label: 'conflict', tone: 'conflict' }])
     expect(changeMarks(change({ untracked: true, kind: 'folder' }))).toEqual([{ label: 'untracked', tone: 'plain' }])
-    expect(changeMarks(change({ kind: 'submodule', staged: 'all' }))).toEqual([
-      { label: 'staged', tone: 'staged' },
+    expect(changeMarks(change({ kind: 'submodule', staged: 'part' }))).toEqual([
+      { label: 'partly staged', tone: 'staged' },
       { label: 'submodule', tone: 'plain' },
     ])
   })

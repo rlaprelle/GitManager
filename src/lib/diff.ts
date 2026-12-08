@@ -1,6 +1,14 @@
-import type { Hunk } from '@/types/git'
+import type { Hunk, LineRun } from '@/types/git'
+import { changeRuns, runLineNumber } from './partialStaging'
 
 export type LineKind = 'context' | 'add' | 'del'
+
+/** Where a run of changed lines starts, for its Stage or Unstage button: its hunk, the run, and the line it is known by. */
+export interface RunStart {
+  hunkIndex: number
+  run: LineRun
+  lineNo: number
+}
 
 export interface UnifiedLine {
   /** 'note' is git's "\ No newline at end of file": about the line before it, not a line of the file. */
@@ -8,6 +16,8 @@ export interface UnifiedLine {
   oldNo: number | null
   newNo: number | null
   text: string
+  /** On the first line of a run of changed lines. */
+  run?: RunStart
 }
 
 export type CellKind = 'context' | 'add' | 'del' | 'empty'
@@ -20,7 +30,8 @@ export interface SideCell {
 
 export type SideBySideRow =
   | { kind: 'separator'; label: string }
-  | { kind: 'line'; left: SideCell; right: SideCell }
+  /** `run`: on the first row of a run of changed lines. */
+  | { kind: 'line'; left: SideCell; right: SideCell; run?: RunStart }
 
 const EMPTY_CELL: SideCell = { no: null, text: '', kind: 'empty' }
 
@@ -95,10 +106,20 @@ export function toUnifiedLines(hunks: Hunk[]): UnifiedLine[] {
   return hunks.flatMap(unifiedLinesOfHunk)
 }
 
-function unifiedLinesOfHunk(hunk: Hunk): UnifiedLine[] {
+function unifiedLinesOfHunk(hunk: Hunk, hunkIndex: number): UnifiedLine[] {
   const header: UnifiedLine = { kind: 'hunk', oldNo: null, newNo: null, text: hunkHeader(hunk) }
   const cursor = cursorAt(hunk)
-  return [header, ...hunk.lines.map((line) => unifiedLine(line, cursor))]
+  const starts = new Map(runStartsOf(hunk, hunkIndex).map((start) => [start.run.start, start]))
+  return [header, ...hunk.lines.map((line, index) => withRun(unifiedLine(line, cursor), starts.get(index)))]
+}
+
+/** The hunk's runs, in order, each where it starts. */
+function runStartsOf(hunk: Hunk, hunkIndex: number): RunStart[] {
+  return changeRuns(hunk).map((run) => ({ hunkIndex, run, lineNo: runLineNumber(hunk, run) }))
+}
+
+function withRun<T extends object>(item: T, run: RunStart | undefined): T {
+  return run ? { ...item, run } : item
 }
 
 function unifiedLine(line: string, cursor: LineCursor): UnifiedLine {
@@ -115,8 +136,8 @@ function unifiedLine(line: string, cursor: LineCursor): UnifiedLine {
  */
 export function toSideBySideRows(hunks: Hunk[]): SideBySideRow[] {
   const showSeparators = hunks.length > 1 || hunks.some((h) => h.oldStart > 1 || h.newStart > 1)
-  return hunks.flatMap((hunk) => {
-    const rows = sideBySideRowsOfHunk(hunk)
+  return hunks.flatMap((hunk, hunkIndex) => {
+    const rows = sideBySideRowsOfHunk(hunk, hunkIndex)
     return showSeparators ? [separatorFor(hunk), ...rows] : rows
   })
 }
@@ -126,11 +147,17 @@ function separatorFor(hunk: Hunk): SideBySideRow {
   return { kind: 'separator', label: `⋯  from line ${hunk.newStart}${suffix}` }
 }
 
-function sideBySideRowsOfHunk(hunk: Hunk): SideBySideRow[] {
+/** Each block of changed rows is one of the hunk's runs, in the same order: a note splits neither. */
+function sideBySideRowsOfHunk(hunk: Hunk, hunkIndex: number): SideBySideRow[] {
   const cursor = cursorAt(hunk)
+  const starts = runStartsOf(hunk, hunkIndex)
   // Notes describe a line ending, not a line; two columns of text have nowhere to put them.
   const lines = hunk.lines.filter((line) => !isNote(line))
-  return runsOf(lines).flatMap((run) => (run.kind === 'context' ? [contextRow(run, cursor)] : changeRows(run, cursor)))
+  return runsOf(lines).flatMap((run) => {
+    if (run.kind === 'context') return [contextRow(run, cursor)]
+    const [first, ...rest] = changeRows(run, cursor)
+    return [withRun(first!, starts.shift()), ...rest]
+  })
 }
 
 function runsOf(lines: string[]): (ContextRun | ChangeRun)[] {

@@ -1,4 +1,5 @@
 import { pluralWord } from '../../../src/lib/format'
+import { divergedPushRefusal } from '../../../src/lib/remoteButtons'
 import type { BranchLists, CommitDetails, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
 // Parsers for the machine-readable git output GitCliDataSource asks for. Each documents the
@@ -311,10 +312,12 @@ export function parsePushPorcelain(stdout: string): PushedRef[] {
 /**
  * How a branch stood with the remote branch it was pushed onto, before the push:
  * - `tracked`: it tracks that branch, which is there to pull from;
+ * - `diverged`: it tracks that branch, and each had commits the other lacked as of the last fetch (as an amend of a
+ *   pushed commit leaves them);
  * - `thought-deleted`: it tracks that branch, which had gone from here as of the last fetch;
  * - `untracked`: it tracked nothing, and this push would have made it track that branch.
  */
-export type PushedOnto = 'tracked' | 'thought-deleted' | 'untracked'
+export type PushedOnto = 'tracked' | 'diverged' | 'thought-deleted' | 'untracked'
 
 /** A push the remote may refuse: the branch, the remote branch as the status bar names it, and how the two stood. */
 export interface RefusablePush {
@@ -343,6 +346,8 @@ function remoteHasMore({ branch, upstream, onto }: RefusablePush): string {
   switch (onto) {
     case 'tracked':
       return `${upstream} has commits that ${branch} doesn’t have. Pull them first, then push again.`
+    case 'diverged':
+      return divergedPushRefusal(branch, upstream)
     case 'thought-deleted':
       return `${upstream} is on the remote again, with commits that ${branch} doesn’t have. Fetch, pull them, then push again.`
     case 'untracked':

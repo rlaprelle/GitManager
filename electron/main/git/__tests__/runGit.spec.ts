@@ -27,26 +27,34 @@ describe('runGit stopping a command', () => {
     // A background sleep inherits git's output and outlives git: what a process that escaped
     // taskkill /T does. Killing git alone makes that happen on every platform.
     const STILL_RUNNING = ['-c', 'alias.hold=!(sleep 30 &); sleep 30', 'hold']
-    // Its last word, `finished`, says git is about to exit.
-    const FINISHES_LEAVING_OUTPUT_HELD = ['-c', 'alias.leave=!(sleep 30 &); echo finished >&2', 'leave']
-    const FAILS_LEAVING_OUTPUT_HELD = ['-c', 'alias.fail=!(sleep 30 &); echo "fatal: it went wrong" >&2; echo finished >&2; exit 3', 'fail']
+    const FINISHES_LEAVING_OUTPUT_HELD = ['-c', 'alias.leave=!(sleep 30 &)', 'leave']
+    const FAILS_LEAVING_OUTPUT_HELD = ['-c', 'alias.fail=!(sleep 30 &); echo "fatal: it went wrong" >&2; exit 3', 'fail']
     const stopGitOnly: Stopping = { stop: (child) => void child.kill(), exitWaitMs: 5_000 }
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    // Git exits in milliseconds, but a busy machine can take seconds to tear down Git for Windows' sh and git.
+    const EXIT_WAIT_MS = 20_000
 
     /**
-     * Starts git, and aborts once it has said `finished` and had time to exit (a fixed wait from the start
-     * would be too short on a busy machine). Says whether git had exited when the stop came, since the test
-     * means nothing if it hadn't.
+     * Starts git, and aborts once git itself has exited (no fixed wait is long enough on a busy machine),
+     * failing if it hasn't within EXIT_WAIT_MS.
+     * Says whether git had exited when the stop came, since the test means nothing if it hadn't.
      */
     async function abortOnceFinished(args: string[]): Promise<{ running: Promise<string>; hadExited: boolean; aborted: number }> {
       const stop = new AbortController()
       let hadExited = false
-      const stopping: Stopping = { stop: (child) => void (hadExited = child.exitCode !== null || child.signalCode !== null), exitWaitMs: 300 }
-      let heard = ''
-      const running = runGit(tmpdir(), args, { signal: stop.signal, onStderr: (chunk) => (heard += chunk) }, stopping)
+      let exited: Promise<unknown> = Promise.resolve()
+      const stopping: Stopping = {
+        stop: (child) => void (hadExited = child.exitCode !== null || child.signalCode !== null),
+        exitWaitMs: 300,
+        started: (child) => (exited = new Promise((resolve) => child.once('exit', resolve))),
+      }
+      const running = runGit(tmpdir(), args, { signal: stop.signal }, stopping)
       running.catch(() => {})
-      await vi.waitFor(() => expect(heard).toContain('finished'), { timeout: 30_000, interval: 50 })
-      await wait(500)
+      let giveUp: ReturnType<typeof setTimeout> | undefined
+      const outOfTime = new Promise<'out of time'>((resolve) => (giveUp = setTimeout(() => resolve('out of time'), EXIT_WAIT_MS)))
+      const first = await Promise.race([exited.then(() => 'exited' as const), outOfTime])
+      clearTimeout(giveUp)
+      expect(first, `git exited within ${EXIT_WAIT_MS} ms`).toBe('exited')
       const aborted = Date.now()
       stop.abort()
       return { running, hadExited, aborted }
@@ -171,5 +179,17 @@ describe('runGit when git says more than it may', () => {
     const diff = await runGit(folder, LARGE_DIFF, { okExitCodes: [1] })
     expect(diff).toContain('+++ b/large.txt')
     expect(Buffer.byteLength(diff)).toBeGreaterThan(LIMIT)
+  }, 20_000)
+})
+
+describe('runGit writing git’s input', () => {
+  it('hands git its input and closes it, so a command reading to the end finishes', async () => {
+    const hash = await runGit(tmpdir(), ['hash-object', '--stdin'], { input: 'hello\n' })
+    expect(hash.trim()).toBe('ce013625030ba8dba906f756967f9e9ca394464a')
+  }, 20_000)
+
+  it('settles with git’s own result when git exits without reading its input', async () => {
+    // Far more than a pipe holds, so the write is still going when git has gone.
+    expect(await runGit(tmpdir(), ['--version'], { input: 'x'.repeat(16 * 1024 * 1024) })).toMatch(/^git version /)
   }, 20_000)
 })

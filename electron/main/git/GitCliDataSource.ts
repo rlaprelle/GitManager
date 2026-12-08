@@ -33,12 +33,15 @@ import type {
   BranchLists,
   Branches,
   CheckoutOptions,
+  AmendPreview,
   CheckoutResult,
   CheckoutTarget,
   CloneProgress,
   CloneRequest,
   CommitDetails,
+  CommitIdentity,
   CommitLocation,
+  CommitRequest,
   CompareSide,
   ConflictFile,
   CreateBranchRequest,
@@ -47,23 +50,30 @@ import type {
   FileChange,
   HistoryPage,
   Hunk,
+  IdentityCheck,
   ListedBranch,
+  LocalBranch,
   MergePreview,
   MergeRequest,
   MergeResolution,
   OperationResult,
   PickedFile,
   Repository,
+  RunRequest,
+  StagingGroup,
   UnfinishedOperation,
   FileDiff,
   WorkingTreeChange,
 } from '../../../src/types/git'
 import { cloneInto, planClone } from './cloneInto'
+import { commitIdentity, commitStaged, previewAmend, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
+import { applyRun } from './partialStaging'
+import { stagePaths, unstagePaths } from './staging'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
   BRANCH_FORMAT,
@@ -136,7 +146,7 @@ const BRANCH_LABELS_ONLY = BRANCH_REFS.map((prefix) => `--decorate-refs=${prefix
 const HISTORY_REVISIONS = ['HEAD', '--branches', '--remotes', '--date-order']
 
 /** Full or abbreviated commit hash. Checked so a "hash" can never be read as a git option. */
-const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
+export const COMMIT_HASH = /^[0-9a-f]{4,64}$/i
 
 /**
  * Reads repositories with the user's installed git; switches, creates and deletes branches, fetches,
@@ -325,9 +335,45 @@ export class GitCliDataSource implements GitDataSource {
     return readWorkingTree(await this.folderOf(repoId))
   }
 
-  /** See `workingTree.ts`: the path must be one git lists as changed, so nothing else reaches git. */
-  async getWorkingTreeDiff(repoId: string, path: string): Promise<FileDiff> {
-    return workingTreeDiff(await this.folderOf(repoId), path, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  /** See `workingTree.ts`: the path must be one git lists with that half, so nothing else reaches git. */
+  async getWorkingTreeDiff(repoId: string, path: string, group: StagingGroup): Promise<FileDiff> {
+    return workingTreeDiff(await this.folderOf(repoId), path, group, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  /** See `staging.ts`: every path must be one git lists with changes not staged. */
+  async stage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return stagePaths(await this.folderOf(repoId), paths)
+  }
+
+  async unstage(repoId: string, paths: string[]): Promise<OperationResult> {
+    return unstagePaths(await this.folderOf(repoId), paths)
+  }
+
+  /** See `partialStaging.ts`: the hunk must be in the diff git gives now, read afresh. */
+  async stageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return applyRun(await this.folderOf(repoId), request, 'unstaged', this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  async unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return applyRun(await this.folderOf(repoId), request, 'staged', this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
+    return commitIdentity(await this.folderOf(repoId))
+  }
+
+  async setCommitIdentity(repoId: string, identity: CommitIdentity): Promise<OperationResult> {
+    return saveCommitIdentity(await this.folderOf(repoId), identity)
+  }
+
+  /** See `commit.ts`: git's own commit, hooks and signing as the user's config says. */
+  async commit(repoId: string, request: CommitRequest): Promise<OperationResult> {
+    return commitStaged(await this.folderOf(repoId), request)
+  }
+
+  /** See `commit.ts`: HEAD's commit, its message, and the remote branches that have it. */
+  async previewAmend(repoId: string): Promise<AmendPreview> {
+    return previewAmend(await this.folderOf(repoId))
   }
 
   /** See `compareSides.ts`: each side is put on disk (a branch's version as a temporary copy), then diffed. */
@@ -450,13 +496,14 @@ export class GitCliDataSource implements GitDataSource {
    */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const folder = await this.folderOf(repoId)
-    if (!hasBranchNamed((await this.branchesAt(folder)).local, branch)) throw new GitError(`Unknown branch: ${branch}`)
+    const listed = (await this.branchesAt(folder)).local.find((local) => local.name === branch)
+    if (!listed) throw new GitError(`Unknown branch: ${branch}`)
     const upstream = await upstreamOf(folder, branch)
     if (!upstream) return pushForTheFirstTime(folder, branch)
 
     const pushing = await commitsToPush(folder, branch, upstream)
     const refspec = `${localBranchRef(branch)}:${upstream.remoteRef}`
-    const onto = upstream.gone ? 'thought-deleted' : 'tracked'
+    const onto = pushedOnto(upstream, listed)
     const pushed = await pushRef(folder, { remote: upstream.remote, refspec, branch, upstreamName: upstream.name, onto })
     // The remote says whether the branch was made: one that had gone here may be back there since the last fetch.
     if (upstream.gone && pushed.flag === PUSH_FLAG.created) return { message: recreatedMessage(branch, upstream.name) }
@@ -729,6 +776,15 @@ async function pushForTheFirstTime(folder: string, branch: string): Promise<Oper
   // The remote says whether it made the branch: it may have had one of this name all along.
   const created = pushed.flag === PUSH_FLAG.created
   return { message: created ? firstPushMessage(branch, remote) : nowTrackingMessage(branch, upstreamName) }
+}
+
+/**
+ * How the branch stood with its upstream before the push, as the branch list read it. A branch ahead and behind had
+ * diverged as of the last fetch, as amending a pushed commit leaves it: the remote will refuse a plain push.
+ */
+function pushedOnto(upstream: Upstream, listed: LocalBranch): PushedOnto {
+  if (upstream.gone) return 'thought-deleted'
+  return listed.ahead > 0 && listed.behind > 0 ? 'diverged' : 'tracked'
 }
 
 /** Commits the push will send. A deleted upstream is pushed again, so count what the remote has on no branch. */

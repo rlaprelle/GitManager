@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { FileChange, WorkingTreeChange } from '@/types/git'
+import type { FileChange } from '@/types/git'
 import { UNMEASURED_ROWS } from '@/lib/rowWindow'
 import ChangedFileList from '../ChangedFileList.vue'
 
@@ -138,38 +138,11 @@ describe('ChangedFileList', () => {
     })
   })
 
-  describe('showing uncommitted changes', () => {
-    const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false } as const
-    const CHANGES: WorkingTreeChange[] = [
-      { ...plain, path: 'src/cart/CartDrawer.tsx', status: 'M', staged: 'part' },
-      { ...plain, path: 'README.md', status: 'M', staged: 'all' },
-      { ...plain, path: 'src/merge.ts', status: 'M', conflicted: true },
-      { ...plain, path: 'docs/checkout/', status: 'A', kind: 'folder', untracked: true },
-      { ...plain, path: '.env.example', status: 'A', untracked: true },
-      { ...plain, path: 'vendor/tokens', status: 'M', kind: 'submodule' },
-    ]
-
-    it('marks each change under its name: staged, partly staged, a conflict, untracked or a submodule', () => {
-      const wrapper = mountList(0, { files: CHANGES })
-      const marks = rows(wrapper).map((row) => row.findAll('[data-testid="change-mark"]').map((mark) => mark.text()))
-      expect(marks).toEqual([['partly staged'], ['staged'], ['conflict'], ['untracked'], ['untracked'], ['submodule']])
-      wrapper.unmount()
-    })
-
-    it('shows git’s ? for an untracked path, and names a folder with its slash', () => {
-      const wrapper = mountList(0, { files: CHANGES })
-      const [, , , folder, file] = rows(wrapper)
-      expect(folder!.text()).toMatch(/^\?\s*checkout\/\s*docs\/\s*untracked$/)
-      expect(file!.text()).toMatch(/^\?\s*\.env\.example\s*untracked$/)
-      wrapper.unmount()
-    })
-
-    it('gives a file at the top of the repository a second line for its marks, and none without', () => {
-      const wrapper = mountList(0, { files: [CHANGES[1]!, { path: 'NOTES.md', status: 'M' }] })
-      const [staged, commitFile] = rows(wrapper)
-      expect(staged!.classes()).toContain('items-start')
-      expect(commitFile!.classes()).toContain('items-center')
-      wrapper.unmount()
-    })
+  it('centres the name of a file at the top of the repository, which has no second line', () => {
+    const wrapper = mountList(0, { files: [{ path: 'src/a.ts', status: 'M' }, { path: 'NOTES.md', status: 'M' }] })
+    const [inFolder, atTop] = rows(wrapper)
+    expect(inFolder!.classes()).toContain('items-start')
+    expect(atTop!.classes()).toContain('items-center')
+    wrapper.unmount()
   })
 })

@@ -1,4 +1,4 @@
-import type { Branches } from '@/types/git'
+import type { Branches, LocalBranch } from '@/types/git'
 import { type Tracking, type Untracked, trackingOf, usualRemoteOf } from './tracking'
 
 // Whether Fetch, Pull and Push can work in a repository, and why not when one can't. The header's
@@ -27,6 +27,25 @@ export const NO_REMOTE = 'This repository has no remote'
 export const NO_BRANCH_CHECKED_OUT = 'No branch is checked out'
 /** A branch that tracks nothing goes to origin, or to the only remote: with several and no origin, there is no telling which. */
 export const NO_USUAL_REMOTE = 'No remote is called origin, so there is nowhere to push it'
+
+/** How a branch whose remote branch has a commit it no longer has gets there: Git Manager can't force push until #76. */
+export const FORCE_PUSH_IN_TERMINAL = 'a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal'
+
+/**
+ * Push's note for a branch that has diverged from its upstream: the upstream refuses a plain push. After amending a
+ * commit it already had, that is expected, and the way on is a force push.
+ */
+export function divergedPushNote(branch: string, upstream: string): string {
+  return `${branch} and ${upstream} have diverged, so a plain push will be refused. If that is from amending a pushed commit, the push needs ${FORCE_PUSH_IN_TERMINAL}`
+}
+
+/**
+ * Why pushing a branch that had diverged from its upstream failed: what the note above foretold. Pulling is the way
+ * on only when the upstream has commits of its own: after an amend it would merge the replaced commit back in.
+ */
+export function divergedPushRefusal(branch: string, upstream: string): string {
+  return `${branch} and ${upstream} have diverged, so the push was refused. If that is from amending a pushed commit, the push needs ${FORCE_PUSH_IN_TERMINAL}; otherwise pull ${upstream}’s commits first, then push again.`
+}
 
 /** What is said of a branch whose upstream has gone, wherever Pull is refused for it. */
 export function upstreamDeletedReason(upstream: string): string {
@@ -66,9 +85,11 @@ export function nothingToPull(branch: string, untracked: Untracked): string {
 /**
  * Push for a branch. It is unavailable only when a branch that tracks nothing has no remote to go to;
  * otherwise its note is what the push will do beyond sending commits (make a branch on the remote, or
- * start tracking one), and there is none for an ordinary push to the branch it tracks.
+ * start tracking one), or why a plain push will be refused (the branch has diverged), and there is none
+ * for an ordinary push to the branch it tracks.
  */
-function pushButton(branch: string, tracking: Tracking, remotes: string[]): ButtonState {
+function pushButton(local: LocalBranch, tracking: Tracking, remotes: string[]): ButtonState {
+  const branch = local.name
   switch (tracking.kind) {
     case 'no-remote':
       return unavailable(NO_REMOTE)
@@ -82,7 +103,7 @@ function pushButton(branch: string, tracking: Tracking, remotes: string[]): Butt
       return availableTo(`Push will create ${tracking.upstream} again`)
     case 'usual':
     case 'other':
-      return AVAILABLE
+      return local.ahead > 0 && local.behind > 0 ? availableTo(divergedPushNote(branch, tracking.upstream)) : AVAILABLE
   }
 }
 
@@ -101,7 +122,7 @@ export function remoteButtonsFor(branches: Branches, currentBranch: string | nul
   return {
     fetch,
     pull: unless(whyNoPull(local.name, tracking)),
-    push: pushButton(local.name, tracking, branches.remotes),
+    push: pushButton(local, tracking, branches.remotes),
   }
 }
 

@@ -83,13 +83,21 @@ async function start(env: Record<string, string> = {}): Promise<void> {
  * Starts the built app with this environment, and records it in case the test fails. Its window stays off
  * screen (GIT_MANAGER_HIDDEN_WINDOW), so a run neither flashes windows nor takes what the developer types,
  * unless the environment says otherwise: GIT_MANAGER_HIDDEN_WINDOW=0 shows it, to watch a test.
+ *
+ * The test's data folder (GIT_MANAGER_USER_DATA, which the app's own code adopts) is also Chromium's from the
+ * process's first moment (--user-data-dir): before the app's code runs, Electron's folder would otherwise be
+ * %APPDATA%\Electron, which every launch on the machine shares, whichever worktree or suite it comes from.
  */
 export async function open(env: Record<string, string>): Promise<void> {
-  const settings = { GIT_MANAGER_HIDDEN_WINDOW: '1', ...env }
-  app = await electron.launch({ args: ['.'], env: settings })
+  const settings: Record<string, string> = { GIT_MANAGER_HIDDEN_WINDOW: '1', ...env }
+  const folder = settings.GIT_MANAGER_USER_DATA
+  if (!folder) throw new Error('open() needs GIT_MANAGER_USER_DATA: every launch gets a data folder of its own')
+  app = await electron.launch({ args: [`--user-data-dir=${folder}`, HAS_A_MOUSE, '.'], env: settings })
   await evidence.record(app)
   window = await app.firstWindow()
   if (settings.GIT_MANAGER_HIDDEN_WINDOW === '1') await behaveAsFocused(window)
+  const hasAMouse = await window.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches)
+  if (!hasAMouse) throw new Error(`The page says it has no mouse, despite ${HAS_A_MOUSE}: hovering won't show what it should`)
 }
 
 /**
@@ -102,6 +110,17 @@ async function behaveAsFocused(page: Page): Promise<void> {
   const session = await page.context().newCDPSession(page)
   await session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
 }
+
+/**
+ * The page says it has a mouse, whatever the machine has. Chromium answers `(hover: hover)` and `(pointer: fine)`
+ * from the pointing devices Windows lists, and Tailwind's `hover:` variants only apply under `(hover: hover)`, so on
+ * a machine with no mouse connected a test that hovers to show a button (a changed file's Stage) would never see
+ * it. The tests drive the app as a mouse user does. This is Blink's own setting, read by the renderer: CDP's
+ * `Emulation.setEmulatedMedia` takes these features without error and changes nothing. The numbers are Blink's
+ * enums: hover 2 = `hover`, pointer 4 = `fine` (the available types are bit sets of the same values). The browser
+ * suite needs nothing: Playwright's headless Chromium always says it has a mouse.
+ */
+const HAS_A_MOUSE = '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4'
 
 /** Closes the app if it is open, first putting aside what a failed test would want to keep of it. */
 export async function closeApp(): Promise<void> {

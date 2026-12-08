@@ -5,10 +5,15 @@ import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { DiffMode } from '@/composables/useGitManager'
 import { DIFF_TOO_LARGE, type DiffSize, LONG_LINE_CHARS } from '@/lib/largeDiff'
 import type { FileDiff, Hunk, WorkingTreeChange } from '@/types/git'
+import type { PatchDirection } from '@/lib/partialStaging'
 import { sampleHistoryPage } from '@/services/MockGitDataSource'
 import PaneDivider from '../../PaneDivider.vue'
 import DiffModeToggle from '../DiffModeToggle.vue'
-import DiffPanel from '../DiffPanel.vue'
+import { stagingRows } from '@/lib/staging'
+import ChangedFileList from '../ChangedFileList.vue'
+import CommitComposer from '../CommitComposer.vue'
+import DiffPanel, { type UncommittedView } from '../DiffPanel.vue'
+import StagingFileList from '../StagingFileList.vue'
 import SideBySideDiff from '../SideBySideDiff.vue'
 import UnifiedDiff from '../UnifiedDiff.vue'
 import type { CompareView } from '../ComparePathInputs.vue'
@@ -86,6 +91,11 @@ describe('DiffPanel in commit mode', () => {
     expect(wrapper.get('[data-testid="commit-hash"]').text()).toBe('9f3a1c2')
     expect(wrapper.text()).toContain('2 files changed')
     expect(wrapper.text()).toContain('ReservationExpiryJob.java')
+  })
+
+  it('has no Stage or Unstage buttons on a commit’s lines', () => {
+    expect(mountPanel().find('[data-testid="run-toggle"]').exists()).toBe(false)
+    expect(mountPanel({ diffMode: 'simple' }).find('[data-testid="run-toggle"]').exists()).toBe(false)
   })
 
   it('shows the git diff with a hunk header and added lines', () => {
@@ -348,6 +358,16 @@ describe('DiffPanel heading a commit with its details', () => {
     expect(panel.emitted('copyHash')).toEqual([[expiryCommit.hash]])
   })
 
+  it('offers Amend… only for the checked-out branch’s last commit, and passes it on', async () => {
+    const panel = await mountWithDetails()
+    expect(panel.find('[data-testid="amend-commit"]').exists()).toBe(false)
+    await panel.setProps({ commitAmend: { available: true, note: null } })
+    await panel.get('[data-testid="amend-commit"]').trigger('click')
+    expect(panel.emitted('amendLastCommit')).toEqual([[]])
+    await panel.setProps({ busy: true })
+    expect(panel.get('[data-testid="amend-commit"]').attributes('disabled')).toBeDefined()
+  })
+
   it('keeps Compare two files… beside the details', async () => {
     const panel = await mountWithDetails()
     const header = panel.get('[data-testid="commit-details"]').element.parentElement!
@@ -406,22 +426,40 @@ describe('DiffPanel with a very long line', () => {
 })
 
 describe('DiffPanel showing uncommitted changes', () => {
-  const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false } as const
-  const FILES: WorkingTreeChange[] = [
-    { ...plain, path: 'src/cart/CartDrawer.tsx', status: 'M', staged: 'part' },
-    { ...plain, path: 'docs/checkout/', status: 'A', kind: 'folder', untracked: true },
-    { ...plain, path: 'vendor/tokens', status: 'M', kind: 'submodule' },
-    { ...plain, path: '.env.example', status: 'A', untracked: true },
+  const plain = { kind: 'file', untracked: false, staged: 'none', conflicted: false, stagedHalf: null } as const
+  const CHANGES: WorkingTreeChange[] = [
+    { ...plain, path: 'src/cart/CartDrawer.tsx', status: 'M', staged: 'part', stagedHalf: { status: 'M' }, unstagedHalf: { status: 'M' } },
+    { ...plain, path: 'docs/checkout/', status: 'A', kind: 'folder', untracked: true, unstagedHalf: { status: 'A' } },
+    { ...plain, path: 'vendor/tokens', status: 'M', kind: 'submodule', unstagedHalf: { status: 'M' } },
+    { ...plain, path: '.env.example', status: 'A', untracked: true, unstagedHalf: { status: 'A' } },
+    { ...plain, path: 'README.md', status: 'M', unstagedHalf: { status: 'M' } },
   ]
+  /** Staged CartDrawer.tsx, then not staged: CartDrawer.tsx, the folder, the submodule, .env.example, README.md. */
+  const ROWS = stagingRows(CHANGES)
   const HUNKS: Hunk[] = [{ oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b'] }]
+  const VIEW: UncommittedView = {
+    draft: { summary: 'Show the empty cart', description: '' },
+    button: { label: 'Commit 1 file to develop', state: { available: true, note: null } },
+    failure: null,
+    committing: false,
+    busy: false,
+    canStage: true,
+    canCommit: true,
+    amend: { toggle: { available: true, note: null }, on: false, warning: null, rewordOnly: false },
+  }
 
-  function mountUncommitted(selectedFileIndex: number, fileDiff: FileDiff, more: { diffMode?: DiffMode; compareOpen?: boolean } = {}) {
+  function mountUncommitted(
+    selectedFileIndex: number,
+    fileDiff: FileDiff,
+    more: { diffMode?: DiffMode; compareOpen?: boolean; view?: Partial<UncommittedView>; runAction?: PatchDirection | null } = {},
+  ) {
     return mount(DiffPanel, {
       props: {
         commit: undefined,
-        uncommitted: { count: FILES.length, head: 'develop' },
+        uncommitted: { ...VIEW, ...more.view },
+        runAction: more.runAction ?? null,
         fileDiff,
-        files: FILES,
+        files: ROWS,
         filesLoading: false,
         diffLoading: false,
         selectedFileIndex,
@@ -435,26 +473,64 @@ describe('DiffPanel showing uncommitted changes', () => {
     })
   }
 
-  it('heads them as uncommitted changes on the checked-out branch, with no hash, author or parents', () => {
+  it('heads them with the commit message being written, and lists them in two groups, with no hash, author or parents', () => {
     const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS })
-    const header = wrapper.get('[data-testid="uncommitted-details"]')
+    const header = wrapper.findComponent(CommitComposer)
+    expect(header.props()).toMatchObject({ draft: VIEW.draft, button: VIEW.button, failure: null, committing: false, busy: false, amend: VIEW.amend })
     expect(header.get('h2').text()).toBe('Uncommitted changes')
-    expect(header.text()).toContain('4 files changed on develop since its last commit')
+    expect(wrapper.findComponent(StagingFileList).props()).toMatchObject({ rows: ROWS, selectedIndex: 0, busy: false, canStage: true })
+    expect(wrapper.findComponent(ChangedFileList).exists()).toBe(false)
     expect(wrapper.find('[data-testid="commit-details"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="commit-hash"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('No commits yet')
     expect(wrapper.findComponent(UnifiedDiff).props('hunks')).toEqual(HUNKS)
   })
 
-  it('labels the simple diff’s columns as the last commit’s version and the working tree’s', () => {
-    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
-    expect(wrapper.findComponent(SideBySideDiff).props()).toMatchObject({ leftLabel: 'CartDrawer.tsx @ HEAD', rightLabel: 'CartDrawer.tsx (working tree)' })
-    const added = mountUncommitted(3, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
-    expect(added.findComponent(SideBySideDiff).props('leftLabel')).toBe('(new file)')
+  it('passes on what is done with the groups and the message', async () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { view: { failure: 'The pre-commit hook refused the commit:\nno' } })
+    const list = wrapper.findComponent(StagingFileList)
+    list.vm.$emit('toggle', 2)
+    list.vm.$emit('stageAll')
+    list.vm.$emit('unstageAll')
+    list.vm.$emit('select', 3)
+    list.vm.$emit('move', 4)
+    const composer = wrapper.findComponent(CommitComposer)
+    composer.vm.$emit('draft', { summary: 'Fix', description: '' })
+    composer.vm.$emit('commit')
+    composer.vm.$emit('dismissFailure')
+    composer.vm.$emit('amend', true)
+    expect(wrapper.emitted('toggleStaging')).toEqual([[2]])
+    expect(wrapper.emitted('stageAll')).toEqual([[]])
+    expect(wrapper.emitted('unstageAll')).toEqual([[]])
+    expect(wrapper.emitted('selectFile')).toEqual([[3]])
+    expect(wrapper.emitted('moveToFile')).toEqual([[4]])
+    expect(wrapper.emitted('commitDraft')).toEqual([[{ summary: 'Fix', description: '' }]])
+    expect(wrapper.emitted('commit')).toEqual([[]])
+    expect(wrapper.emitted('dismissCommitFailure')).toEqual([[]])
+    expect(wrapper.emitted('setAmend')).toEqual([[true]])
+  })
+
+  it('only shows the changes where the host offers no committing or staging', () => {
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { view: { canCommit: false, canStage: false } })
+    expect(wrapper.findComponent(CommitComposer).exists()).toBe(false)
+    expect(wrapper.get('h2[data-testid="uncommitted-details"]').text()).toBe('Uncommitted changes')
+    expect(wrapper.findComponent(StagingFileList).props('canStage')).toBe(false)
+  })
+
+  it('labels the simple diff’s columns by the half shown: the last commit, what is staged, the working tree', () => {
+    const labels = (index: number) => {
+      const panel = mountUncommitted(index, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
+      const { leftLabel, rightLabel } = panel.findComponent(SideBySideDiff).props()
+      return [leftLabel, rightLabel]
+    }
+    expect(labels(0)).toEqual(['CartDrawer.tsx @ HEAD', 'CartDrawer.tsx (staged)'])
+    expect(labels(1)).toEqual(['CartDrawer.tsx (staged)', 'CartDrawer.tsx (working tree)'])
+    expect(labels(5)).toEqual(['README.md @ HEAD', 'README.md (working tree)'])
+    expect(labels(4)[0]).toBe('(new file)')
   })
 
   it('lists an untracked folder’s files, and counts the rest, in place of a diff', () => {
-    const wrapper = mountUncommitted(1, { kind: 'folder', files: ['docs/checkout/flow.md', 'docs/checkout/img/cart.png'], more: 1200 })
+    const wrapper = mountUncommitted(2, { kind: 'folder', files: ['docs/checkout/flow.md', 'docs/checkout/img/cart.png'], more: 1200 })
     const folder = wrapper.get('[data-testid="untracked-folder"]')
     expect(folder.findAll('li').map((item) => item.text())).toEqual(['docs/checkout/flow.md', 'docs/checkout/img/cart.png'])
     expect(folder.text()).toContain('holding 1,202 files')
@@ -466,17 +542,17 @@ describe('DiffPanel showing uncommitted changes', () => {
   it('shows a submodule’s commit before and now, and whether its own files changed', () => {
     const before = 'a'.repeat(40)
     const now = 'b'.repeat(40)
-    const moved = mountUncommitted(2, { kind: 'submodule', from: before, to: now, changesInside: true })
+    const moved = mountUncommitted(3, { kind: 'submodule', from: before, to: now, changesInside: true })
     expect(moved.get('[data-testid="submodule-from"]').text()).toBe('aaaaaaa')
     expect(moved.get('[data-testid="submodule-from"]').attributes('title')).toBe(before)
     expect(moved.get('[data-testid="submodule-to"]').text()).toBe('bbbbbbb')
     expect(moved.text()).toContain('Have uncommitted changes')
 
-    const added = mountUncommitted(2, { kind: 'submodule', from: null, to: now, changesInside: false })
+    const added = mountUncommitted(3, { kind: 'submodule', from: null, to: now, changesInside: false })
     expect(added.get('[data-testid="submodule-from"]').text()).toBe('Not there: added since')
     expect(added.get('[data-testid="submodule-from"]').attributes('title')).toBeUndefined()
     expect(added.text()).toContain('No changes')
-    const removed = mountUncommitted(2, { kind: 'submodule', from: before, to: null, changesInside: false })
+    const removed = mountUncommitted(3, { kind: 'submodule', from: before, to: null, changesInside: false })
     expect(removed.get('[data-testid="submodule-to"]').text()).toBe('Not there: removed since')
   })
 
@@ -484,6 +560,63 @@ describe('DiffPanel showing uncommitted changes', () => {
     const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { compareOpen: true, diffMode: 'simple' })
     expect(wrapper.text()).toContain('Back to uncommitted changes')
     expect(wrapper.find('[data-testid="untracked-folder"]').exists()).toBe(false)
+  })
+
+  describe('a Stage or Unstage button for each run of changed lines', () => {
+    /** Two runs in one hunk (a removal and an addition, then an addition alone), and a second hunk with one. */
+    const RUNS: Hunk[] = [
+      { oldStart: 3, newStart: 3, context: '', lines: [' keep', '-old', '+new', ' between', '+added', ' tail'] },
+      { oldStart: 40, newStart: 41, context: '', lines: [' x', '-gone', ' y'] },
+    ]
+    const toggles = (wrapper: ReturnType<typeof mountUncommitted>) =>
+      wrapper.findAll('[data-testid="run-toggle"]').map((button) => [button.text(), button.attributes('aria-label')])
+
+    it('puts one on the first line of each run in the git diff, named by the line it starts at', () => {
+      const wrapper = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage' })
+      expect(toggles(wrapper)).toEqual([
+        ['Stage', 'Stage the block at line 4'],
+        ['Stage', 'Stage the block at line 6'],
+        ['Stage', 'Stage the block at line 41'],
+      ])
+      const first = wrapper.get('[data-testid="run-toggle"]')
+      expect(first.attributes('title')).toBe('Stage the block at line 4')
+      expect(first.element.parentElement!.textContent).toContain('old')
+    })
+
+    it('puts one on the first row of each run in the simple diff, the same runs', () => {
+      const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: RUNS }, { runAction: 'unstage', diffMode: 'simple' })
+      expect(toggles(wrapper)).toEqual([
+        ['Unstage', 'Unstage the block at line 4'],
+        ['Unstage', 'Unstage the block at line 6'],
+        ['Unstage', 'Unstage the block at line 41'],
+      ])
+    })
+
+    it('passes on which run was pressed, by its hunk and its lines, from either view', async () => {
+      const git = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage' })
+      await git.findAll('[data-testid="run-toggle"]')[1]!.trigger('click')
+      await git.findAll('[data-testid="run-toggle"]')[2]!.trigger('click')
+      expect(git.emitted('moveRun')).toEqual([
+        [0, { start: 4, end: 5 }],
+        [1, { start: 1, end: 2 }],
+      ])
+      const simple = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', diffMode: 'simple' })
+      await simple.get('[data-testid="run-toggle"]').trigger('click')
+      expect(simple.emitted('moveRun')).toEqual([[0, { start: 1, end: 3 }]])
+    })
+
+    it('holds them while an operation runs', () => {
+      const wrapper = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', view: { busy: true } })
+      expect(wrapper.findAll('[data-testid="run-toggle"]').every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+      const simple = mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', view: { busy: true }, diffMode: 'simple' })
+      expect(simple.findAll('[data-testid="run-toggle"]').every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    })
+
+    it('has none where the host offers no staging, or when the host gives no action', () => {
+      expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { runAction: 'stage', view: { canStage: false } }))).toEqual([])
+      expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }))).toEqual([])
+      expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { diffMode: 'simple' }))).toEqual([])
+    })
   })
 
   it('says just Back when neither a commit nor the changes are selected', () => {

@@ -8,7 +8,8 @@ import type { SampleRepository } from '@/data/sampleTypes'
 import { storefrontWorkingTree } from '@/data/sampleWorkingTree'
 import { DIFF_TOO_LARGE, LARGE_DIFF_LINES, diffSize } from '@/lib/largeDiff'
 import { noteText } from '@/lib/tracking'
-import type { Hunk } from '@/types/git'
+import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
+import { stagingRows } from '@/lib/staging'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
@@ -2321,6 +2322,10 @@ describe('useGitManager showing the uncommitted changes', () => {
   }
 
   const paths = (gm: ReturnType<typeof manager>) => gm.files.value.map((file) => file.path)
+  /** storefront-web's rows: the staged halves, then the rest; a partly staged file is in both. */
+  const ROWS = stagingRows(storefrontWorkingTree)
+  const rowOf = (group: StagingGroup, path: string) => ROWS.findIndex((row) => row.group === group && row.path === path)
+  const hunksOf = (diff: FileDiff | undefined) => (diff?.kind === 'hunks' ? diff.hunks : undefined)
 
   it('opens a repository with uncommitted changes on them: their files, and the first one’s diff', async () => {
     const gm = await openedOnStorefront()
@@ -2328,9 +2333,10 @@ describe('useGitManager showing the uncommitted changes', () => {
     expect(gm.uncommittedSelected.value).toBe(true)
     expect(gm.commit.value).toBeUndefined()
     expect(gm.commitDetails.value).toBeNull()
-    expect(paths(gm)).toEqual(storefrontWorkingTree.map((change) => change.path))
-    expect(gm.file.value).toMatchObject({ path: 'src/cart/CartDrawer.tsx', staged: 'part' })
-    expect(gm.activeHunks.value).toEqual(storefrontWorkingTree[0]!.diff.kind === 'hunks' && storefrontWorkingTree[0]!.diff.hunks)
+    expect(paths(gm)).toEqual(ROWS.map((row) => row.path))
+    expect(new Set(paths(gm)).size).toBe(gm.repository.value?.changedFileCount)
+    expect(gm.file.value).toMatchObject({ path: 'src/cart/CartDrawer.tsx', staged: 'part', group: 'staged' })
+    expect(gm.activeHunks.value).toEqual(hunksOf(storefrontWorkingTree[0]!.stagedDiff))
     expect(gm.status.value).toBe('Opened storefront-web')
   })
 
@@ -2353,7 +2359,7 @@ describe('useGitManager showing the uncommitted changes', () => {
     expect(gm.uncommittedSelected.value).toBe(true)
     expect(gm.compareOpen.value).toBe(false)
     expect(gm.selectedFileIndex.value).toBe(0)
-    expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+    expect(paths(gm)).toHaveLength(ROWS.length)
     expect(gm.status.value).toBe('Viewing uncommitted changes')
   })
 
@@ -2402,7 +2408,8 @@ describe('useGitManager showing the uncommitted changes', () => {
     source.listRepositories = async () => [listed]
     storefront.workingTree = storefront.workingTree.slice(0, 2)
     await gm.selectRepository('storefront')
-    expect(paths(gm)).toHaveLength(2)
+    // Counted by path: the partly staged file is a row in each group.
+    expect(paths(gm)).toHaveLength(3)
     expect(gm.repository.value?.changedFileCount).toBe(2)
   })
 
@@ -2427,13 +2434,13 @@ describe('useGitManager showing the uncommitted changes', () => {
       const opened = gm.selectRepository('storefront')
       await settle()
       expect(gm.historyLoading.value).toBe(true)
-      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(paths(gm)).toHaveLength(ROWS.length)
       expect(gm.filesLoading.value).toBe(false)
       expect(gm.activeHunks.value).not.toEqual([])
       await held.callsTo('getHistory')[0]!.release()
       await opened
       expect(gm.uncommittedSelected.value).toBe(true)
-      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(paths(gm)).toHaveLength(ROWS.length)
     })
 
     it('shows them though the history couldn’t be read', async () => {
@@ -2446,7 +2453,7 @@ describe('useGitManager showing the uncommitted changes', () => {
       const gm = await openedOnStorefront(source)
       expect(gm.historyMessage.value).toBe('Couldn’t load history')
       expect(gm.uncommittedSelected.value).toBe(true)
-      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(paths(gm)).toHaveLength(ROWS.length)
       expect(gm.file.value?.path).toBe('src/cart/CartDrawer.tsx')
       expect(gm.activeHunks.value).not.toEqual([])
     })
@@ -2476,7 +2483,17 @@ describe('useGitManager showing the uncommitted changes', () => {
       await gm.selectFile(paths(gm).indexOf('src/styles/theme.css'))
       const edited = { oldStart: 1, newStart: 1, context: '', lines: ['-a', '+b'] }
       storefront.workingTree = [
-        { path: 'README.md', status: 'M', kind: 'file', untracked: false, staged: 'none', conflicted: false, diff: { kind: 'hunks', hunks: [] } },
+        {
+          path: 'README.md',
+          status: 'M',
+          kind: 'file',
+          untracked: false,
+          staged: 'none',
+          stagedHalf: null,
+          unstagedHalf: { status: 'M' },
+          conflicted: false,
+          diff: { kind: 'hunks', hunks: [] },
+        },
         { ...storefront.workingTree[2]!, diff: { kind: 'hunks', hunks: [edited] } },
       ]
 
@@ -2508,12 +2525,12 @@ describe('useGitManager showing the uncommitted changes', () => {
       held.hold('getWorkingTreeFiles')
       const refreshed = gm.refresh()
       await settle()
-      await gm.selectFile(3)
+      await gm.selectFile(rowOf('unstaged', 'src/legacy/analytics.js'))
       await held.callsTo('getWorkingTreeFiles')[0]!.release()
       await refreshed
 
       expect(gm.file.value?.path).toBe('src/legacy/analytics.js')
-      expect(gm.activeHunks.value).toEqual(storefrontWorkingTree[3]!.diff.kind === 'hunks' && storefrontWorkingTree[3]!.diff.hunks)
+      expect(gm.activeHunks.value).toEqual(hunksOf(storefrontWorkingTree[3]!.diff))
     })
 
     it('summarises the first file’s large diff again when the one drawn anyway has no changes any more', async () => {
@@ -2622,7 +2639,7 @@ describe('useGitManager showing the uncommitted changes', () => {
       expect(reads).toEqual([])
       await vi.advanceTimersByTimeAsync(KEYS_REST_MS)
       expect(reads).toEqual(['storefront'])
-      expect(paths(gm)).toHaveLength(storefrontWorkingTree.length)
+      expect(paths(gm)).toHaveLength(ROWS.length)
     })
   })
 })

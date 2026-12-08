@@ -74,7 +74,8 @@ jobs:
 
       - run: npm ci
 
-      # No browser to install: this suite drives the Electron that npm ci brought.
+      # No browser to install: this suite drives Electron, whose binary npm ci doesn't fetch. The suite's global
+      # setup (e2e-electron/support/installElectron.ts) unpacks it before the workers start.
       - run: npm run test:e2e:app
 
       - name: Keep the report, traces and screenshots of a run that didn't pass

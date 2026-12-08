@@ -8,6 +8,7 @@ export type IconName =
   | 'push'
   | 'trash'
   | 'plus'
+  | 'minus'
   | 'folder'
   | 'compare'
   | 'back'
@@ -93,6 +94,9 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
     </template>
     <template v-else-if="name === 'plus'">
       <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </template>
+    <template v-else-if="name === 'minus'">
       <path d="M5 12h14" />
     </template>
     <template v-else-if="name === 'folder'">
