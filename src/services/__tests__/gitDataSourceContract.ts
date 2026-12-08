@@ -11,6 +11,7 @@ import {
   identitySavedMessage,
   lastCommitMoved,
 } from '@/lib/commit'
+import { divergedPushRefusal } from '@/lib/remoteButtons'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import type { CloneProgress, Commit, CompareSide, Hunk, Repository, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
@@ -502,6 +503,18 @@ function describeAmendingRules(name: string, createStagingSubject: (options: Sta
       const { commits } = await source.getHistory(repoId, WHOLE_HISTORY)
       expect(commits.find((commit) => commit.hash === hash)?.refs).toContain(remote)
       expect((await source.previewAmend(repoId)).onRemote).toEqual([])
+    })
+
+    it('refuses to push after amending a pushed commit, in the words Push’s note uses, moving neither branch', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const remote = await subject.pushed()
+      const { hash } = await source.previewAmend(repoId)
+      await source.commit(repoId, { message: 'Amended after the push', branch, amend: hash })
+      const before = await source.getBranches(repoId)
+      await expect(source.push(repoId, branch)).rejects.toThrow(divergedPushRefusal(branch, remote))
+      expect(await source.getBranches(repoId), 'the push changed nothing here').toEqual(before)
+      expect(await tipOf(subject)).toMatchObject({ ahead: 1, behind: 1 })
     })
   })
 }

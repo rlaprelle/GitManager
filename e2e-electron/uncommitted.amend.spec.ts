@@ -75,6 +75,14 @@ test.describe('amending the last commit', () => {
       'title',
       'main and origin/main have diverged, so a plain push will be refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal',
     )
+    // Pressed anyway, origin refuses it, and the app says so in the same words rather than sending the user to Pull.
+    const originTip = await gitInFixture(fixtures, repo, 'ls-remote', 'origin', 'refs/heads/main')
+    await header().getByRole('button', { name: 'Push' }).click()
+    await expect(status()).toHaveText(
+      'Failed: main and origin/main have diverged, so the push was refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal; otherwise pull origin/main’s commits first, then push again.',
+    )
+    expect(await gitInFixture(fixtures, repo, 'ls-remote', 'origin', 'refs/heads/main')).toBe(originTip)
+    expect(await gitInFixture(fixtures, repo, 'rev-list', '--left-right', '--count', 'main...origin/main')).toBe('1\t1\n')
   })
 
   test('can’t be used while a merge started in a terminal is unfinished, and both the box and Amend… say why', async () => {

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
+import { divergedPushRefusal } from '@/lib/remoteButtons'
 import {
   branchNamedBy,
   checkoutRefusal,
@@ -356,6 +357,12 @@ describe('pushRefusal', () => {
     const expected = 'origin/main has commits that main doesn’t have. Pull them first, then push again.'
     expect(pushRefusal('[rejected] (fetch first)', TRACKED)).toBe(expected)
     expect(pushRefusal('[rejected] (non-fast-forward)', TRACKED)).toBe(expected)
+  })
+
+  it('doesn’t send a branch that had diverged straight to Pull: after an amend, a pull merges the replaced commit back in', () => {
+    const diverged = { ...TRACKED, onto: 'diverged' } as const
+    expect(pushRefusal('[rejected] (non-fast-forward)', diverged)).toBe(divergedPushRefusal('main', 'origin/main'))
+    expect(pushRefusal('[rejected] (fetch first)', diverged)).toBe(divergedPushRefusal('main', 'origin/main'))
   })
 
   it('doesn’t send a branch with nothing to pull from to Pull: it says what will get the commits instead', () => {

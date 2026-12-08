@@ -14,7 +14,7 @@ import {
   mergedMessage,
   movedForwardMessage,
 } from '@/lib/merge'
-import { NO_BRANCH_CHECKED_OUT, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
+import { NO_BRANCH_CHECKED_OUT, divergedPushRefusal, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
 import {
   fetchedMessage,
   firstPushMessage,
@@ -514,6 +514,8 @@ export class MockGitDataSource implements GitDataSource {
     const repo = this.repository(repoId)
     const local = this.localBranch(repo, branch)
     const before = local.upstream
+    // As the remote would: a plain push can't drop the commits the upstream has that the branch doesn't.
+    if (before !== null && !before.gone && local.ahead > 0 && local.behind > 0) throw new Error(divergedPushRefusal(branch, before.name))
     const upstreamName = before?.name ?? `${SAMPLE_REMOTE}/${branch}`
     const pushed = local.ahead
     Object.assign(local, { ahead: 0, upstream: tracking(upstreamName) })
