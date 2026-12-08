@@ -6,6 +6,7 @@ import {
   NO_USUAL_REMOTE,
   REMOTE_BUTTONS_UNKNOWN,
   divergedPushNote,
+  divergedPushRefusal,
   remoteButtonsFor,
   upstreamDeletedReason,
   whyNoFetch,
@@ -22,6 +23,14 @@ function repository(branch: LocalBranch, remoteBranches: string[], remotes: stri
 
 const available = { available: true, note: null }
 const unavailable = (note: string) => ({ available: false, note })
+
+describe('divergedPushRefusal', () => {
+  it('says what Push’s note foretold, and pulls only for commits of the upstream’s own', () => {
+    expect(divergedPushRefusal('main', 'team/main')).toBe(
+      'main and team/main have diverged, so the push was refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal; otherwise pull team/main’s commits first, then push again.',
+    )
+  })
+})
 
 describe('remoteButtonsFor', () => {
   it('keeps Push available for a branch that has diverged from its upstream, saying a plain push will be refused and why', () => {

@@ -14,7 +14,7 @@ import {
   mergedMessage,
   movedForwardMessage,
 } from '@/lib/merge'
-import { NO_BRANCH_CHECKED_OUT, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
+import { NO_BRANCH_CHECKED_OUT, divergedPushRefusal, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
 import {
   fetchedMessage,
   firstPushMessage,
@@ -508,12 +508,16 @@ export class MockGitDataSource implements GitDataSource {
 
   /**
    * Moves the branch's upstream (and its label in the history) to the branch, creating it again if it was
-   * deleted. A branch that tracks nothing goes to origin under its own name, and tracks that from then on.
+   * deleted. A branch that tracks nothing goes to origin under its own name, and tracks that from then on. A branch
+   * both ahead of its upstream and behind it (as amending a pushed commit leaves it) is refused with
+   * `divergedPushRefusal`, moving nothing.
    */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const local = this.localBranch(repo, branch)
     const before = local.upstream
+    // As the remote would: a plain push can't drop the commits the upstream has that the branch doesn't.
+    if (before !== null && !before.gone && local.ahead > 0 && local.behind > 0) throw new Error(divergedPushRefusal(branch, before.name))
     const upstreamName = before?.name ?? `${SAMPLE_REMOTE}/${branch}`
     const pushed = local.ahead
     Object.assign(local, { ahead: 0, upstream: tracking(upstreamName) })

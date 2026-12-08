@@ -52,6 +52,7 @@ import type {
   Hunk,
   IdentityCheck,
   ListedBranch,
+  LocalBranch,
   MergePreview,
   MergeRequest,
   MergeResolution,
@@ -495,13 +496,14 @@ export class GitCliDataSource implements GitDataSource {
    */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const folder = await this.folderOf(repoId)
-    if (!hasBranchNamed((await this.branchesAt(folder)).local, branch)) throw new GitError(`Unknown branch: ${branch}`)
+    const listed = (await this.branchesAt(folder)).local.find((local) => local.name === branch)
+    if (!listed) throw new GitError(`Unknown branch: ${branch}`)
     const upstream = await upstreamOf(folder, branch)
     if (!upstream) return pushForTheFirstTime(folder, branch)
 
     const pushing = await commitsToPush(folder, branch, upstream)
     const refspec = `${localBranchRef(branch)}:${upstream.remoteRef}`
-    const onto = upstream.gone ? 'thought-deleted' : 'tracked'
+    const onto = pushedOnto(upstream, listed)
     const pushed = await pushRef(folder, { remote: upstream.remote, refspec, branch, upstreamName: upstream.name, onto })
     // The remote says whether the branch was made: one that had gone here may be back there since the last fetch.
     if (upstream.gone && pushed.flag === PUSH_FLAG.created) return { message: recreatedMessage(branch, upstream.name) }
@@ -774,6 +776,15 @@ async function pushForTheFirstTime(folder: string, branch: string): Promise<Oper
   // The remote says whether it made the branch: it may have had one of this name all along.
   const created = pushed.flag === PUSH_FLAG.created
   return { message: created ? firstPushMessage(branch, remote) : nowTrackingMessage(branch, upstreamName) }
+}
+
+/**
+ * How the branch stood with its upstream before the push, as the branch list read it. A branch ahead and behind had
+ * diverged as of the last fetch, as amending a pushed commit leaves it: the remote will refuse a plain push.
+ */
+function pushedOnto(upstream: Upstream, listed: LocalBranch): PushedOnto {
+  if (upstream.gone) return 'thought-deleted'
+  return listed.ahead > 0 && listed.behind > 0 ? 'diverged' : 'tracked'
 }
 
 /** Commits the push will send. A deleted upstream is pushed again, so count what the remote has on no branch. */

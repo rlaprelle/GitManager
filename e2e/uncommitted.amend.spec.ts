@@ -85,5 +85,13 @@ test.describe('amending the last commit', () => {
       'title',
       'feature/stock-reservations and origin/feature/stock-reservations have diverged, so a plain push will be refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal',
     )
+    // Pressed anyway, it is refused in the same words, and points to the terminal rather than to Pull.
+    await header(page).getByRole('button', { name: 'Push' }).click()
+    await expect(status(page)).toHaveText(
+      'Failed: feature/stock-reservations and origin/feature/stock-reservations have diverged, so the push was refused. If that is from amending a pushed commit, the push needs a force push, which Git Manager can’t do yet: use git push --force-with-lease in a terminal; otherwise pull origin/feature/stock-reservations’s commits first, then push again.',
+    )
+    await expect(page.getByTestId('toasts')).toContainText('so the push was refused')
+    // Nothing moved: the branch is still one ahead of origin's and one behind it.
+    await expect(header(page)).toContainText('↑1 ↓1 vs origin/feature/stock-reservations')
   })
 })

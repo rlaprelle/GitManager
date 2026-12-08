@@ -39,6 +39,14 @@ export function divergedPushNote(branch: string, upstream: string): string {
   return `${branch} and ${upstream} have diverged, so a plain push will be refused. If that is from amending a pushed commit, the push needs ${FORCE_PUSH_IN_TERMINAL}`
 }
 
+/**
+ * Why pushing a branch that had diverged from its upstream failed: what the note above foretold. Pulling is the way
+ * on only when the upstream has commits of its own: after an amend it would merge the replaced commit back in.
+ */
+export function divergedPushRefusal(branch: string, upstream: string): string {
+  return `${branch} and ${upstream} have diverged, so the push was refused. If that is from amending a pushed commit, the push needs ${FORCE_PUSH_IN_TERMINAL}; otherwise pull ${upstream}’s commits first, then push again.`
+}
+
 /** What is said of a branch whose upstream has gone, wherever Pull is refused for it. */
 export function upstreamDeletedReason(upstream: string): string {
   return `${upstream} was deleted`
