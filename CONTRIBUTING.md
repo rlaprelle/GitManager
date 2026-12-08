@@ -13,7 +13,9 @@ Both `dev` and `main` take changes only through pull requests, from everyone, th
 ## Before you start
 
 - **Open an issue first** for a new feature or a change in behaviour, and wait for a reply, so you don't build something that won't be merged. A small fix (a typo, an obvious bug) can go straight to a pull request.
-- **Found a bug?** Open an issue with your Windows version, `git --version`, the app's version if you installed it, and the steps that show the bug.
+- **Found a bug?** Open an issue with the **Bug report** form, which asks for what it needs.
+- **On Linux or macOS?** You can work on the interface and run most of the tests; [README, "Quick start"](README.md#quick-start) says what has been checked where.
+- **Licence.** By contributing, you agree that your work is released under the project's [MIT License](LICENSE).
 
 ## Make a change
 
@@ -44,7 +46,13 @@ Use one branch per feature or fix, named for what it does (`feature/delete-branc
 
 ### 3. Write it, with its tests
 
-- **[CLAUDE.md](CLAUDE.md)** has the code's rules and conventions. It is written for coding agents, but the rules apply to everyone. **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** explains how the pieces fit.
+- **The code's rules** are in full in [CLAUDE.md](CLAUDE.md), which is written for coding agents (its "Git workflow" is theirs; yours is this file). The ones you'll meet first:
+  - Components only display: state and actions live in `useGitManager`, and components never call git.
+  - Git is reached only through `GitDataSource`; the sample data and real git pass the same contract tests.
+  - Colours come from the `gm-*` tokens in `src/style.css`, never raw hex.
+  - Messages to the user go through the Reporter (`src/composables/reporter.ts`), at the level that matches what they mean.
+
+  **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** explains how the pieces fit.
 - **Tests come with the change**, not after it. A new capability needs unit tests and a Playwright test that uses it through the screen. Watch each test fail before you trust it.
 - **Coverage stays at 99% or above**, with nothing excluded.
 - **Update the documentation** your change makes untrue.
@@ -63,14 +71,9 @@ npm run test:e2e:app
 
 A pull request runs the same four, on Windows, and can't merge until they pass. Run them yourself first: it is quicker than waiting for a check to fail. If you changed how something looks, look at it in the app too.
 
-A failing test gets fixed, even if it was failing before you started.
+**Each pull request leaves every test passing**, whether or not it caused the failure. Nothing is retried, so a test that fails only now and then fails its check too: every effort goes into finding and fixing its cause. Filing it as an issue labelled `bug` is the last resort, and skipping, quarantining or retrying it is never one.
 
-**A test that fails** fails its check, even if it fails only now and then, because nothing is retried. When one does:
-
-1. Find the cause. Read the failure, its trace and the test, and re-run it once. If you need to, run it under load or with `--repeat-each`. A failure that comes back is a break: it holds the pull request until its cause is found and fixed.
-2. **If you find the cause, fix it now.** That applies whether the fault is in the test or the app, and whether or not your change caused it. Put the fix in your pull request if it's in scope, or otherwise on its own branch off `dev` straight away. Failing only now and then, or only on a busy machine, doesn't make it something to file for later.
-3. **Only if you can't reproduce it and can't tell what went wrong,** open an issue labelled `bug` before the pull request merges. Name the test, link the failed run (which keeps its trace), and say what you tried. It is looked at again within the sprint it appeared in.
-4. A test is never skipped, and never given retries, to get a pull request through.
+**If a test your change didn't touch fails**, say so in the pull request with a link to the failed run: the maintainer will help you fix it there, or fix it separately first. If its cause can't be found, the **Flaky test** issue form files it.
 
 ### 5. Open a pull request into `dev`
 
@@ -88,8 +91,6 @@ If it finishes an issue, put `Closes #12` in a **commit message**. The issue sta
 2. **Review.** Only the maintainer can merge. Comments and reviews from anyone else are welcome, but don't count as approval.
 3. **Changes.** Push new commits rather than rewriting ones already reviewed, and resolve each conversation once it's dealt with. If your branch conflicts with `dev`, merge `upstream/dev` into it.
 4. **Merge.** The maintainer merges with a merge commit, so your commits go into the history as they are: give each one a message that says what it does. Afterwards you can delete your branch.
-
-By contributing, you agree that your work is released under the project's [MIT License](LICENSE).
 
 ## Releases
 
@@ -163,7 +164,7 @@ An override is a debt: it puts a package under code that never asked for that ve
 
 ### A major version of Electron
 
-It is taken every time, in the sprint its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
+It is taken every time, soon after its pull request arrives. The desktop acceptance tests are the gate. They drive the built app, not an installed one, so two things are checked by hand:
 
 1. **The installed build.** On the pull request's branch, run `npm run dist` and install what it leaves in `release\`. It replaces the copy you have installed, and uses the same list of repositories. Check that the app starts, opens a repository and shows its history, and that Ctrl+R and Ctrl+Shift+I do nothing. Being version `0.0.0-dev`, it soon offers to update to the newest release, which has the old Electron: leave **Restart now** alone until you have finished. Pressing it then puts the released app back.
 2. **The update.** The next release is the first with the new Electron. With the release before it installed, publish the new one and start the installed app: the status bar offers **Restart now**, and the app comes back as the new version.
