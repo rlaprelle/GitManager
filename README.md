@@ -71,6 +71,8 @@ To run it as the Windows desktop app instead:
 npm run dev:app        # opens an Electron window; edits to the UI reload live
 ```
 
+**Which platform.** The app is for Windows, and Windows is where it is developed and where the pull-request checks run, so their result is the one that counts. The browser version and the tests are written to run on Linux too (the desktop tests under `xvfb-run`, with `ELECTRON_DISABLE_SANDBOX=1` as root), and have passed there, though not since the newest tests arrived. macOS hasn't been tried.
+
 ## Development
 
 To contribute a change, see [CONTRIBUTING.md](CONTRIBUTING.md).

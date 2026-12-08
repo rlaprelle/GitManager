@@ -14,6 +14,7 @@ Both `dev` and `main` take changes only through pull requests, from everyone, th
 
 - **Open an issue first** for a new feature or a change in behaviour, and wait for a reply, so you don't build something that won't be merged. A small fix (a typo, an obvious bug) can go straight to a pull request.
 - **Found a bug?** Open an issue with your Windows version, `git --version`, the app's version if you installed it, and the steps that show the bug.
+- **On Linux or macOS?** You can work on the interface and run most of the tests; [README, "Quick start"](README.md#quick-start) says what has been checked where.
 
 ## Make a change
 
