@@ -63,14 +63,7 @@ npm run test:e2e:app
 
 A pull request runs the same four, on Windows, and can't merge until they pass. Run them yourself first: it is quicker than waiting for a check to fail. If you changed how something looks, look at it in the app too.
 
-A failing test gets fixed, even if it was failing before you started.
-
-**A test that fails** fails its check, even if it fails only now and then, because nothing is retried. When one does:
-
-1. Find the cause. Read the failure, its trace and the test, and re-run it once. If you need to, run it under load or with `--repeat-each`. A failure that comes back is a break: it holds the pull request until its cause is found and fixed.
-2. **If you find the cause, fix it now.** That applies whether the fault is in the test or the app, and whether or not your change caused it. Put the fix in your pull request if it's in scope, or otherwise on its own branch off `dev` straight away. Failing only now and then, or only on a busy machine, doesn't make it something to file for later.
-3. **Only if you can't reproduce it and can't tell what went wrong,** open an issue labelled `bug` before the pull request merges. Name the test, link the failed run (which keeps its trace), and say what you tried. It is looked at again within the sprint it appeared in.
-4. A test is never skipped, quarantined or given retries to get a pull request through.
+**Each pull request leaves every test passing**, whether or not it caused the failure. Nothing is retried, so a test that fails only now and then fails its check too: every effort goes into finding and fixing its cause. Filing it as an issue labelled `bug` is the last resort, and skipping, quarantining or retrying it is never one.
 
 ### 5. Open a pull request into `dev`
 

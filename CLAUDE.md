@@ -147,7 +147,11 @@ Unit/component tests follow the create-vue layout: `src/<dir>/X.ts` ↔ `src/<di
 
 - `main` = stable; `dev` = integration. Remote: `git@github.com:rlaprelle/GitManager.git` (SSH).
 - **`dev` and `main` take changes only by pull request**, merged with a merge commit, and only once all four checks pass (README, "Maintaining the repository"). So a local merge into either can never be pushed; a pull-request workflow never gets path filters (a required check that never starts holds the pull request for ever); and a workflow job's name is a required check, named in both `.github/branch-protection/` files: rename one only with both.
-- **Nothing is retried, skipped or quarantined to get green** (never add `retries`), so a test that fails only now and then fails its check. A failed test is diagnosed, and once its cause is found it is fixed now, whoever caused it; only one that can't be reproduced or explained is filed, as an issue labelled `bug` before the pull request merges. The whole procedure: CONTRIBUTING.md, "4. Run all four checks".
+- **When a test fails** (one that fails only now and then fails its check too: nothing is retried):
+  1. Find the cause: the failure, its trace, the test. Re-run it once, and under load or with `--repeat-each` if you need to. A re-run that passes ends nothing: keep looking. A failure that comes back holds the pull request until it is fixed.
+  2. Cause found → fix it now, in the test or the app, whoever caused it: in this change if it's in scope, otherwise on its own branch off `dev` straight away. "It only fails under load" is no reason to wait.
+  3. Only if it neither reproduces nor has a cause you can find → an issue labelled `bug` before the pull request merges: the test, a link to the failed run, what you tried. It is looked at again within the sprint.
+  4. Never add `retries`, and never skip or quarantine a test to get green.
 - Work on `claude/<feature>` in a worktree off `dev`, and stop with the branch committed. When asked: push it and open a PR into `dev`. PRs go `dev` → `main`, except a hotfix (CONTRIBUTING.md): only when the user calls for one, branch off `origin/main`, PR into `main`, then PR `main` back into `dev` through a branch off `dev`. Never push or open a PR unless asked.
 
 ## Documentation Files
