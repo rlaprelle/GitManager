@@ -313,7 +313,7 @@ export class MockGitDataSource implements GitDataSource {
     const unfinished = await this.getUnfinishedOperation(repoId)
     if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedDiscardReason(unfinished))
     repo.workingTree = discardSample(repo.workingTree, paths)
-    return { message: discardedMessage(paths) }
+    return { message: discardedMessage([...new Set(paths)]) }
   }
 
   async discardRun(repoId: string, request: RunRequest): Promise<OperationResult> {
@@ -346,20 +346,16 @@ export class MockGitDataSource implements GitDataSource {
     const unfinished = await this.getUnfinishedOperation(repoId)
     if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedStashReason(unfinished))
     if (repo.commits.length === 0) throw new Error(NO_COMMIT_TO_STASH)
-    if (repo.workingTree.length === 0) throw new Error(NOTHING_TO_STASH)
-    const toStash = includeUntracked ? repo.workingTree : repo.workingTree.filter((change) => !change.untracked)
+    const stashable = repo.workingTree.filter((change) => change.kind !== 'submodule')
+    if (stashable.length === 0) throw new Error(NOTHING_TO_STASH)
+    const toStash = includeUntracked ? stashable : stashable.filter((change) => !change.untracked)
     if (toStash.length === 0) throw new Error(ONLY_UNTRACKED_TO_STASH)
 
     const trimmed = message.trim()
     const hash = `57a50${String(++this.stashesMade).padStart(35, '0')}`
     const head = repo.commits[0]!
     const defaultMessage = `${head.hash.slice(0, 7)} ${head.message}`
-    const files: SampleFileChange[] = toStash.map((change) => ({
-      path: change.path,
-      status: change.status,
-      ...(change.oldPath === undefined ? {} : { oldPath: change.oldPath }),
-      hunks: change.diff.kind === 'hunks' ? structuredClone(change.diff.hunks) : [],
-    }))
+    const files: SampleFileChange[] = toStash.flatMap((change) => stashFilesFromChange(change))
     const created: SampleStash = {
       hash,
       message: trimmed || defaultMessage,
@@ -369,7 +365,7 @@ export class MockGitDataSource implements GitDataSource {
       workingTree: structuredClone(toStash),
     }
     repo.stashes = [created, ...(repo.stashes ?? [])]
-    repo.workingTree = includeUntracked ? [] : repo.workingTree.filter((change) => change.untracked)
+    repo.workingTree = repo.workingTree.filter((change) => !toStash.includes(change))
     return { message: stashCreatedMessage(trimmed, repo.currentBranch) }
   }
 
@@ -417,9 +413,10 @@ export class MockGitDataSource implements GitDataSource {
     }
     const incoming = entry.workingTree ? structuredClone(entry.workingTree) : entry.files.map(workingTreeChangeFromStashFile)
     const existingPaths = new Set(repo.workingTree.map((change) => change.path))
-    const overlapping = incoming.filter((change) => existingPaths.has(change.path)).map((change) => change.path)
-    if (overlapping.length > 0) {
-      const untracked = incoming.every((change) => overlapping.includes(change.path) && change.untracked)
+    const overlappingChanges = incoming.filter((change) => existingPaths.has(change.path))
+    if (overlappingChanges.length > 0) {
+      const overlapping = overlappingChanges.map((change) => change.path)
+      const untracked = overlappingChanges.every((change) => change.untracked)
       throw new Error(stashOverwriteRefusal(overlapping, untracked))
     }
     repo.workingTree.push(...incoming)
@@ -589,7 +586,8 @@ export class MockGitDataSource implements GitDataSource {
       branch = name
       remoteToTrack = remote
     }
-    const blocker = repo.workingTree.length > 0 ? repo.checkoutBlockedBy?.[branch] : undefined
+    const candidate = repo.checkoutBlockedBy?.[branch]
+    const blocker = candidate && hasAnyPath(repo.workingTree, candidate.files) ? candidate : undefined
     if (blocker && !options.stash) {
       return { kind: 'blocked', files: [...blocker.files], untracked: Boolean(blocker.untracked) }
     }
@@ -600,7 +598,7 @@ export class MockGitDataSource implements GitDataSource {
       }
       repo.currentBranch = branch
     }
-    if (options.stash && repo.workingTree.length > 0) {
+    if (options.stash && repo.workingTree.some((change) => change.kind !== 'submodule')) {
       await this.createStash(repoId, { message: autoStashMessage('switching', branch), includeUntracked: true })
       const stashed = repo.stashes![0]!
       if (blocker?.conflictsOnReturn?.length) stashed.conflictFiles = [...blocker.conflictsOnReturn]
@@ -695,7 +693,8 @@ export class MockGitDataSource implements GitDataSource {
     if (local.ahead > 0 && local.behind > 0) {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
-    const blocker = local.behind > 0 && repo.workingTree.length > 0 ? repo.pullBlockedBy : undefined
+    const candidate = local.behind > 0 ? repo.pullBlockedBy : undefined
+    const blocker = candidate && hasAnyPath(repo.workingTree, candidate.files) ? candidate : undefined
     if (blocker && !options.stash) {
       return {
         message: `Uncommitted changes would be overwritten by pulling ${upstream.name}`,
@@ -703,7 +702,7 @@ export class MockGitDataSource implements GitDataSource {
       }
     }
     const pulled = local.behind
-    if (options.stash && pulled > 0 && repo.workingTree.length > 0) {
+    if (options.stash && pulled > 0 && repo.workingTree.some((change) => change.kind !== 'submodule')) {
       await this.createStash(repoId, { message: autoStashMessage('pulling', upstream.name), includeUntracked: true })
       const stashed = repo.stashes![0]!
       if (blocker?.conflictsOnReturn?.length) stashed.conflictFiles = [...blocker.conflictsOnReturn]
@@ -764,7 +763,7 @@ export class MockGitDataSource implements GitDataSource {
     const oursOnly = [...oursHistory].filter((hash) => !theirsHistory.has(hash)).length
     const outcome: MergeOutcome = commits === 0 ? 'up-to-date' : oursOnly === 0 ? 'fast-forward' : 'merge-commit'
     const conflicts = outcome === 'merge-commit' ? (repo.mergeConflicts?.[branch] ?? []).map((file) => file.path) : []
-    const blockedBy = repo.workingTree.length > 0 ? [...(repo.mergeBlockedBy?.[branch] ?? [])] : []
+    const blockedBy = (repo.mergeBlockedBy?.[branch] ?? []).filter((path) => repo.workingTree.some((change) => change.path === path))
     return { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable: [], blockedBy }
   }
 
@@ -850,6 +849,28 @@ function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFe
     lastFetch,
     problem: null,
   }
+}
+
+function hasAnyPath(tree: SampleWorkingTreeChange[], paths: string[]): boolean {
+  return paths.some((path) => tree.some((change) => change.path === path))
+}
+
+function stashFilesFromChange(change: SampleWorkingTreeChange): SampleFileChange[] {
+  if (change.kind === 'folder' && change.folderFiles) {
+    return Object.entries(change.folderFiles).map(([path, diff]) => ({
+      path,
+      status: 'A',
+      hunks: diff.kind === 'hunks' ? structuredClone(diff.hunks) : [],
+    }))
+  }
+  return [
+    {
+      path: change.path,
+      status: change.status,
+      ...(change.oldPath === undefined ? {} : { oldPath: change.oldPath }),
+      hunks: change.diff.kind === 'hunks' ? structuredClone(change.diff.hunks) : [],
+    },
+  ]
 }
 
 function workingTreeChangeFromStashFile(file: SampleFileChange): SampleWorkingTreeChange {

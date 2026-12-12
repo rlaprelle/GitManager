@@ -197,11 +197,11 @@ const rowIconButton =
     <p v-if="loading" class="m-0 px-2 py-1 text-[12px] text-gm-muted">Loading files…</p>
     <div v-else @keydown="onListKeydown" @pointerdown="userActs" @focusout="onFocusout">
       <div
-        v-if="(canStash && rows.length > 0) || (canDiscard && hasDiscardable)"
+        v-if="(canStash || canDiscard) && hasDiscardable"
         class="mb-2 flex flex-wrap items-center gap-1.5 border-b border-gm-line px-2 pb-2"
       >
         <button
-          v-if="canStash && rows.length > 0"
+          v-if="canStash"
           type="button"
           data-testid="stash-button"
           :class="actionBarButton"
@@ -212,7 +212,7 @@ const rowIconButton =
           Stash…
         </button>
         <button
-          v-if="canDiscard && hasDiscardable"
+          v-if="canDiscard"
           type="button"
           data-testid="discard-all"
           :class="actionBarButton"

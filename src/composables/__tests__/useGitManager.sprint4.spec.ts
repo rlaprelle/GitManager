@@ -95,7 +95,7 @@ describe('useGitManager Sprint 4: discard, stash, and blocked changes', () => {
     expect(gm.stashDialogOpen.value).toBe(false)
     expect(gm.stashes.value).toHaveLength(2)
     expect(gm.repository.value!.stashCount).toBe(2)
-    expect(gm.repository.value!.changedFileCount).toBe(0)
+    expect(gm.uncommittedRows.value.every((row) => row.kind === 'submodule')).toBe(true)
 
     // Select a stash via click and keyboard move.
     await gm.selectStash(0)
@@ -200,7 +200,7 @@ describe('useGitManager Sprint 4: discard, stash, and blocked changes', () => {
     await gm.pull()
     await gm.confirmBlockedChanges('keep')
     expect(gm.status.value).toContain('your changes were left in a stash')
-    expect(gm.repository.value!.changedFileCount).toBe(0)
+    expect(gm.uncommittedRows.value.every((row) => row.kind === 'submodule')).toBe(true)
   })
 
   it('covers error, busy, unfinished, and guard branches across stashFlow, discard, merge-stash, and blocked pull/checkout', async () => {
@@ -392,5 +392,28 @@ describe('useGitManager Sprint 4: discard, stash, and blocked changes', () => {
     await gm.confirmDiscard()
     gm.askDiscardAll()
     expect(gm.status.value).toBe('Nothing here can be discarded')
+
+    // Blocked pull completing after user switches repositories raises a notice toast rather than opening dialog on wrong repo.
+    await gm.applyStash(gm.stashes.value[0]!)
+    storefront.localBranches.find((b) => b.name === 'develop')!.behind = 1
+    storefront.localBranches.find((b) => b.name === 'develop')!.ahead = 0
+    storefront.pullBlockedBy = { files: ['src/cart/CartDrawer.tsx'] }
+    const origPull = source.pull.bind(source)
+    let finishPull: (() => void) | null = null
+    source.pull = async (repoId, branch, opts) =>
+      new Promise((resolve) => {
+        finishPull = () => resolve(origPull(repoId, branch, opts))
+      })
+    const pulling = gm.pull()
+    await Promise.resolve()
+    await gm.selectRepository('inventory')
+    finishPull!()
+    await pulling
+    expect(gm.pendingBlockedChanges.value).toBeNull()
+    expect(
+      gm.toasts.value.some(
+        (toast) => toast.kind === 'notice' && toast.context === 'storefront-web' && toast.message.includes('Open storefront-web and press Pull again'),
+      ),
+    ).toBe(true)
   })
 })

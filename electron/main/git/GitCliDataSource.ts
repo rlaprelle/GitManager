@@ -493,7 +493,8 @@ export class GitCliDataSource implements GitDataSource {
       throw error
     }
     if (!stashed) {
-      const message = withHookFailure(switchedMessage(plan.branch, 0, plan.tracking), hookComplaint)
+      const changes = (await readWorkingTree(folder)).length
+      const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), hookComplaint)
       return { kind: 'switched', branch: plan.branch, message }
     }
     if (options.stash === 'keep') {

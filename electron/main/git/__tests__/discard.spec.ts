@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { changeRuns } from '../../../../src/lib/partialStaging'
 import { discardFileRun, discardPaths, insideRepoPath, removeDirectly } from '../discard'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
+import { unfinishedOperation } from '../merge'
+import { applyStashEntry, createStash, readStashes } from '../stash'
 import {
   addMovedSubmoduleInFixture,
   commitInFixture,
@@ -118,6 +120,22 @@ describe('discardPaths', () => {
     await rm(join(folder, '.git', 'MERGE_HEAD'))
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('dirty\n')
   })
+
+  it('counts duplicate paths once and discards conflicted files left by a conflicting stash pop', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'notes.txt'), 'stashed conflict\nline 2\nline 3\n')
+    await createStash(folder, { message: 'stash conflict', includeUntracked: false })
+    await commitInFixture(fixtures, folder, 'notes.txt', 'committed conflict\nline 2\nline 3\n', 'Diverge notes')
+    const [stash] = await readStashes(folder)
+    const pop = await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
+    expect(pop.conflicts).toEqual(['notes.txt'])
+    expect(await unfinishedOperation(folder)).toBe('conflicts')
+
+    expect(await discardPaths(folder, ['notes.txt', 'notes.txt'])).toEqual({ message: 'Discarded notes.txt' })
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('committed conflict\nline 2\nline 3\n')
+    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await unfinishedOperation(folder)).toBeNull()
+  })
 })
 
 describe('discardFileRun', () => {
@@ -189,10 +207,12 @@ describe('discardFileRun', () => {
 
 describe('insideRepoPath', () => {
   it('resolves files and trailing-slash folders inside the repository and refuses escaping paths', () => {
-    expect(insideRepoPath('/repo', 'a/b.txt')).toBe('/repo/a/b.txt')
-    expect(insideRepoPath('/repo', 'scratch/')).toBe('/repo/scratch')
-    expect(() => insideRepoPath('/repo', '../outside.txt')).toThrow('is outside the repository')
-    expect(() => insideRepoPath('/repo', '.')).toThrow('is outside the repository')
-    expect(() => insideRepoPath('/repo', '/etc/passwd')).toThrow('is outside the repository')
+    const repo = resolve(fixtures.root, 'repo')
+    const outside = resolve(fixtures.root, 'outside.txt')
+    expect(insideRepoPath(repo, 'a/b.txt')).toBe(join(repo, 'a', 'b.txt'))
+    expect(insideRepoPath(repo, 'scratch/')).toBe(join(repo, 'scratch'))
+    expect(() => insideRepoPath(repo, '../outside.txt')).toThrow('is outside the repository')
+    expect(() => insideRepoPath(repo, '.')).toThrow('is outside the repository')
+    expect(() => insideRepoPath(repo, outside)).toThrow('is outside the repository')
   })
 })

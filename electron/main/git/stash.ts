@@ -1,3 +1,4 @@
+import { lstat, rm } from 'node:fs/promises'
 import { isBlockingUnfinished } from '../../../src/lib/discard'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import {
@@ -17,6 +18,7 @@ import {
   unfinishedStashReason,
 } from '../../../src/lib/stash'
 import type { FileChange, Hunk, OperationResult, StashApplyResult, StashEntry, StashRef, StashRequest } from '../../../src/types/git'
+import { insideRepoPath } from './discard'
 import { checkedOutBranch, unfinishedOperation } from './merge'
 import { overwrittenFiles, parseNameStatus } from './parse'
 import { GitError, runGit } from './runGit'
@@ -64,17 +66,20 @@ interface StashFileLists {
   untracked: FileChange[]
 }
 
+/** Untracked files captured in a stash's 3rd parent (`^3`), if the stash has one. */
+async function stashUntrackedFiles(folder: string, hash: string): Promise<FileChange[]> {
+  const thirdParent = await runGit(folder, ['rev-parse', '--quiet', '--verify', `${hash}^3^{commit}`], { okExitCodes: [1] })
+  if (!thirdParent.trim()) return []
+  return parseNameStatus(await runGit(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '--root', `${hash}^3`]))
+}
+
 /** Lists tracked changes (`^1..hash`) and, when the stash includes untracked files, its 3rd parent (`^3`). */
 async function stashFileLists(folder: string, hash: string): Promise<StashFileLists> {
-  const [trackedOut, thirdParent] = await Promise.all([
+  const [trackedOut, untracked] = await Promise.all([
     runGit(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '-M', `${hash}^1`, hash]),
-    runGit(folder, ['rev-parse', '--quiet', '--verify', `${hash}^3^{commit}`], { okExitCodes: [1] }),
+    stashUntrackedFiles(folder, hash),
   ])
-  const tracked = parseNameStatus(trackedOut)
-  const untracked = thirdParent.trim()
-    ? parseNameStatus(await runGit(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '--root', `${hash}^3`]))
-    : []
-  return { tracked, untracked }
+  return { tracked: parseNameStatus(trackedOut), untracked }
 }
 
 /** Every file changed or added (including untracked files) in one stash. */
@@ -110,23 +115,40 @@ export async function readStashFileDiff(folder: string, ref: StashRef, path: str
   throw new GitError(`${path} is not in ${stashRefName(ref.index)}`)
 }
 
-/** Puts uncommitted changes onto the stash stack. Refuses on unborn HEAD, nothing to stash, or blocking unfinished op. */
-export async function createStash(folder: string, { message, includeUntracked }: StashRequest): Promise<OperationResult> {
-  const [unfinished, head, changes, branch] = await Promise.all([
+/** Current top commit hash at `refs/stash`, or null when the stash list is empty. */
+async function stashTip(folder: string): Promise<string | null> {
+  const hash = await runGit(folder, ['rev-parse', '--quiet', '--verify', 'refs/stash^{commit}'], { okExitCodes: [1] })
+  return hash.trim() || null
+}
+
+/** Puts uncommitted changes onto `refs/stash` and checks that `refs/stash` moved so submodules never silently no-op. */
+async function pushStash(folder: string, { message, includeUntracked }: StashRequest): Promise<{ ref: StashRef; message: string }> {
+  const [unfinished, head, changes, branch, before] = await Promise.all([
     unfinishedOperation(folder),
     runGit(folder, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { okExitCodes: [1] }),
     readWorkingTree(folder),
     checkedOutBranch(folder),
+    stashTip(folder),
   ])
   if (isBlockingUnfinished(unfinished)) throw new GitError(unfinishedStashReason(unfinished))
   if (!head.trim()) throw new GitError(NO_COMMIT_TO_STASH)
   if (changes.length === 0) throw new GitError(NOTHING_TO_STASH)
-  if (!includeUntracked && changes.every((change) => change.untracked)) throw new GitError(ONLY_UNTRACKED_TO_STASH)
+  const nonSubmodules = changes.filter((change) => change.kind !== 'submodule')
+  if (!includeUntracked && nonSubmodules.length > 0 && nonSubmodules.every((change) => change.untracked)) {
+    throw new GitError(ONLY_UNTRACKED_TO_STASH)
+  }
 
   const trimmed = message.trim()
   const args = ['stash', 'push', '--quiet', ...(includeUntracked ? ['--include-untracked'] : []), ...(trimmed ? ['-m', trimmed] : [])]
   await runGit(folder, args)
-  return { message: stashCreatedMessage(trimmed, branch) }
+  const after = await stashTip(folder)
+  if (!after || after === before) throw new GitError(NOTHING_TO_STASH)
+  return { ref: { index: 0, hash: after }, message: stashCreatedMessage(trimmed, branch) }
+}
+
+/** Puts uncommitted changes onto the stash stack. Refuses on unborn HEAD, nothing to stash, or blocking unfinished op. */
+export async function createStash(folder: string, request: StashRequest): Promise<OperationResult> {
+  return { message: (await pushStash(folder, request)).message }
 }
 
 /**
@@ -138,6 +160,16 @@ export async function applyStashEntry(folder: string, ref: StashRef, dropAfter: 
   if (unfinished !== null) throw new GitError(unfinishedStashApplyReason(unfinished))
   const entry = await verifiedStash(folder, ref)
   const name = stashRefName(entry.index)
+
+  // Check ^3 untracked paths before applying: `git stash apply` writes tracked edits before noticing an existing untracked file.
+  const untracked = await stashUntrackedFiles(folder, entry.hash)
+  const clashing: string[] = []
+  for (const file of untracked) {
+    const stat = await lstat(insideRepoPath(folder, file.path)).catch(() => null)
+    if (stat !== null) clashing.push(file.path)
+  }
+  if (clashing.length > 0) throw new GitError(stashOverwriteRefusal(clashing, true))
+
   try {
     await runGit(folder, ['stash', 'apply', '--quiet', name])
   } catch (error) {
@@ -145,6 +177,8 @@ export async function applyStashEntry(folder: string, ref: StashRef, dropAfter: 
     if (conflicted.length > 0) {
       return { message: stashApplyConflictMessage(entry, conflicted), conflicts: conflicted }
     }
+    // `git stash apply` restores ^3 untracked files before checking tracked overwrites or index locks; undo those on abort.
+    for (const file of untracked) await rm(insideRepoPath(folder, file.path), { force: true })
     if (error instanceof GitError) {
       const blocked = overwrittenFiles(error.stderr, 'merge')
       if (blocked) throw new GitError(stashOverwriteRefusal(blocked.files, blocked.untracked), error.stderr, error.stdout)
@@ -167,13 +201,12 @@ export async function dropStashEntry(folder: string, ref: StashRef): Promise<Ope
 
 /**
  * Stashes all uncommitted changes (including untracked files) before a switch or pull; returns the new top
- * stash ref, or null if the working tree was already clean.
+ * stash ref, or null if nothing stashed (clean tree or submodule-only changes).
  */
 export async function autoStash(folder: string, message: string): Promise<StashRef | null> {
-  if ((await readWorkingTree(folder)).length === 0) return null
-  await createStash(folder, { message, includeUntracked: true })
-  const [created] = await readStashes(folder)
-  return { index: created!.index, hash: created!.hash }
+  const changes = await readWorkingTree(folder)
+  if (changes.every((change) => change.kind === 'submodule')) return null
+  return (await pushStash(folder, { message, includeUntracked: true })).ref
 }
 
 /** Best-effort rollback of an auto-stash when the switch or pull that followed it failed. */

@@ -34,7 +34,10 @@ test.describe('stashing changes and bringing them back', () => {
     await expect(dialog).toBeHidden()
     await expect(status(page)).toHaveText('Stashed changes on develop: Pause cart refactor')
     await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('2 stashes')
-    await expect(page.getByTestId('uncommitted-row')).toHaveCount(0)
+    const notStaged = diffViewer(page).getByRole('listbox', { name: 'Files not staged' })
+    await expect(notStaged.getByRole('option', { name: /CartDrawer\.tsx/ })).toHaveCount(0)
+    await expect(notStaged.getByRole('option', { name: /design-tokens/ })).toBeVisible()
+    await expect(diffViewer(page).getByTestId('stash-button')).toHaveCount(0)
 
     const stashes = sidebar(page).getByRole('listbox', { name: 'Stashes' })
     await expect(stashes.getByTestId('stash-row')).toHaveCount(2)
@@ -45,9 +48,11 @@ test.describe('stashing changes and bringing them back', () => {
     await diffViewer(page).getByTestId('stash-apply').click()
     await expect(status(page)).toContainText('Applied stash@{0} (stash kept): Pause cart refactor')
     await expect(stashes.getByTestId('stash-row')).toHaveCount(2)
-    await expect(page.getByTestId('uncommitted-row')).toBeVisible()
+    await page.getByTestId('uncommitted-row').click()
+    await expect(notStaged.getByRole('option', { name: /CartDrawer\.tsx/ })).toBeVisible()
 
     // Delete asks first; Cancel keeps it, Delete stash removes it.
+    await stashes.getByTestId('stash-row').first().click()
     await diffViewer(page).getByTestId('stash-drop').click()
     const confirm = page.getByRole('dialog', { name: 'Delete stash@{0}?' })
     await expect(confirm).toBeVisible()

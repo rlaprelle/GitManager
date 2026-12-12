@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   autoStashMessage,
+  blockedElsewhereMessage,
   destinationOf,
   localNameOf,
   pulledCarryingStashMessage,
@@ -49,6 +50,9 @@ describe('stash-before-switch, pull, and merge wording', () => {
     expect(pulledCarryingStashMessage(1, 'origin/main')).toBe('Pulled 1 commit from origin/main and brought your stashed changes back')
     expect(pulledStashConflictMessage(1, 'origin/main', ['notes.txt'])).toBe(
       'Pulled 1 commit from origin/main, but bringing your stashed changes back had conflicts in notes.txt. The stash was kept.',
+    )
+    expect(blockedElsewhereMessage('storefront-web', 'Uncommitted changes would be overwritten by pulling origin/develop')).toBe(
+      'Uncommitted changes would be overwritten by pulling origin/develop. Open storefront-web and press Pull again to stash them.',
     )
   })
 })

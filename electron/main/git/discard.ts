@@ -45,7 +45,7 @@ export async function discardPaths(folder: string, paths: string[], trashItem: T
   })
   const unique = [...new Map(selected.map((entry) => [entry.change.path, entry])).values()]
   await applyDiscard(folder, unique, trashItem)
-  return { message: discardedMessage(paths) }
+  return { message: discardedMessage(unique.map((entry) => entry.change.path)) }
 }
 
 /**

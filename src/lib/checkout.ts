@@ -46,6 +46,11 @@ export function pulledStashConflictMessage(pulled: number, upstream: string, con
   return `${pulledMessage(pulled, upstream)}, but bringing your stashed changes back had conflicts in ${shortFileList(conflicts)}. The stash was kept.`
 }
 
+/** Pull couldn't fast-forward because uncommitted changes are in the way, after the user opened another repository. */
+export function blockedElsewhereMessage(repoName: string, blocked: string): string {
+  return `${blocked}. Open ${repoName} and press Pull again to stash them.`
+}
+
 /**
  * A switch's message, with what the repository's post-checkout hook said when that hook failed. Git reports
  * such a switch as failed although it was made, so it is told as done, with the hook's complaint beside it.

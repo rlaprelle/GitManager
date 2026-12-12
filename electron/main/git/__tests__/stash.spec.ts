@@ -3,7 +3,13 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
-import { NOTHING_TO_STASH, NO_COMMIT_TO_STASH, ONLY_UNTRACKED_TO_STASH, STASH_LIST_CHANGED } from '../../../../src/lib/stash'
+import {
+  NOTHING_TO_STASH,
+  NO_COMMIT_TO_STASH,
+  ONLY_UNTRACKED_TO_STASH,
+  STASH_LIST_CHANGED,
+  stashOverwriteRefusal,
+} from '../../../../src/lib/stash'
 import {
   applyStashEntry,
   autoStash,
@@ -17,7 +23,7 @@ import {
   restoreAutoStash,
 } from '../stash'
 import { readWorkingTree } from '../workingTree'
-import { commitInFixture, createScratchRepository, gitInFixture } from './fixtures'
+import { addMovedSubmoduleInFixture, commitInFixture, createScratchRepository, gitInFixture } from './fixtures'
 import { fixtures, useRealGit } from './realGit'
 
 useRealGit()
@@ -172,12 +178,22 @@ describe('applyStashEntry and dropStashEntry', () => {
     const [stash] = await readStashes(folder)
     const ref = { index: 0, hash: stash!.hash }
 
-    // Untracked overwrite refusal: extra.txt already exists locally.
+    // Untracked overwrite refusal: extra.txt already exists locally -> refuses atomically without mutating notes.txt.
     await writeFile(join(folder, 'extra.txt'), 'local extra\n')
-    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow('extra.txt')
+    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow(stashOverwriteRefusal(['extra.txt'], true))
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('line 1\nline 2\nline 3\n')
     await rm(join(folder, 'extra.txt'))
 
-    // Tracked uncommitted overwrite refusal: notes.txt has local uncommitted edits.
+    // Non-conflict, non-overwrite git failure (index.lock) rethrows cleanly without leaking ^3 untracked files.
+    const indexLock = join(folder, '.git', 'index.lock')
+    await writeFile(indexLock, '')
+    try {
+      await expect(applyStashEntry(folder, ref, false)).rejects.toThrow('index.lock')
+    } finally {
+      await rm(indexLock, { force: true })
+    }
+
+    // Tracked uncommitted overwrite refusal: notes.txt has local uncommitted edits, and extra.txt isn't leaked.
     await writeFile(join(folder, 'notes.txt'), 'local dirty edit\nline 2\nline 3\n')
     await expect(applyStashEntry(folder, ref, false)).rejects.toThrow('your changes to notes.txt would be overwritten')
     await gitInFixture(fixtures, folder, 'checkout', '--', 'notes.txt')
@@ -209,5 +225,28 @@ describe('applyStashEntry and dropStashEntry', () => {
 
     // Calling restoreAutoStash again with the already-dropped ref swallows the error cleanly.
     await expect(restoreAutoStash(folder, ref!)).resolves.toBeUndefined()
+  })
+
+  it('refuses submodule-only stashes and never lets autoStash reuse a pre-existing stash', async () => {
+    const folder = await repoWithFiles()
+    await addMovedSubmoduleInFixture(fixtures, folder)
+
+    // 0 existing stashes + moved submodule -> NOTHING_TO_STASH (!after) and autoStash returns null.
+    await expect(createStash(folder, { message: 'sub', includeUntracked: true })).rejects.toThrow(NOTHING_TO_STASH)
+    expect(await autoStash(folder, 'auto')).toBeNull()
+
+    // Moved submodule + untracked file without includeUntracked -> ONLY_UNTRACKED_TO_STASH.
+    await writeFile(join(folder, 'scratch.txt'), 'temp\n')
+    await expect(createStash(folder, { message: '', includeUntracked: false })).rejects.toThrow(ONLY_UNTRACKED_TO_STASH)
+    await rm(join(folder, 'scratch.txt'))
+
+    // 1 existing stash + moved submodule -> NOTHING_TO_STASH (after === before), existing stash stays untouched.
+    await writeFile(join(folder, 'notes.txt'), 'real change\n')
+    await createStash(folder, { message: 'Existing stash', includeUntracked: false })
+    const [existing] = await readStashes(folder)
+    await expect(createStash(folder, { message: 'sub', includeUntracked: true })).rejects.toThrow(NOTHING_TO_STASH)
+    expect(await readStashCount(folder)).toBe(1)
+    expect((await readStashes(folder))[0]!.hash).toBe(existing!.hash)
+    expect(await autoStash(folder, 'auto')).toBeNull()
   })
 })
