@@ -14,15 +14,18 @@ export interface PathToRestore {
 }
 
 /**
- * The first thing on disk that putting one of `restoring` back would overwrite, or null. `leaving` says whether a
- * path will have been moved out of the way by then.
+ * The first thing on disk that putting one of `restoring` back would overwrite, or null. `leaving` are the paths that
+ * will have been moved out of the way by then, as git lists them: a folder's ends in '/', and takes all that is in it.
  */
 export async function firstInTheWay(
   folder: string,
   restoring: PathToRestore[],
-  leaving: (path: string) => boolean,
+  leaving: string[],
 ): Promise<{ change: string; inTheWay: string } | null> {
   const listFolder = folderLister(folder)
+  const leavingDisk = new Set(await Promise.all(leaving.map(asOnDisk)))
+  const foldersLeaving = [...leavingDisk].filter((path) => path.endsWith('/'))
+  const isLeaving = (path: string) => leavingDisk.has(path) || foldersLeaving.some((parent) => path.startsWith(parent))
   for (const { path, change, known } of restoring) {
     const inTheWay = await inTheWayOf(path, known)
     if (inTheWay !== null) return { change, inTheWay }
@@ -38,9 +41,19 @@ export async function firstInTheWay(
       here = here === '' ? entry.name : `${here}/${entry.name}`
       if (entry.isDirectory()) continue
       const isTheFile = depth === names.length - 1 && known
-      return isTheFile || leaving(here) ? null : here
+      return isTheFile || isLeaving(here) ? null : here
     }
     return firstStayingIn(here)
+  }
+
+  /** A listed path with its names as the disk has them: renaming a file in case alone leaves git listing the old one. */
+  async function asOnDisk(path: string): Promise<string> {
+    let here = ''
+    for (const name of path.split('/')) {
+      const onDisk = name === '' ? name : ((await entryNamed(here, name))?.name ?? name)
+      here = here === '' ? onDisk : `${here}/${onDisk}`
+    }
+    return here
   }
 
   /** The name may differ from the one on disk in case alone, where the disk takes the two for one. */
@@ -55,7 +68,7 @@ export async function firstInTheWay(
   async function firstStayingIn(parent: string): Promise<string | null> {
     for (const entry of await listFolder(parent)) {
       const path = `${parent}/${entry.name}`
-      const staying = entry.isDirectory() ? await firstStayingIn(path) : leaving(path) ? null : path
+      const staying = entry.isDirectory() ? await firstStayingIn(path) : isLeaving(path) ? null : path
       if (staying !== null) return staying
     }
     return null

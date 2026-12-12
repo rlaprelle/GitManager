@@ -47,7 +47,10 @@ const title = computed(() => {
 })
 
 const verb = computed(() => (props.pending?.kind === 'pull' ? 'pull' : 'switch'))
-const inTheWay = computed(() => (props.pending?.untracked ? 'untracked files' : 'uncommitted changes in'))
+const inTheWay = computed(() => {
+  if (!props.pending?.untracked) return 'uncommitted changes in'
+  return props.pending.files.length === 1 ? 'an untracked file' : 'untracked files'
+})
 
 const PLAIN_BUTTON =
   'inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled'

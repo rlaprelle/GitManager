@@ -178,6 +178,11 @@ describe('the map against the repository as it is', () => {
       'src/components/ConfirmDialog.vue': ['merge', 'history'],
       // The header's repository name (header-repo), checked by repositories.spec in both suites and e2e-electron/app.spec.
       'src/components/AppHeader.vue': ['repositories', 'app'],
+      // What a switch, a pull, a merge or a stash would overwrite, in each one's words.
+      'src/lib/overwrite.ts': ['branches', 'remote', 'merge', 'uncommitted'],
+      // An operation unfinished in a terminal stops a discard, a commit, a stash and a merge.
+      'src/lib/unfinished.ts': ['uncommitted', 'merge'],
+      'electron/main/git/filesInTheWay.ts': ['uncommitted'],
     }
     for (const [file, areas] of Object.entries(drivenBy)) expect(AREA_MAP[file], file).toEqual(expect.arrayContaining(areas))
   })

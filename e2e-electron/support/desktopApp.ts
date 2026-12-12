@@ -94,6 +94,7 @@ export async function open(env: Record<string, string>): Promise<void> {
   if (!folder) throw new Error('open() needs GIT_MANAGER_USER_DATA: every launch gets a data folder of its own')
   app = await electron.launch({ args: [`--user-data-dir=${folder}`, HAS_A_MOUSE, '.'], env: settings })
   await evidence.record(app)
+  await useRecycleBinIn(recycleBinIn(folder))
   window = await app.firstWindow()
   if (settings.GIT_MANAGER_HIDDEN_WINDOW === '1') await behaveAsFocused(window)
   const hasAMouse = await window.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches)
@@ -130,19 +131,26 @@ export async function closeApp(): Promise<void> {
   app = undefined
 }
 
+/** Where this test finds what the app put in the Recycle Bin, by name; a second of the same name is '2 draft.txt'. */
+export const recycleBin = () => recycleBinIn(userData)
+const recycleBinIn = (dataFolder: string) => join(dataFolder, 'recycle-bin')
+
 /**
  * Stands in for the Recycle Bin, so that no test leaves anything in this machine's: what the app puts there is moved
- * to a folder of the test's own, which this answers.
+ * to this folder. `open` does it for every launch, so that a test can't forget to.
  */
-export async function useOwnRecycleBin(): Promise<string> {
-  const bin = join(userData, 'recycle-bin')
-  await app!.evaluate(({ shell }, folder) => {
-    const { mkdirSync, renameSync } = process.getBuiltinModule('node:fs')
+async function useRecycleBinIn(folder: string): Promise<void> {
+  await app!.evaluate(({ shell }, bin) => {
+    const { existsSync, mkdirSync, renameSync } = process.getBuiltinModule('node:fs')
     const { basename, join: joinPath } = process.getBuiltinModule('node:path')
-    mkdirSync(folder, { recursive: true })
-    shell.trashItem = async (path) => renameSync(path, joinPath(folder, basename(path)))
-  }, bin)
-  return bin
+    mkdirSync(bin, { recursive: true })
+    shell.trashItem = async (path) => {
+      const name = basename(path)
+      let place = joinPath(bin, name)
+      for (let copy = 2; existsSync(place); copy++) place = joinPath(bin, `${copy} ${name}`)
+      renameSync(path, place)
+    }
+  }, folder)
 }
 
 /** The Recycle Bin refuses everything, as it does a file another program has open. */

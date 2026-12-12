@@ -1269,8 +1269,9 @@ describe('App showing a commit’s details', () => {
       const dialog = openDialog(wrapper)!
       expect(dialog.get('h2').text()).toBe('Discard all 6 changed files?')
       expect(dialog.findAll('p').map((effect) => effect.text())).toEqual([
-        '4 files go back to how they were in the last commit, their staged changes included. This can’t be undone.',
-        '2 new files will be moved to the Recycle Bin.',
+        '3 files go back to how they were in the last commit, their staged changes included. This can’t be undone.',
+        '1 renamed file goes back to its old name, as it was in the last commit. The one now at the new name will be moved to the Recycle Bin.',
+        '1 new file and 1 new folder will be moved to the Recycle Bin.',
       ])
       expect(dialog.findAll('li').at(-1)!.text()).toBe('and 1 more')
       await answer(wrapper, 'Discard all')

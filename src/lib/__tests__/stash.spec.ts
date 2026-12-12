@@ -88,7 +88,11 @@ describe('withStashedChanges', () => {
 
 describe('failedWithChangesStashed', () => {
   it('adds where the changes are to the failure', () => {
-    expect(failedWithChangesStashed('no such branch.', 'disk full')).toBe('no such branch; your changes are still in a stash: disk full')
-    expect(failedWithChangesStashed('no such branch', 'disk full')).toBe('no such branch; your changes are still in a stash: disk full')
+    const stuck = { kind: 'stuck', reason: 'disk full' } as const
+    expect(failedWithChangesStashed('no such branch.', stuck)).toBe('no such branch; your changes are still in a stash: disk full')
+    expect(failedWithChangesStashed('no such branch', stuck)).toBe('no such branch; your changes are still in a stash: disk full')
+    expect(failedWithChangesStashed('no such branch.', { kind: 'conflicts', files: ['a.ts', 'b.ts'] })).toBe(
+      'no such branch; bringing your stashed changes back had conflicts in a.ts and b.ts. The stash was kept.',
+    )
   })
 })

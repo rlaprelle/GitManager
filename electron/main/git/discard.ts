@@ -104,10 +104,7 @@ function planFor(entries: ListedChange[]): DiscardPlan {
 
 /** The Recycle Bin comes first: a file it refuses then stops everything before anything is lost for good. */
 async function applyDiscard(folder: string, { toTrash, toForget, toRestore }: DiscardPlan, trashItem: TrashItem): Promise<void> {
-  const trashed = new Set(toTrash)
-  const trashedFolders = toTrash.filter((path) => path.endsWith('/'))
-  const leaving = (path: string) => trashed.has(path) || trashedFolders.some((parent) => path.startsWith(parent))
-  const blocked = await firstInTheWay(folder, toRestore, leaving)
+  const blocked = await firstInTheWay(folder, toRestore, toTrash)
   if (blocked) throw new GitError(discardWouldOverwrite(blocked.change, blocked.inTheWay))
 
   for (const path of toTrash) {

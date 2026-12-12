@@ -1,4 +1,4 @@
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { commitInFixture, createScratchRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
@@ -6,10 +6,10 @@ import {
   diffViewer,
   fixtures,
   launch,
+  recycleBin,
   recycleBinRefuses,
   status,
   useDesktopApp,
-  useOwnRecycleBin,
   window,
 } from './support/desktopApp'
 
@@ -61,7 +61,6 @@ test.describe('discarding uncommitted changes in real git', () => {
 
   test('puts a file git has no copy of in the Recycle Bin, whole', async () => {
     const repo = await openWithChanges('e2e-discard-new')
-    const bin = await useOwnRecycleBin()
     const dialog = await askToDiscard('draft.txt')
     await expect(dialog).toContainText('The new file will be moved to the Recycle Bin.')
     await expect(dialog).not.toContainText('can’t be undone')
@@ -69,12 +68,11 @@ test.describe('discarding uncommitted changes in real git', () => {
     await expect(dialog).toBeHidden()
     await expect(status()).toHaveText('Discarded draft.txt')
     expect(await exists(join(repo, 'draft.txt'))).toBe(false)
-    expect(await readFile(join(bin, 'draft.txt'), 'utf8')).toBe('only copy\n')
+    expect(await readFile(join(recycleBin(), 'draft.txt'), 'utf8')).toBe('only copy\n')
   })
 
   test('discards everything, staged or not, and the uncommitted row goes', async () => {
     const repo = await openWithChanges('e2e-discard-all')
-    const bin = await useOwnRecycleBin()
     await diffViewer().getByTestId('discard-all').click()
     const dialog = window.getByRole('dialog', { name: 'Discard all 3 changed files?' })
     await expect(dialog).toContainText(
@@ -86,8 +84,29 @@ test.describe('discarding uncommitted changes in real git', () => {
     await expect(status()).toHaveText('Discarded 3 files')
     expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe(LINES.join('\n'))
     expect(await readFile(join(repo, 'other.txt'), 'utf8')).toBe('original\n')
-    expect(await readFile(join(bin, 'draft.txt'), 'utf8')).toBe('only copy\n')
+    expect(await readFile(join(recycleBin(), 'draft.txt'), 'utf8')).toBe('only copy\n')
     await expect(window.getByTestId('uncommitted-row')).toHaveCount(0)
+  })
+
+  test('undoes a move, with a new file where the moved one was, and has both in the Recycle Bin', async () => {
+    const repo = await createScratchRepository(fixtures, 'e2e-discard-move')
+    await commitInFixture(fixtures, repo, 'notes.txt', LINES.join('\n'), 'Add notes')
+    await mkdir(join(repo, 'docs'))
+    await gitInFixture(fixtures, repo, 'mv', 'notes.txt', 'docs/notes.txt')
+    await writeFile(join(repo, 'notes.txt'), 'new notes\n')
+    await launch([{ id: 'move', path: repo }])
+
+    await diffViewer().getByTestId('discard-all').click()
+    const dialog = window.getByRole('dialog', { name: 'Discard all 2 changed files?' })
+    await expect(dialog).toContainText(
+      '1 renamed file goes back to its old name, as it was in the last commit. The one now at the new name will be moved to the Recycle Bin.',
+    )
+    await expect(dialog).toContainText('1 new file will be moved to the Recycle Bin.')
+    await dialog.getByRole('button', { name: 'Discard all' }).click()
+    await expect(status()).toHaveText('Discarded 2 files')
+    expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe(LINES.join('\n'))
+    const binned = await Promise.all((await readdir(recycleBin())).map((name) => readFile(join(recycleBin(), name), 'utf8')))
+    expect(binned.sort()).toEqual([LINES.join('\n'), 'new notes\n'])
   })
 
   test('discards nothing when the Recycle Bin refuses a file, and says so until dismissed', async () => {

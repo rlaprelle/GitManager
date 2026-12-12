@@ -1,4 +1,4 @@
-import { lstat, rm } from 'node:fs/promises'
+import { lstat, rm, rmdir } from 'node:fs/promises'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { type OverwrittenFiles, overwriteRefusal } from '../../../src/lib/overwrite'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
@@ -11,6 +11,7 @@ import {
   type StashedChanges,
   bringingBackWouldOverwrite,
   failedWithChangesStashed,
+  keptDespiteAsking,
   parseStashSubject,
   stashAppliedMessage,
   stashApplyConflictMessage,
@@ -169,21 +170,25 @@ export class StashWouldOverwrite extends GitError {
  * conflicted paths are returned. A refusal changes nothing.
  */
 export async function applyStashEntry(folder: string, ref: StashRef, dropAfter: boolean): Promise<StashApplyResult> {
+  return applyEntry(folder, await verifiedStash(folder, ref), dropAfter)
+}
+
+async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean): Promise<StashApplyResult> {
   const unfinished = await unfinishedOperation(folder)
   if (unfinished !== null) throw new GitError(unfinishedStashReason(unfinished))
-  const entry = await verifiedStash(folder, ref)
   const untracked = (await stashUntrackedFiles(folder, entry.hash)).map((file) => file.path)
-  // Git writes the stash's tracked edits before it notices an untracked file in the way, so look first.
-  const clashing = await existingPaths(folder, untracked)
-  if (clashing.length > 0) throw new StashWouldOverwrite({ files: clashing, untracked: true })
+  // Git writes the stash's tracked edits even when something is where an untracked file goes, so look first.
+  const { inTheWay, newFolders } = await lookWhereFilesGo(folder, untracked)
+  if (inTheWay.length > 0) throw new StashWouldOverwrite({ files: inTheWay, untracked: true })
 
   try {
     await applyKeepingStaged(folder, entry.hash)
   } catch (error) {
     const conflicts = (await readWorkingTree(folder)).filter((change) => change.conflicted).map((change) => change.path)
     if (conflicts.length > 0) return { message: stashApplyConflictMessage(entry, conflicts), conflicts }
-    // Git writes the stash's untracked files before it checks the tracked ones. None was there before (see above).
+    // Git writes the stash's untracked files even when it refuses the tracked ones. None was there before (see above).
     for (const path of untracked) await rm(insideRepoPath(folder, path), { force: true })
+    for (const path of newFolders.reverse()) await rmdir(insideRepoPath(folder, path)).catch(() => {})
     throw overwriteRefused(error) ?? error
   }
   if (!dropAfter) return { message: stashAppliedMessage(entry) }
@@ -191,10 +196,29 @@ export async function applyStashEntry(folder: string, ref: StashRef, dropAfter: 
   return { message: stashPoppedMessage(entry) }
 }
 
-async function existingPaths(folder: string, paths: string[]): Promise<string[]> {
-  const stats = await Promise.all(paths.map((path) => lstat(insideRepoPath(folder, path)).catch(() => null)))
-  return paths.filter((_, index) => stats[index] !== null)
+/**
+ * What stops git from writing these new files: anything at all where one goes, an empty folder included, and a file
+ * where one of its folders goes. `newFolders` are the folders git will make for them, each before those inside it.
+ */
+async function lookWhereFilesGo(folder: string, files: string[]): Promise<{ inTheWay: string[]; newFolders: string[] }> {
+  const look = (paths: string[]) =>
+    Promise.all(paths.map(async (path) => ({ path, stats: await lstat(insideRepoPath(folder, path)).catch(() => null) })))
+  const [parents, places] = await Promise.all([look([...new Set(files.flatMap(foldersAbove))]), look(files)])
+  const blocking = [...parents.filter(({ stats }) => stats && !stats.isDirectory()), ...places.filter(({ stats }) => stats)]
+  return {
+    inTheWay: blocking.map(({ path }) => path),
+    newFolders: parents.filter(({ stats }) => !stats).map(({ path }) => path),
+  }
 }
+
+/** 'a/b/c.txt' → ['a', 'a/b'] */
+function foldersAbove(path: string): string[] {
+  const names = path.split('/')
+  return names.slice(1).map((_, index) => names.slice(0, index + 1).join('/'))
+}
+
+/** How `git stash apply --index` says that it's only what was staged that can't come back. */
+const INDEX_DOES_NOT_FIT = 'Try without --index'
 
 /**
  * `git stash apply`, with `--index` (what was staged comes back staged) when nothing is staged now: with something
@@ -202,12 +226,13 @@ async function existingPaths(folder: string, paths: string[]): Promise<string[]>
  * staged version no longer fits the commit checked out; the changes then come back not staged.
  */
 async function applyKeepingStaged(folder: string, hash: string): Promise<void> {
-  const apply = (...options: string[]) => runGit(folder, ['stash', 'apply', '--quiet', ...options, hash])
+  // In English whatever the user's language is: what git says is how the refusal of --index is known.
+  const apply = (...options: string[]) => runGit(folder, ['stash', 'apply', '--quiet', ...options, hash], { env: { LC_ALL: 'C' } })
   if ((await readWorkingTree(folder)).some((change) => change.stagedHalf !== null)) return void (await apply())
   try {
     await apply('--index')
   } catch (error) {
-    if ((await readWorkingTree(folder)).some((change) => change.conflicted) || overwriteRefused(error)) throw error
+    if (!(error instanceof GitError && error.stderr.includes(INDEX_DOES_NOT_FIT))) throw error
     await apply()
   }
 }
@@ -245,7 +270,7 @@ export async function autoStash(folder: string, message: string): Promise<StashR
  * Runs `move` (a switch or a pull) with every uncommitted change stashed out of its way, then brings the changes back
  * or leaves them stashed, as `mode` says; `stashed` is null when there was nothing to stash. Once `move` is done it is
  * never reported as failed: changes that can't come back are told as still stashed. When `move` itself fails, the
- * changes are put back and it fails as it did, saying so if they couldn't be.
+ * changes are put back and it fails as it did, saying so if they couldn't be, or not cleanly.
  */
 export async function withChangesStashed<T>(
   folder: string,
@@ -260,15 +285,18 @@ export async function withChangesStashed<T>(
     moved = await move()
   } catch (error) {
     const putBack = await bringBack(folder, ref)
-    if (putBack.kind !== 'stuck') throw error
-    throw new GitError(failedWithChangesStashed(errorMessage(error), putBack.reason))
+    if (!keptDespiteAsking(putBack)) throw error
+    throw new GitError(failedWithChangesStashed(errorMessage(error), putBack))
   }
   return { moved, stashed: mode === 'keep' ? { kind: 'left' } : await bringBack(folder, ref) }
 }
 
-async function bringBack(folder: string, ref: StashRef): Promise<StashedChanges> {
+/** Finds the stash by its hash alone: a hook of the move's, or a terminal, may have made another on top of it. */
+async function bringBack(folder: string, { hash }: StashRef): Promise<StashedChanges> {
   try {
-    const { conflicts } = await applyStashEntry(folder, ref, true)
+    const entry = (await readStashes(folder)).find((stash) => stash.hash === hash)
+    if (!entry) throw new GitError(STASH_LIST_CHANGED)
+    const { conflicts } = await applyEntry(folder, entry, true)
     return conflicts ? { kind: 'conflicts', files: conflicts } : { kind: 'back' }
   } catch (error) {
     const reason = error instanceof StashWouldOverwrite ? bringingBackWouldOverwrite(error.overwritten.files) : errorMessage(error)

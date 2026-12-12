@@ -87,6 +87,26 @@ describe('the question before a discard', () => {
     expect(effects(file({ path: 'docs/', kind: 'folder', status: 'A', untracked: true }))).toEqual(['The new folder will be moved to the Recycle Bin.'])
   })
 
+  it('counts new files and new folders apart', () => {
+    const folder = file({ path: 'docs/', kind: 'folder', status: 'A', untracked: true })
+    expect(effects(added, folder)).toEqual(['1 new file and 1 new folder will be moved to the Recycle Bin.'])
+    expect(effects(folder, { ...folder, path: 'notes/' })).toEqual(['2 new folders will be moved to the Recycle Bin.'])
+  })
+
+  it('says a renamed file goes back to its old name, and the one now at the new name to the Recycle Bin', () => {
+    const renamed = file({ path: 'b.ts', oldPath: 'a.ts', status: 'R', staged: 'all', stagedHalf: { status: 'R', oldPath: 'a.ts' }, unstagedHalf: null })
+    expect(effects(renamed)).toEqual([
+      'The file goes back to a.ts, as it was in the last commit. The one now at b.ts will be moved to the Recycle Bin.',
+    ])
+    expect(effects(edited, renamed)).toEqual([
+      '1 file goes back to how it was in the last commit. This can’t be undone.',
+      '1 renamed file goes back to its old name, as it was in the last commit. The one now at the new name will be moved to the Recycle Bin.',
+    ])
+    expect(effects(renamed, { ...renamed, path: 'c.ts', oldPath: 'd.ts' })).toEqual([
+      '2 renamed files go back to their old names, as they were in the last commit. The ones now at the new names will be moved to the Recycle Bin.',
+    ])
+  })
+
   it('says both when there are both', () => {
     expect(effects(edited, added)).toEqual([
       '1 file goes back to how it was in the last commit. This can’t be undone.',

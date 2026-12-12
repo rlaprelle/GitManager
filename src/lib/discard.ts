@@ -69,13 +69,15 @@ export interface DiscardQuestion {
 /** The question before discarding these changes: one file's, or every one there is (`all`). */
 export function discardQuestion(changes: WorkingTreeChange[], all: boolean): DiscardQuestion {
   const added = changes.filter(isNew)
-  const tracked = changes.filter((change) => !isNew(change))
+  const renamed = changes.filter(isRenamed)
+  const tracked = changes.filter((change) => !isNew(change) && !isRenamed(change))
   const paths = [...new Set(changes.map((change) => change.path))]
   return {
     title: all ? `Discard all ${pluralize(paths.length, 'changed file', 'changed files')}?` : `Discard ${paths[0]}?`,
     confirmLabel: all ? 'Discard all' : 'Discard',
     effects: [
       ...(tracked.length > 0 ? [goBackEffect(tracked, changes.length === 1)] : []),
+      ...(renamed.length > 0 ? [goBackToOldNameEffect(renamed, changes.length === 1)] : []),
       ...(added.length > 0 ? [recycleBinEffect(added, changes.length === 1)] : []),
     ],
     names: paths.slice(0, NAMED_IN_QUESTION),
@@ -99,6 +101,10 @@ function isNew(change: WorkingTreeChange): boolean {
   return change.untracked || change.status === 'A'
 }
 
+function isRenamed(change: WorkingTreeChange): boolean {
+  return change.oldPath !== undefined
+}
+
 function goBackEffect(tracked: WorkingTreeChange[], alone: boolean): string {
   const one = tracked.length === 1
   const files = alone ? 'The file' : pluralize(tracked.length, 'file', 'files')
@@ -107,7 +113,23 @@ function goBackEffect(tracked: WorkingTreeChange[], alone: boolean): string {
   return `${files} ${goBack} in the last commit${staged}. This can’t be undone.`
 }
 
+function goBackToOldNameEffect(renamed: WorkingTreeChange[], alone: boolean): string {
+  const [{ oldPath, path }] = renamed as [WorkingTreeChange]
+  if (alone) return `The file goes back to ${oldPath}, as it was in the last commit. The one now at ${path} will be moved to the Recycle Bin.`
+  if (renamed.length === 1) {
+    return '1 renamed file goes back to its old name, as it was in the last commit. The one now at the new name will be moved to the Recycle Bin.'
+  }
+  const files = pluralize(renamed.length, 'renamed file', 'renamed files')
+  return `${files} go back to their old names, as they were in the last commit. The ones now at the new names will be moved to the Recycle Bin.`
+}
+
 function recycleBinEffect(added: WorkingTreeChange[], alone: boolean): string {
-  const files = alone ? `The new ${added[0]!.kind === 'folder' ? 'folder' : 'file'}` : pluralize(added.length, 'new file', 'new files')
-  return `${files} will be moved to the Recycle Bin.`
+  const folders = added.filter((change) => change.kind === 'folder').length
+  const files = added.length - folders
+  if (alone) return `The new ${folders === 1 ? 'folder' : 'file'} will be moved to the Recycle Bin.`
+  const counts = [
+    ...(files > 0 ? [pluralize(files, 'new file', 'new files')] : []),
+    ...(folders > 0 ? [pluralize(folders, 'new folder', 'new folders')] : []),
+  ]
+  return `${counts.join(' and ')} will be moved to the Recycle Bin.`
 }

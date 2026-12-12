@@ -66,13 +66,15 @@ describe('BlockedChangesDialog', () => {
 
   it('doesn’t offer to bring an untracked file back, which git couldn’t do, and says why', async () => {
     const pull = open(PULL_PENDING)
-    expect(pull.text()).toContain('Pulling main would overwrite untracked files:')
+    expect(pull.text()).toContain('Pulling main would overwrite an untracked file:')
     expect(buttons(pull)).toEqual(['Cancel', 'Stash and pull'])
     expect(pull.text()).toContain('Your changes will stay in the stash: an untracked file can’t come back where there is now another of its name.')
     await pull.get('[data-testid="blocked-stash-keep"]').trigger('click')
     expect(pull.emitted('choose')).toEqual([['keep']])
 
-    expect(buttons(open({ ...CHECKOUT_PENDING, untracked: true }))).toEqual(['Cancel', 'Stash and switch'])
+    const checkout = open({ ...CHECKOUT_PENDING, untracked: true })
+    expect(checkout.text()).toContain('Switching to release/1.8 would overwrite untracked files:')
+    expect(buttons(checkout)).toEqual(['Cancel', 'Stash and switch'])
   })
 
   it('closes on Escape, unless the operation is running', async () => {

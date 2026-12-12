@@ -78,8 +78,11 @@ export type StashedChanges =
   /** Not brought back, for this reason; they are all still in the stash. */
   | { kind: 'stuck'; reason: string }
 
+/** The changes were to come back, and the stash is still needed. */
+export type KeptStash = Extract<StashedChanges, { kind: 'conflicts' | 'stuck' }>
+
 /** Whether the changes were to come back and the stash is still needed: something the user shouldn't miss. */
-export function keptDespiteAsking(stashed: StashedChanges): boolean {
+export function keptDespiteAsking(stashed: StashedChanges): stashed is KeptStash {
   return stashed.kind === 'conflicts' || stashed.kind === 'stuck'
 }
 
@@ -91,10 +94,15 @@ export function withStashedChanges(done: string, stashed: StashedChanges): strin
     case 'back':
       return `${done} and brought your stashed changes back`
     case 'conflicts':
-      return `${done}, but bringing your stashed changes back had conflicts in ${fileList(stashed.files)}. The stash was kept.`
     case 'stuck':
-      return `${done}, but your changes are still in a stash: ${stashed.reason}`
+      return `${done}, but ${whyKept(stashed)}`
   }
+}
+
+function whyKept(kept: KeptStash): string {
+  return kept.kind === 'conflicts'
+    ? `bringing your stashed changes back had conflicts in ${fileList(kept.files)}. The stash was kept.`
+    : `your changes are still in a stash: ${kept.reason}`
 }
 
 /** Why stashed changes stayed in their stash when these files are where they would go. */
@@ -102,7 +110,7 @@ export function bringingBackWouldOverwrite(files: string[]): string {
   return `bringing them back would overwrite ${fileList(files)}`
 }
 
-/** A failed switch's or pull's own words, when the changes stashed for it couldn't be put back either. */
-export function failedWithChangesStashed(failure: string, reason: string): string {
-  return `${failure.replace(/\.$/, '')}; your changes are still in a stash: ${reason}`
+/** A failed switch's or pull's own words, when the changes stashed for it couldn't be put back either, or not cleanly. */
+export function failedWithChangesStashed(failure: string, kept: KeptStash): string {
+  return `${failure.replace(/\.$/, '')}; ${whyKept(kept)}`
 }

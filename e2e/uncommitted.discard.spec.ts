@@ -56,7 +56,7 @@ test.describe('discarding uncommitted changes', () => {
     const dialog = page.getByRole('dialog', { name: /Discard all \d+ changed files\?/ })
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText('This can’t be undone.')
-    await expect(dialog).toContainText('2 new files will be moved to the Recycle Bin.')
+    await expect(dialog).toContainText('1 new file and 1 new folder will be moved to the Recycle Bin.')
     await dialog.getByRole('button', { name: 'Discard all' }).click()
     await expect(dialog).toBeHidden()
     await expect(status(page)).toContainText('Discarded ')

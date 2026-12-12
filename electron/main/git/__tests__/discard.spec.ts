@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { discardWouldOverwrite } from '../../../../src/lib/discard'
@@ -257,6 +257,22 @@ describe('discardPaths, where putting a file back would overwrite one git has no
     expect(await readWorkingTree(folder)).toEqual([])
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
     expect(await readFile(join(folder, 'docs', 'guide.txt'), 'utf8')).toBe('guide\n')
+  })
+
+  // Where the disk takes the two names for one (Windows), git lists only the staged one; elsewhere it lists both.
+  it('takes a new file out of the way though its name on disk differs in case from the one staged', async () => {
+    const folder = await repoWithFiles()
+    await rm(join(folder, 'old.txt'))
+    await mkdir(join(folder, 'old.txt'))
+    await writeFile(join(folder, 'old.txt', 'New.txt'), 'mine\n')
+    await gitInFixture(fixtures, folder, 'add', '--all')
+    await rename(join(folder, 'old.txt', 'New.txt'), join(folder, 'old.txt', 'new.txt'))
+    const paths = (await readWorkingTree(folder)).map((change) => change.path)
+    const bin = recycleBin(folder)
+    await discardPaths(folder, paths, bin.trashItem)
+    expect(Object.values(bin.contents)).toEqual(['mine\n'])
+    expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
+    expect(await readWorkingTree(folder)).toEqual([])
   })
 
   it('discards both changes of a path: the file git was told to forget, and the one still there', async () => {
