@@ -145,64 +145,6 @@ describe('useGitManager Sprint 4: discard, stash, and blocked changes', () => {
     expect(gm.commit.value).toBeDefined()
   })
 
-  it('offers stash-and-keep, stash-and-carry, and cancel when checkout or pull is blocked, and stashes to unblock merge', async () => {
-    const repos = structuredClone(sampleRepositories)
-    const storefront = repos.find((r) => r.id === 'storefront')!
-    storefront.localBranches.find((b) => b.name === 'develop')!.behind = 2
-    storefront.localBranches.find((b) => b.name === 'develop')!.ahead = 0
-    storefront.pullBlockedBy = { files: ['src/cart/CartDrawer.tsx'] }
-
-    const source = new MockGitDataSource(repos, 0)
-    const { gm } = makeManager(source)
-    await gm.load()
-    await gm.selectRepository('storefront')
-
-    // 1. Blocked checkout: cancel leaves everything untouched.
-    await gm.checkoutBranch('release/1.8')
-    expect(gm.pendingBlockedChanges.value).toMatchObject({ kind: 'checkout', destination: 'release/1.8' })
-    expect(gm.currentBranch.value).toBe('develop')
-    gm.cancelBlockedChanges()
-    expect(gm.pendingBlockedChanges.value).toBeNull()
-    expect(gm.status.value).toBe('Checkout cancelled; nothing changed')
-
-    // 2. Blocked checkout -> stash, switch, and bring back cleanly.
-    await gm.checkoutBranch('release/1.8')
-    await gm.confirmBlockedChanges('carry')
-    expect(gm.currentBranch.value).toBe('release/1.8')
-    expect(gm.status.value).toBe('Switched to release/1.8 and brought your stashed changes back')
-    expect(gm.repository.value!.changedFileCount).toBeGreaterThan(0)
-
-    // 3. MergeDialog blockedBy on release/1.8 merging develop -> Stash changes unblocks preview immediately.
-    gm.openMergeDialog()
-    await gm.chooseMergeBranch('develop')
-    expect(gm.mergeCanStash.value).toBe(true)
-    await gm.stashForMerge()
-    expect(gm.mergeCanStash.value).toBe(false)
-    expect(gm.mergeBlocked.value).toBeNull()
-    gm.closeMergeDialog()
-
-    // Bring stashed changes back for remaining tests.
-    await gm.popStash(gm.stashes.value[0]!)
-
-    // 4. Blocked checkout with conflict on return -> keeps stash and warns.
-    await gm.checkoutBranch('feature/cart-redesign')
-    await gm.confirmBlockedChanges('carry')
-    expect(gm.currentBranch.value).toBe('feature/cart-redesign')
-    expect(gm.toasts.value.some((toast) => toast.kind === 'warning' && toast.message.includes('The stash was kept.'))).toBe(true)
-
-    // 5. Switch back to develop, test blocked pull -> cancel, then keep stashed.
-    await gm.checkoutBranch('develop')
-    await gm.pull()
-    expect(gm.pendingBlockedChanges.value).toMatchObject({ kind: 'pull', branch: 'develop', files: ['src/cart/CartDrawer.tsx'] })
-    gm.cancelBlockedChanges()
-    expect(gm.status.value).toBe('Pull cancelled; nothing changed')
-
-    await gm.pull()
-    await gm.confirmBlockedChanges('keep')
-    expect(gm.status.value).toContain('your changes were left in a stash')
-    expect(gm.uncommittedRows.value.every((row) => row.kind === 'submodule')).toBe(true)
-  })
-
   it('covers error, busy, unfinished, and guard branches across stashFlow, discard, merge-stash, and blocked pull/checkout', async () => {
     const repos = structuredClone(sampleRepositories)
     const storefront = repos.find((r) => r.id === 'storefront')!

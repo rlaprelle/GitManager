@@ -47,80 +47,28 @@ describe('GitCliDataSource checking out branches', () => {
     expect(await headOf(folder)).toBe('main')
   })
 
-  it('reports blocked files when changes would be overwritten, and supports stash-keep, stash-carry, and carry-conflict', async () => {
-    const { source, folder } = await checkoutRepository()
-    await commitInFixture(fixtures, folder, 'shared.txt', 'line 1\non main\nline 3\n', 'Add shared on main')
-    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'feature/local')
-    await commitInFixture(fixtures, folder, 'shared.txt', 'line 1\non feature\nline 3\n', 'Add shared on feature')
-    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
-    await writeFile(join(folder, 'shared.txt'), 'line 1\nedited\nline 3\n')
-
-    expect(await source.checkout('repo', { local: 'feature/local' })).toEqual({
-      kind: 'blocked',
-      files: ['shared.txt'],
-      untracked: false,
-    })
-    expect(await headOf(folder)).toBe('main')
-
-    // Keep stashed: switches, leaves working tree clean and stash on the stack.
-    const kept = await source.checkout('repo', { local: 'feature/local' }, { stash: 'keep' })
-    expect(kept).toEqual({
-      kind: 'switched',
-      branch: 'feature/local',
-      message: 'Switched to feature/local; your changes were left in a stash',
-    })
-    expect(await headOf(folder)).toBe('feature/local')
-    expect(await source.getWorkingTreeFiles('repo')).toEqual([])
-    expect((await source.getStashes('repo')).length).toBe(1)
-
-    // Switch back to main on a clean tree with stash option still works cleanly without creating a stash.
-    const cleanSwitch = await source.checkout('repo', { local: 'main' }, { stash: 'keep' })
-    expect(cleanSwitch).toEqual({ kind: 'switched', branch: 'main', message: 'Switched to main' })
-    expect((await source.getStashes('repo')).length).toBe(1)
-
-    // Carry back with conflict: switches, names conflicted files, and keeps the stash.
-    await writeFile(join(folder, 'shared.txt'), 'line 1\nconflicting edit\nline 3\n')
-    const conflicted = await source.checkout('repo', { local: 'feature/local' }, { stash: 'carry' })
-    expect(conflicted).toMatchObject({
-      kind: 'switched',
-      branch: 'feature/local',
-      stashConflicts: ['shared.txt'],
-    })
-    expect(conflicted.kind === 'switched' && conflicted.message).toContain('shared.txt')
-    expect(conflicted.kind === 'switched' && conflicted.message).toContain('The stash was kept.')
-    expect((await source.getStashes('repo')).length).toBe(2)
-
-    // Clean carry: edit a non-conflicting line far away from the other branch's edit.
-    await source.discard('repo', ['shared.txt'])
-    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
-    await writeFile(join(folder, 'shared.txt'), 'line 1\non main\nline 3\n')
-    await writeFile(join(folder, 'extra.txt'), 'carry me\n')
-    const carried = await source.checkout('repo', { local: 'feature/local' }, { stash: 'carry' })
-    expect(carried).toEqual({
-      kind: 'switched',
-      branch: 'feature/local',
-      message: 'Switched to feature/local and brought your stashed changes back',
-    })
-    expect((await source.getWorkingTreeFiles('repo')).map((c) => c.path)).toContain('extra.txt')
-    expect((await source.getStashes('repo')).length).toBe(2)
-  })
-
-  it('reports blocked untracked files and rolls back auto-stash when the switch itself fails', async () => {
+  // What is in the way, and what becomes of it with a stash, are the contract's rules; these are real git's own cases.
+  it('puts the changes back when the switch they were stashed for fails', async () => {
     const { source, folder } = await checkoutRepository()
     await writeFile(join(folder, 'local.txt'), 'mine\n')
-    expect(await source.checkout('repo', { local: 'feature/local' })).toEqual({
-      kind: 'blocked',
-      files: ['local.txt'],
-      untracked: true,
-    })
-    expect(await headOf(folder)).toBe('main')
-
-    // If feature/local is checked out in another worktree, auto-stash must roll back on failure.
-    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', `${folder}-wt-rollback`, 'feature/local')
+    // Git won't check out a branch that another worktree has.
+    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', `${folder}-elsewhere`, 'feature/local')
     await expect(source.checkout('repo', { local: 'feature/local' }, { stash: 'carry' })).rejects.toThrow(/feature\/local' is already/)
     expect(await headOf(folder)).toBe('main')
-    expect((await source.getWorkingTreeFiles('repo')).map((c) => c.path)).toEqual(['local.txt'])
+    expect((await source.getWorkingTreeFiles('repo')).map((change) => change.path)).toEqual(['local.txt'])
     expect(await source.getStashes('repo')).toEqual([])
+  })
+
+  it('brings stashed changes to a new branch from a remote one, whose post-checkout hook’s complaint is passed on', async () => {
+    const { source, folder } = await checkoutRepository()
+    await writeFile(join(folder, 'local.txt'), 'mine\n')
+    await failingPostCheckoutHook(folder, 'echo "run npm install" >&2')
+    expect(await source.checkout('repo', { remote: 'origin/feature/remote' }, { stash: 'carry' })).toEqual({
+      kind: 'switched',
+      branch: 'feature/remote',
+      message:
+        'Switched to a new branch feature/remote, tracking origin/feature/remote and brought your stashed changes back; the repository’s post-checkout hook failed: run npm install',
+    })
   })
 
   it('asks before leaving commits that no branch contains, and switches once told to', async () => {

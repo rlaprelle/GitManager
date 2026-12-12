@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { ContractGroup, ContractSubjects } from '../../../../src/services/__tests__/gitDataSourceContract'
+import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import {
   type Fixtures,
@@ -181,6 +181,36 @@ export const realGitSubjects: ContractSubjects = {
     if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
   },
+  inTheWay: async (what) => {
+    const folder = await repositoryWithChangesInTheWay(what)
+    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', other: 'other', file: 'shared.txt' }
+  },
+}
+
+let blockedRepositories = 0
+
+/**
+ * A repository on main with an uncommitted shared.txt; origin/main, which main tracks, and the branch other are both
+ * one commit further on, where shared.txt's first line is changed (or where the file is added, when it is untracked here).
+ */
+async function repositoryWithChangesInTheWay(what: InTheWay): Promise<string> {
+  const folder = await createScratchRepository(fixtures, `in-the-way-${++blockedRepositories}`)
+  const write = (...lines: string[]) => writeFile(join(folder, 'shared.txt'), lines.map((line) => `${line}\n`).join(''))
+  const commit = (message: string) =>
+    gitInFixture(fixtures, folder, 'add', 'shared.txt').then(() => gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', message))
+  if (what !== 'untrackedFile') {
+    await write('1', '2', '3', '4', '5')
+    await commit('Share a file')
+  }
+  const behind = (await gitInFixture(fixtures, folder, 'rev-parse', 'HEAD')).trim()
+  await write('theirs', '2', '3', '4', '5')
+  await commit('Change the shared file')
+  await gitInFixture(fixtures, folder, 'branch', 'other')
+  await pushToNewOrigin(folder)
+  await gitInFixture(fixtures, folder, 'reset', '--quiet', '--hard', behind)
+  if (what === 'edit') await write('1', '2', '3', '4', 'mine')
+  else await write('mine', '2', '3', '4', '5')
+  return folder
 }
 
 /**

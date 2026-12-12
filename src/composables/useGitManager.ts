@@ -872,7 +872,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   async function runCheckout(request: CheckoutRequest): Promise<void> {
     await runOperation('checkout', `Switching to ${request.branch}…`, async (repo) => {
-      await attempt(() => switchBranch(repo, request), repo)
+      const switched = await attempt(() => switchBranch(repo, request), repo)
+      // The changes stashed for it may not have come back.
+      if (!switched && request.options.stash) await reload()
     })
   }
 
@@ -907,7 +909,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     }
     repo.currentBranch = result.branch
     selectedBranch.value = result.branch
-    if (result.stashConflicts && result.stashConflicts.length > 0) report.warn(result.message, about(repo))
+    if (result.stashKept) report.warn(result.message, about(repo))
     else report.info(result.message)
     await reload()
   }
@@ -1029,7 +1031,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
           untracked: found.blocked.untracked,
         }
       } else {
-        report.notice(blockedElsewhereMessage(found.blocked.repo.name, found.blocked.message), about(found.blocked.repo))
+        report.notice(blockedElsewhereMessage(found.blocked.repo.name, found.blocked), about(found.blocked.repo))
       }
     }
     if (found.diverged && options.canMerge !== false) await offerMergeAfterPull(found.diverged)
@@ -1080,7 +1082,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   ): Promise<void> {
     await refreshInFlight
     const result = await operation(repo)
-    if (result.stashConflicts && result.stashConflicts.length > 0) report.warn(result.message, about(repo))
+    if (result.stashKept) report.warn(result.message, about(repo))
     else report.info(result.message)
   }
 

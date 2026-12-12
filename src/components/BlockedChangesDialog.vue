@@ -46,16 +46,20 @@ const title = computed(() => {
     : `Stash changes before pulling ${props.pending.branch}?`
 })
 
-const carryLabel = computed(() =>
-  props.pending?.kind === 'pull' ? 'Stash, pull, and bring back' : 'Stash, switch, and bring back',
-)
+const verb = computed(() => (props.pending?.kind === 'pull' ? 'pull' : 'switch'))
+const inTheWay = computed(() => (props.pending?.untracked ? 'untracked files' : 'uncommitted changes in'))
+
+const PLAIN_BUTTON =
+  'inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled'
+const MAIN_BUTTON =
+  'inline-flex h-9 cursor-pointer items-center rounded-lg border-0 bg-gm-accent px-3.5 font-semibold text-gm-on-accent disabled:cursor-default disabled:opacity-60'
 </script>
 
 <template>
   <dialog
     ref="dialog"
     aria-labelledby="blocked-changes-title"
-    class="m-auto w-[min(480px,calc(100vw-32px))] rounded-xl border border-gm-line-strong bg-gm-raised p-0 text-[13px] text-gm-text shadow-2xl backdrop:bg-gm-backdrop"
+    class="m-auto w-[min(560px,calc(100vw-32px))] rounded-xl border border-gm-line-strong bg-gm-raised p-0 text-[13px] text-gm-text shadow-2xl backdrop:bg-gm-backdrop"
     @cancel="onEscape"
     @close="onClosed"
   >
@@ -72,11 +76,11 @@ const carryLabel = computed(() =>
             <p class="m-0 leading-[1.5] text-gm-soft">
               <template v-if="pending.kind === 'checkout'">
                 Switching to <span class="font-mono text-gm-text">{{ pending.destination }}</span> would overwrite
-                {{ pending.untracked ? 'untracked files' : 'uncommitted changes' }} in:
+                {{ inTheWay }}:
               </template>
               <template v-else>
                 Pulling <span class="font-mono text-gm-text">{{ pending.branch }}</span> would overwrite
-                {{ pending.untracked ? 'untracked files' : 'uncommitted changes' }} in:
+                {{ inTheWay }}:
               </template>
             </p>
             <ul class="m-0 list-disc pl-4 font-mono text-[12px] text-gm-text">
@@ -86,39 +90,35 @@ const carryLabel = computed(() =>
               </li>
             </ul>
             <p class="m-0 text-[12px] leading-[1.5] text-gm-muted">
-              If bringing your changes back afterwards conflicts, the stash will be kept.
+              <template v-if="pending.untracked">
+                Your changes will stay in the stash: an untracked file can’t come back where there is now another of its name.
+              </template>
+              <template v-else>If bringing your changes back afterwards conflicts, the stash will be kept.</template>
             </p>
           </template>
         </div>
       </div>
 
       <div class="flex flex-wrap justify-end gap-2 border-t border-gm-line px-5 py-3">
-        <button
-          type="button"
-          class="inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled"
-          :disabled="running"
-          @click="emit('cancel')"
-        >
-          Cancel
-        </button>
+        <button type="button" autofocus :class="PLAIN_BUTTON" :disabled="running" @click="emit('cancel')">Cancel</button>
         <button
           type="button"
           data-testid="blocked-stash-keep"
-          class="inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled"
+          :class="pending?.untracked ? MAIN_BUTTON : PLAIN_BUTTON"
           :disabled="running"
           @click="emit('choose', 'keep')"
         >
-          Stash and leave stashed
+          {{ pending?.untracked ? `Stash and ${verb}` : 'Stash and leave stashed' }}
         </button>
         <button
+          v-if="!pending?.untracked"
           type="button"
           data-testid="blocked-stash-carry"
-          autofocus
-          class="inline-flex h-9 cursor-pointer items-center rounded-lg border-0 bg-gm-accent px-3.5 font-semibold text-gm-on-accent disabled:cursor-default disabled:opacity-60"
+          :class="MAIN_BUTTON"
           :disabled="running"
           @click="emit('choose', 'carry')"
         >
-          {{ carryLabel }}
+          Stash, {{ verb }}, and bring back
         </button>
       </div>
     </div>

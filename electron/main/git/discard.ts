@@ -4,13 +4,12 @@ import {
   NO_PATHS,
   cannotDiscardUntrackedRun,
   discardedMessage,
-  isBlockingUnfinished,
   refusalToDiscard,
   runDiscardedMessage,
-  unfinishedDiscardReason,
 } from '../../../src/lib/discard'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import { changeWithRuns, hunkText, partialHunk, patchHeader, runChanged, runIn, sameHunk } from '../../../src/lib/partialStaging'
+import { isBlockingUnfinished, unfinishedReason } from '../../../src/lib/unfinished'
 import type { Hunk, OperationResult, RunRequest } from '../../../src/types/git'
 import { unfinishedOperation } from './merge'
 import { GitError, runGit } from './runGit'
@@ -79,7 +78,7 @@ export async function discardFileRun(folder: string, request: RunRequest, maxDif
 
 async function assertNotBlockedByUnfinished(folder: string): Promise<void> {
   const unfinished = await unfinishedOperation(folder)
-  if (isBlockingUnfinished(unfinished)) throw new GitError(unfinishedDiscardReason(unfinished))
+  if (isBlockingUnfinished(unfinished)) throw new GitError(unfinishedReason(unfinished))
 }
 
 async function applyDiscard(folder: string, entries: ListedChange[], trashItem: TrashItem): Promise<void> {

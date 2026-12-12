@@ -4,17 +4,19 @@ import {
   NO_COMMIT_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
+  type StashedChanges,
+  bringingBackWouldOverwrite,
+  failedWithChangesStashed,
+  keptDespiteAsking,
   parseStashSubject,
-  shortFileList,
   stashAppliedMessage,
   stashApplyConflictMessage,
   stashCreatedMessage,
   stashDroppedMessage,
-  stashOverwriteRefusal,
   stashPoppedMessage,
   stashRefName,
-  unfinishedStashApplyReason,
   unfinishedStashReason,
+  withStashedChanges,
 } from '../stash'
 
 describe('stash rules and wording', () => {
@@ -30,11 +32,11 @@ describe('stash rules and wording', () => {
     expect(parseStashSubject('On main:   ')).toEqual({ branch: 'main', message: 'On main:' })
   })
 
-  it('words unfinished-operation refusals clearly', () => {
-    expect(unfinishedStashReason('merge')).toContain('A merge is in progress')
-    expect(unfinishedStashReason('rebase')).toContain('A rebase is in progress')
-    expect(unfinishedStashApplyReason('cherry-pick')).toContain('A cherry-pick is in progress')
-    expect(unfinishedStashApplyReason('conflicts')).toContain('Unresolved conflicts')
+  it('says what must end before anything is stashed or brought back', () => {
+    expect(unfinishedStashReason('merge')).toBe(
+      'A merge is in progress here, started outside Git Manager: finish or abort it in a terminal first',
+    )
+    expect(unfinishedStashReason('conflicts')).toBe('Unresolved conflicts are left from outside Git Manager: resolve or discard them first')
   })
 
   it('words create, apply, pop, drop, conflict and overwrite messages', () => {
@@ -59,8 +61,34 @@ describe('stash rules and wording', () => {
     )
     expect(stashApplyConflictMessage(entry, [])).toBe('Bringing back stash@{0} had conflicts. The stash was kept.')
 
-    expect(shortFileList(['only.ts'])).toBe('only.ts')
-    expect(stashOverwriteRefusal(['a.ts'], false)).toContain('your changes to a.ts would be overwritten')
-    expect(stashOverwriteRefusal(['a.ts', 'b.ts'], true)).toContain('untracked files a.ts and b.ts would be overwritten')
+  })
+})
+
+describe('withStashedChanges', () => {
+  const after = (stashed: StashedChanges) => withStashedChanges('Switched to main', stashed)
+
+  it('says what became of the changes stashed for a switch or a pull', () => {
+    expect(after({ kind: 'left' })).toBe('Switched to main; your changes were left in a stash')
+    expect(after({ kind: 'back' })).toBe('Switched to main and brought your stashed changes back')
+    expect(after({ kind: 'conflicts', files: ['a.ts', 'b.ts'] })).toBe(
+      'Switched to main, but bringing your stashed changes back had conflicts in a.ts and b.ts. The stash was kept.',
+    )
+    expect(after({ kind: 'stuck', reason: bringingBackWouldOverwrite(['a.ts']) })).toBe(
+      'Switched to main, but your changes are still in a stash: bringing them back would overwrite a.ts',
+    )
+  })
+
+  it('is news the user shouldn’t miss only when the changes were to come back and didn’t, or not cleanly', () => {
+    expect(keptDespiteAsking({ kind: 'conflicts', files: ['a.ts'] })).toBe(true)
+    expect(keptDespiteAsking({ kind: 'stuck', reason: 'x' })).toBe(true)
+    expect(keptDespiteAsking({ kind: 'left' })).toBe(false)
+    expect(keptDespiteAsking({ kind: 'back' })).toBe(false)
+  })
+})
+
+describe('failedWithChangesStashed', () => {
+  it('adds where the changes are to the failure', () => {
+    expect(failedWithChangesStashed('no such branch.', 'disk full')).toBe('no such branch; your changes are still in a stash: disk full')
+    expect(failedWithChangesStashed('no such branch', 'disk full')).toBe('no such branch; your changes are still in a stash: disk full')
   })
 })

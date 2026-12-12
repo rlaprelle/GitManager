@@ -30,7 +30,18 @@ import {
   stashDroppedMessage,
   stashPoppedMessage,
 } from '@/lib/stash'
-import type { CloneProgress, Commit, CompareSide, Hunk, Repository, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
+import type {
+  CloneProgress,
+  Commit,
+  CompareSide,
+  Hunk,
+  OperationResult,
+  Repository,
+  RunRequest,
+  StagingGroup,
+  StashMode,
+  WorkingTreeChange,
+} from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 
 /**
@@ -103,6 +114,28 @@ export interface StagingSubject {
   pushed(): Promise<string>
 }
 
+/** What keeps a switch or a pull from going ahead, and what bringing it back afterwards does. */
+export type InTheWay =
+  /** An edit that fits the other side's version of the file. */
+  | 'edit'
+  /** An edit of the very lines the other side changed. */
+  | 'conflictingEdit'
+  /** A file git doesn't know, where the other side has one of its own. */
+  | 'untrackedFile'
+
+/**
+ * A repository for the rules about uncommitted changes in the way: a fresh one per call, with no stash. `file` is in
+ * the way both of switching to `other` and of pulling into `branch`, which is checked out and one commit behind what
+ * it tracks.
+ */
+export interface InTheWaySubject {
+  source: GitDataSource
+  repoId: string
+  branch: string
+  other: string
+  file: string
+}
+
 export interface StagingOptions {
   /** Whether git knows the name and email to commit with. */
   identity: boolean
@@ -124,6 +157,7 @@ export interface ContractSubjects {
   clone: () => Promise<CloneSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
+  inTheWay: (what: InTheWay) => Promise<InTheWaySubject>
 }
 
 const GROUPS: StagingGroup[] = ['staged', 'unstaged']
@@ -925,6 +959,85 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
   })
 }
 
+function describeChangesInTheWayRules(name: string, createSubject: (what: InTheWay) => Promise<InTheWaySubject>): void {
+  /** The two things that would overwrite uncommitted changes: each one's call, and what it says once done. */
+  const moves = [
+    {
+      move: 'switch',
+      done: ({ other }: InTheWaySubject) => `Switched to ${other}`,
+      attempt: async ({ source, repoId, other }: InTheWaySubject, stash?: StashMode) => {
+        const result = await source.checkout(repoId, { local: other }, stash && { stash })
+        if (result.kind === 'blocked') return { blocked: { files: result.files, untracked: result.untracked } }
+        if (result.kind === 'confirm') throw new Error('Nothing is left behind by this switch')
+        return { message: result.message, stashKept: result.stashKept }
+      },
+    },
+    {
+      move: 'pull',
+      done: ({ branch }: InTheWaySubject) => `Pulled 1 commit from origin/${branch}`,
+      attempt: ({ source, repoId, branch }: InTheWaySubject, stash?: StashMode) => source.pull(repoId, branch, stash && { stash }),
+    },
+  ]
+
+  describe.each(moves)(`${name} follows the GitDataSource contract for uncommitted changes in the way of a $move`, ({ done, attempt }) => {
+    /** Where the repository is: the branch checked out, how far behind it is, its changes and its stashes. */
+    const stateOf = async ({ source, repoId, branch }: InTheWaySubject) => ({
+      current: (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch,
+      behind: (await source.getBranches(repoId)).local.find((candidate) => candidate.name === branch)!.behind,
+      changes: await source.getWorkingTreeFiles(repoId),
+      stashes: (await source.getStashes(repoId)).length,
+    })
+
+    it('names the files in the way, and whether git knows them, changing nothing', async () => {
+      for (const [what, untracked] of [['edit', false], ['untrackedFile', true]] as const) {
+        const subject = await createSubject(what)
+        const before = await stateOf(subject)
+        expect(await attempt(subject)).toMatchObject({ blocked: { files: [subject.file], untracked } })
+        expect(await stateOf(subject)).toEqual(before)
+      }
+    })
+
+    it('goes ahead and leaves the changes in a stash when asked to', async () => {
+      const subject = await createSubject('edit')
+      const before = await stateOf(subject)
+      const { message, stashKept } = (await attempt(subject, 'keep')) as OperationResult
+      expect(message).toBe(`${done(subject)}; your changes were left in a stash`)
+      // What was asked for: nothing to warn about.
+      expect(stashKept).toBeUndefined()
+      const after = await stateOf(subject)
+      expect([after.current, after.behind]).not.toEqual([before.current, before.behind])
+      expect(after).toMatchObject({ changes: [], stashes: 1 })
+    })
+
+    it('goes ahead and brings the changes back', async () => {
+      const subject = await createSubject('edit')
+      const before = await stateOf(subject)
+      const { message, stashKept } = (await attempt(subject, 'carry')) as OperationResult
+      expect(message).toBe(`${done(subject)} and brought your stashed changes back`)
+      expect(stashKept).toBeUndefined()
+      expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
+    })
+
+    it('goes ahead and keeps the stash when the changes conflict on the way back', async () => {
+      const subject = await createSubject('conflictingEdit')
+      expect(await attempt(subject, 'carry')).toMatchObject({
+        message: `${done(subject)}, but bringing your stashed changes back had conflicts in ${subject.file}. The stash was kept.`,
+        stashKept: true,
+      })
+      expect(await stateOf(subject)).toMatchObject({ changes: [{ path: subject.file, conflicted: true }], stashes: 1 })
+    })
+
+    it('goes ahead and keeps the stash when an untracked file can’t come back, rather than say it failed', async () => {
+      const subject = await createSubject('untrackedFile')
+      expect(await attempt(subject, 'carry')).toMatchObject({
+        message: `${done(subject)}, but your changes are still in a stash: bringing them back would overwrite ${subject.file}`,
+        stashKept: true,
+      })
+      expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
+    })
+  })
+}
+
 function describeCheckoutRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for checkout`, () => {
     const currentBranchOf = async ({ source, repoId }: CheckoutSubject) =>
@@ -1570,6 +1683,7 @@ export const CONTRACT_GROUPS = {
   checkout: (name: string, subjects: ContractSubjects) => describeCheckoutRules(name, subjects.checkout),
   creatingBranch: (name: string, subjects: ContractSubjects) => describeCreatingBranchRules(name, subjects.checkout),
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
+  changesInTheWay: (name: string, subjects: ContractSubjects) => describeChangesInTheWayRules(name, subjects.inTheWay),
   remotes: (name: string, subjects: ContractSubjects) => describeRemotesRules(name, subjects.checkout),
   reading: (name: string, subjects: ContractSubjects) => describeReadingRules(name, subjects.repositories),
   staging: (name: string, subjects: ContractSubjects) => describeStagingRules(name, subjects.staging),

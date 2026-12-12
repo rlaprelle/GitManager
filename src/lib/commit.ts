@@ -1,6 +1,7 @@
 import type { CommitIdentity, UnfinishedOperation } from '@/types/git'
 import { pluralize, shortHash } from './format'
 import { FORCE_PUSH_IN_TERMINAL, NO_BRANCH_CHECKED_OUT, type ButtonState } from './remoteButtons'
+import { UNFINISHED_NAME, unfinishedReason } from './unfinished'
 
 // Committing what is staged: whether Commit can run and why not, the message, and what both data sources say,
 // written once so the button, the mock and real git can't disagree.
@@ -26,21 +27,13 @@ export const IDENTITY_MISSING = 'Git needs your name and email before it can com
 /** How many of a hook's last lines a refusal shows: its verdict is usually at the end. */
 export const HOOK_OUTPUT_LINES = 20
 
-const UNFINISHED_NAME: Record<UnfinishedOperation, string> = {
-  merge: 'A merge',
-  rebase: 'A rebase',
-  'cherry-pick': 'A cherry-pick',
-  revert: 'A revert',
-  conflicts: 'Unresolved conflicts',
-}
-
 /**
  * Why Commit can't run while git is in the middle of something started outside the app: a commit then would
  * finish it, which is left to a terminal. Leftover conflicts are resolved by staging each file.
  */
 export function unfinishedCommitReason(operation: UnfinishedOperation): string {
   if (operation === 'conflicts') return `${UNFINISHED_NAME.conflicts} are left from outside Git Manager: resolve and stage them first`
-  return `${UNFINISHED_NAME[operation]} is in progress here, started outside Git Manager: finish or abort it in a terminal first`
+  return unfinishedReason(operation)
 }
 
 /** The message git records: the summary on one line, then a blank line and the description, when there is one. */

@@ -1,5 +1,6 @@
 import type { MergePreview, UnfinishedOperation } from '@/types/git'
 import { pluralize } from './format'
+import { UNFINISHED_NAME } from './unfinished'
 
 // Merge wording shared by both data sources, so the browser and the desktop app say the same.
 
@@ -46,13 +47,6 @@ export function upToDateMessage(into: string, branch: string): string {
 
 export const MERGE_IN_PROGRESS =
   'a merge, rebase or cherry-pick is already in progress here (started outside Git Manager): finish or abort it in a terminal first'
-
-const UNFINISHED_NAME: Record<Exclude<UnfinishedOperation, 'conflicts'>, string> = {
-  merge: 'A merge',
-  rebase: 'A rebase',
-  'cherry-pick': 'A cherry-pick',
-  revert: 'A revert',
-}
 
 /** The notice above the panes. The app doesn't resolve these: in a rebase, git's "ours" and "theirs" swap meaning. */
 export function unfinishedMessage(operation: UnfinishedOperation): string {

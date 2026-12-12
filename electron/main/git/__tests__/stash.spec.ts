@@ -8,7 +8,6 @@ import {
   NO_COMMIT_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
-  stashOverwriteRefusal,
 } from '../../../../src/lib/stash'
 import {
   applyStashEntry,
@@ -20,7 +19,7 @@ import {
   readStashFileDiff,
   readStashFiles,
   readStashes,
-  restoreAutoStash,
+  withChangesStashed,
 } from '../stash'
 import { readWorkingTree } from '../workingTree'
 import { addMovedSubmoduleInFixture, commitInFixture, createScratchRepository, gitInFixture } from './fixtures'
@@ -170,63 +169,187 @@ describe('applyStashEntry and dropStashEntry', () => {
     expect(await readStashCount(folder)).toBe(0)
   })
 
-  it('keeps the stash and names the files when popping or applying conflicts, and refuses when local changes or untracked files would be overwritten', async () => {
+  /** A stash of an edit to notes.txt's first line and of an untracked extra.txt, on a clean tree again. */
+  async function repoWithStash() {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'notes.txt'), 'stashed version\nline 2\nline 3\n')
     await writeFile(join(folder, 'extra.txt'), 'from stash\n')
-    await createStash(folder, { message: 'Conflicting work', includeUntracked: true })
+    await createStash(folder, { message: 'Set aside', includeUntracked: true })
     const [stash] = await readStashes(folder)
-    const ref = { index: 0, hash: stash!.hash }
+    return { folder, ref: { index: 0, hash: stash!.hash } }
+  }
 
-    // Untracked overwrite refusal: extra.txt already exists locally -> refuses atomically without mutating notes.txt.
+  it('brings back what was staged as staged, and what wasn’t as not', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'notes.txt'), 'staged 1\nline 2\nline 3\n')
+    await writeFile(join(folder, 'added.txt'), 'new and staged\n')
+    await gitInFixture(fixtures, folder, 'add', '.')
+    await writeFile(join(folder, 'notes.txt'), 'staged 1\nline 2\nnot staged 3\n')
+    await writeFile(join(folder, 'old.txt'), 'not staged\n')
+    const before = await readWorkingTree(folder)
+    expect(before.map(({ path, staged }) => [path, staged])).toEqual([['added.txt', 'all'], ['notes.txt', 'part'], ['old.txt', 'none']])
+    await createStash(folder, { message: 'Partly staged', includeUntracked: true })
+    const [stash] = await readStashes(folder)
+
+    await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
+    expect(await readWorkingTree(folder)).toEqual(before)
+  })
+
+  it('brings the changes back, not staged, when the staged version no longer fits the branch', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'notes.txt'), 'staged 1\nline 2\nline 3\n')
+    await gitInFixture(fixtures, folder, 'add', 'notes.txt')
+    await writeFile(join(folder, 'old.txt'), 'old content\nline two\nedited three\n')
+    await createStash(folder, { message: 'Staged', includeUntracked: true })
+    const [stash] = await readStashes(folder)
+    // The same staged edit was committed meanwhile, so git can't stage it a second time.
+    await commitInFixture(fixtures, folder, 'notes.txt', 'staged 1\nline 2\nline 3\n', 'The same edit')
+
+    expect(await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)).toEqual({
+      message: 'Applied and removed stash@{0}: Staged',
+    })
+    expect((await readWorkingTree(folder)).map(({ path, staged }) => [path, staged])).toEqual([['old.txt', 'none']])
+  })
+
+  it('leaves what is staged now as it is when it brings a stash back beside it', async () => {
+    const { folder, ref } = await repoWithStash()
+    await writeFile(join(folder, 'old.txt'), 'staged since\n')
+    await gitInFixture(fixtures, folder, 'add', 'old.txt')
+
+    await applyStashEntry(folder, ref, false)
+    const after = await readWorkingTree(folder)
+    expect(after.map(({ path, staged }) => [path, staged])).toEqual([['notes.txt', 'none'], ['old.txt', 'all'], ['extra.txt', 'none']])
+  })
+
+  it('pops the stash it was asked for, though another was made while it was bringing that one back', async () => {
+    const { folder, ref } = await repoWithStash()
+    await writeFile(join(folder, 'old.txt'), 'made meanwhile\n')
+    await gitInFixture(fixtures, folder, 'add', 'old.txt')
+    const meanwhile = (await gitInFixture(fixtures, folder, 'stash', 'create', 'made meanwhile')).trim()
+    await gitInFixture(fixtures, folder, 'reset', '--quiet', '--hard')
+    // Git runs this hook as it writes the index, which bringing a stash back does before the stash is dropped.
+    const hooks = join(folder, '.git', 'hooks')
+    await mkdir(hooks, { recursive: true })
+    const once = `[ -e .git/made ] || { touch .git/made; git stash store -m 'made meanwhile' ${meanwhile}; }`
+    await writeFile(join(hooks, 'post-index-change'), `#!/bin/sh\n${once}\n`, { mode: 0o755 })
+
+    await applyStashEntry(folder, ref, true)
+    expect((await readStashes(folder)).map((stash) => stash.hash)).toEqual([meanwhile])
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('stashed version\nline 2\nline 3\n')
+  })
+
+  it('refuses, changing nothing, when an untracked file is where one of the stash’s would go', async () => {
+    const { folder, ref } = await repoWithStash()
     await writeFile(join(folder, 'extra.txt'), 'local extra\n')
-    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow(stashOverwriteRefusal(['extra.txt'], true))
+    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow(
+      'untracked file extra.txt would be overwritten by bringing the stash back. Move or remove it first.',
+    )
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('line 1\nline 2\nline 3\n')
-    await rm(join(folder, 'extra.txt'))
+    expect(await readFile(join(folder, 'extra.txt'), 'utf8')).toBe('local extra\n')
+  })
 
-    // Non-conflict, non-overwrite git failure (index.lock) rethrows cleanly without leaking ^3 untracked files.
+  it('refuses, naming the file, when changes made since would be overwritten, and leaves no untracked file of the stash behind', async () => {
+    const { folder, ref } = await repoWithStash()
+    await writeFile(join(folder, 'notes.txt'), 'local dirty edit\nline 2\nline 3\n')
+    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow(
+      'your changes to notes.txt would be overwritten by bringing the stash back. Commit or stash them first.',
+    )
+    expect((await readWorkingTree(folder)).map((change) => change.path)).toEqual(['notes.txt'])
+  })
+
+  it('leaves nothing of the stash behind when git can’t write the index', async () => {
+    const { folder, ref } = await repoWithStash()
     const indexLock = join(folder, '.git', 'index.lock')
     await writeFile(indexLock, '')
-    try {
-      await expect(applyStashEntry(folder, ref, false)).rejects.toThrow('index.lock')
-    } finally {
-      await rm(indexLock, { force: true })
-    }
+    // Each git words it its own way, so only that it failed, and what it left, is checked.
+    await expect(applyStashEntry(folder, ref, true)).rejects.toThrow()
+    await rm(indexLock)
+    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readStashCount(folder)).toBe(1)
+  })
 
-    // Tracked uncommitted overwrite refusal: notes.txt has local uncommitted edits, and extra.txt isn't leaked.
-    await writeFile(join(folder, 'notes.txt'), 'local dirty edit\nline 2\nline 3\n')
-    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow('your changes to notes.txt would be overwritten')
-    await gitInFixture(fixtures, folder, 'checkout', '--', 'notes.txt')
-
-    // Commit a conflicting change on main, then pop: must conflict and keep the stash!
+  it('keeps the stash and names the files when popping it conflicts, and refuses another until they are resolved', async () => {
+    const { folder, ref } = await repoWithStash()
     await commitInFixture(fixtures, folder, 'notes.txt', 'committed version\nline 2\nline 3\n', 'Diverge notes')
-    const conflictResult = await applyStashEntry(folder, ref, true)
-    expect(conflictResult.conflicts).toEqual(['notes.txt'])
-    expect(conflictResult.message).toContain('notes.txt')
-    expect(conflictResult.message).toContain('The stash was kept.')
+    expect(await applyStashEntry(folder, ref, true)).toEqual({
+      message: 'Bringing back stash@{0} had conflicts in notes.txt. The stash was kept.',
+      conflicts: ['notes.txt'],
+    })
     expect(await readStashCount(folder)).toBe(1)
 
-    // Trying to apply again while conflicts remain refuses with unresolved conflicts reason.
-    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow('Unresolved conflicts are left from outside Git Manager')
+    const refusal = 'Unresolved conflicts are left from outside Git Manager: resolve or discard them first'
+    await expect(applyStashEntry(folder, ref, false)).rejects.toThrow(refusal)
+    await expect(createStash(folder, { message: 'Conflicted', includeUntracked: true })).rejects.toThrow(refusal)
+  })
+})
+
+describe('withChangesStashed', () => {
+  const edited = async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'notes.txt'), 'set aside\n')
+    return folder
+  }
+
+  it('makes no stash, and says nothing became of one, when nothing has changed', async () => {
+    const folder = await repoWithFiles()
+    expect(await withChangesStashed(folder, 'auto', 'carry', async () => 'moved')).toEqual({ moved: 'moved', stashed: null })
+    expect(await readStashCount(folder)).toBe(0)
   })
 
-  it('autoStash returns null on a clean tree, stashes dirty changes, and restoreAutoStash brings them back', async () => {
-    const folder = await repoWithFiles()
-    expect(await autoStash(folder, 'auto')).toBeNull()
-
-    await writeFile(join(folder, 'notes.txt'), 'auto-stashed\n')
-    const ref = await autoStash(folder, 'auto-stash before switch')
-    expect(ref).not.toBeNull()
-    expect(await readWorkingTree(folder)).toEqual([])
-
-    await restoreAutoStash(folder, ref!)
-    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('auto-stashed\n')
+  it('moves on a clean tree, then brings the changes back or leaves them stashed, as asked', async () => {
+    const folder = await edited()
+    const seen: number[] = []
+    const move = async () => void seen.push((await readWorkingTree(folder)).length)
+    expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({ kind: 'back' })
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('set aside\n')
     expect(await readStashCount(folder)).toBe(0)
 
-    // Calling restoreAutoStash again with the already-dropped ref swallows the error cleanly.
-    await expect(restoreAutoStash(folder, ref!)).resolves.toBeUndefined()
+    expect((await withChangesStashed(folder, 'auto', 'keep', move)).stashed).toEqual({ kind: 'left' })
+    expect(await readWorkingTree(folder)).toEqual([])
+    expect((await readStashes(folder)).map((stash) => stash.message)).toEqual(['auto'])
+    expect(seen).toEqual([0, 0])
   })
 
+  it('says why the changes stayed stashed, rather than fail, when they can’t come back after the move', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'mine.txt'), 'mine\n')
+    const move = () => writeFile(join(folder, 'mine.txt'), 'theirs\n')
+    expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({
+      kind: 'stuck',
+      reason: 'bringing them back would overwrite mine.txt',
+    })
+    expect(await readStashCount(folder)).toBe(1)
+
+    const locked = await edited()
+    const indexLock = join(locked, '.git', 'index.lock')
+    const { stashed } = await withChangesStashed(locked, 'auto', 'carry', () => writeFile(indexLock, ''))
+    await rm(indexLock)
+    expect(stashed).toMatchObject({ kind: 'stuck', reason: expect.stringMatching(/index/) })
+  })
+
+  it('puts the changes back when the move fails, and fails as it did', async () => {
+    const folder = await edited()
+    const move = () => Promise.reject(new Error('no such branch'))
+    await expect(withChangesStashed(folder, 'auto', 'carry', move)).rejects.toThrow(/^no such branch$/)
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('set aside\n')
+    expect(await readStashCount(folder)).toBe(0)
+  })
+
+  it('says the changes are still stashed when the move fails and they can’t be put back', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'mine.txt'), 'mine\n')
+    const move = async () => {
+      await writeFile(join(folder, 'mine.txt'), 'in the way\n')
+      throw new Error('no such branch.')
+    }
+    await expect(withChangesStashed(folder, 'auto', 'carry', move)).rejects.toThrow(
+      'no such branch; your changes are still in a stash: bringing them back would overwrite mine.txt',
+    )
+    expect(await readStashCount(folder)).toBe(1)
+  })
+})
+
+describe('changes git won’t stash', () => {
   it('refuses submodule-only stashes and never lets autoStash reuse a pre-existing stash', async () => {
     const folder = await repoWithFiles()
     await addMovedSubmoduleInFixture(fixtures, folder)

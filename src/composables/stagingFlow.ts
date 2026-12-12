@@ -14,8 +14,6 @@ import {
   canDiscard,
   canDiscardRun,
   cannotDiscardSubmodule,
-  isBlockingUnfinished,
-  unfinishedDiscardReason,
 } from '@/lib/discard'
 import { errorMessage } from '@/lib/errorMessage'
 import { shortHash } from '@/lib/format'
@@ -33,6 +31,7 @@ import {
   pathsToUnstageAll,
   rowAfterMove,
 } from '@/lib/staging'
+import { isBlockingUnfinished, unfinishedReason } from '@/lib/unfinished'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import type {
   AmendPreview,
@@ -462,7 +461,7 @@ export function useStagingFlow(host: StagingFlowHost) {
   /** Asks to discard all uncommitted changes (staged and unstaged) to the file at `index` in `rows`. */
   function askDiscardFile(index: number): void {
     const unfinished = host.unfinished.value
-    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedDiscardReason(unfinished))
+    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedReason(unfinished))
     const row = host.rows.value[index]
     if (!row) return
     const change = host.changes.value.find((candidate) => candidate.path === row.path)!
@@ -473,7 +472,7 @@ export function useStagingFlow(host: StagingFlowHost) {
   /** Asks to discard every discardable uncommitted file in the repository. */
   function askDiscardAll(): void {
     const unfinished = host.unfinished.value
-    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedDiscardReason(unfinished))
+    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedReason(unfinished))
     const changes = host.changes.value.filter(canDiscard)
     if (changes.length === 0) return report.info(NOTHING_TO_DISCARD_ALL)
     pendingDiscard.value = { kind: 'files', changes, all: true }
@@ -482,7 +481,7 @@ export function useStagingFlow(host: StagingFlowHost) {
   /** Asks to discard one block of the selected tracked file's unstaged changes. */
   function askDiscardRun(hunkIndex: number, run: LineRun): void {
     const unfinished = host.unfinished.value
-    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedDiscardReason(unfinished))
+    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedReason(unfinished))
     const row = host.selectedRow.value
     const hunk = host.hunks.value[hunkIndex]
     if (!row || !hunk || !canDiscardRun(row)) return

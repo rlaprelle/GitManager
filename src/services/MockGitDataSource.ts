@@ -1,17 +1,7 @@
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { sampleCompareDiff } from '@/data/sampleDiffs'
-import type { SampleCommit, SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
-import {
-  autoStashMessage,
-  localNameOf,
-  pulledCarryingStashMessage,
-  pulledKeepingStashMessage,
-  pulledStashConflictMessage,
-  switchedCarryingStashMessage,
-  switchedKeepingStashMessage,
-  switchedMessage,
-  switchedStashConflictMessage,
-} from '@/lib/checkout'
+import type { SampleBlockedChanges, SampleCommit, SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import { autoStashMessage, localNameOf, switchedMessage } from '@/lib/checkout'
 import { checkedOutRefusal, defaultBranchRefusal, deletedMessage, movedSincePreview } from '@/lib/deleteBranch'
 import { branchNameProblem, createdBranchMessage } from '@/lib/newBranch'
 import { CLONE_CANCELLED, cloneUrlProblem, folderNameProblem } from '@/lib/clone'
@@ -36,22 +26,27 @@ import {
 import { untrackedOn } from '@/lib/tracking'
 import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
-import { discardedMessage, isBlockingUnfinished, runDiscardedMessage, unfinishedDiscardReason } from '@/lib/discard'
+import { discardedMessage, runDiscardedMessage } from '@/lib/discard'
+import { overwriteRefusal } from '@/lib/overwrite'
 import {
+  BRINGING_STASH_BACK,
   NOTHING_TO_STASH,
   NO_COMMIT_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
+  type StashedChanges,
+  bringingBackWouldOverwrite,
+  keptDespiteAsking,
   stashAppliedMessage,
   stashApplyConflictMessage,
   stashCreatedMessage,
   stashDroppedMessage,
-  stashOverwriteRefusal,
   stashPoppedMessage,
   stashRefName,
-  unfinishedStashApplyReason,
   unfinishedStashReason,
+  withStashedChanges,
 } from '@/lib/stash'
+import { isBlockingUnfinished, unfinishedReason } from '@/lib/unfinished'
 import { runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import {
   IDENTITY_MISSING,
@@ -105,6 +100,7 @@ import type {
   StagingGroup,
   StashApplyResult,
   StashEntry,
+  StashMode,
   StashRef,
   StashRequest,
   TrackedBranch,
@@ -311,7 +307,7 @@ export class MockGitDataSource implements GitDataSource {
   async discard(repoId: string, paths: string[]): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const unfinished = await this.getUnfinishedOperation(repoId)
-    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedDiscardReason(unfinished))
+    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedReason(unfinished))
     repo.workingTree = discardSample(repo.workingTree, paths)
     return { message: discardedMessage([...new Set(paths)]) }
   }
@@ -319,7 +315,7 @@ export class MockGitDataSource implements GitDataSource {
   async discardRun(repoId: string, request: RunRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const unfinished = await this.getUnfinishedOperation(repoId)
-    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedDiscardReason(unfinished))
+    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedReason(unfinished))
     repo.workingTree = discardSampleRun(repo.workingTree, request)
     return { message: runDiscardedMessage(request.path) }
   }
@@ -344,7 +340,7 @@ export class MockGitDataSource implements GitDataSource {
   async createStash(repoId: string, { message, includeUntracked }: StashRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
     const unfinished = await this.getUnfinishedOperation(repoId)
-    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedStashReason(unfinished))
+    if (unfinished !== null) throw new Error(unfinishedStashReason(unfinished))
     if (repo.commits.length === 0) throw new Error(NO_COMMIT_TO_STASH)
     const stashable = repo.workingTree.filter((change) => change.kind !== 'submodule')
     if (stashable.length === 0) throw new Error(NOTHING_TO_STASH)
@@ -387,7 +383,7 @@ export class MockGitDataSource implements GitDataSource {
   private async bringBackStash(repoId: string, stash: StashRef, dropAfter: boolean): Promise<StashApplyResult> {
     const repo = this.repository(repoId)
     const unfinished = await this.getUnfinishedOperation(repoId)
-    if (unfinished !== null) throw new Error(unfinishedStashApplyReason(unfinished))
+    if (unfinished !== null) throw new Error(unfinishedStashReason(unfinished))
     const entry = this.verifiedStash(repo, stash)
     const info = { index: stash.index, message: entry.message }
     if (entry.conflictFiles && entry.conflictFiles.length > 0) {
@@ -417,7 +413,7 @@ export class MockGitDataSource implements GitDataSource {
     if (overlappingChanges.length > 0) {
       const overlapping = overlappingChanges.map((change) => change.path)
       const untracked = overlappingChanges.every((change) => change.untracked)
-      throw new Error(stashOverwriteRefusal(overlapping, untracked))
+      throw new Error(overwriteRefusal({ files: overlapping, untracked }, BRINGING_STASH_BACK))
     }
     repo.workingTree.push(...incoming)
     if (dropAfter) {
@@ -425,6 +421,32 @@ export class MockGitDataSource implements GitDataSource {
       return { message: stashPoppedMessage(info) }
     }
     return { message: stashAppliedMessage(info) }
+  }
+
+  /**
+   * Makes a switch or a pull (`move`) with the uncommitted changes stashed first, and answers what became of them, as
+   * real git's source does; null when there was nothing to stash. `blocker` is what was in the way, if anything.
+   */
+  private async withChangesStashed(
+    repoId: string,
+    message: string,
+    mode: StashMode,
+    blocker: SampleBlockedChanges | undefined,
+    move: () => void,
+  ): Promise<StashedChanges | null> {
+    const repo = this.repository(repoId)
+    if (!repo.workingTree.some((change) => change.kind !== 'submodule')) {
+      move()
+      return null
+    }
+    await this.createStash(repoId, { message, includeUntracked: true })
+    const stash = repo.stashes![0]!
+    if (blocker?.conflictsOnReturn) stash.conflictFiles = [...blocker.conflictsOnReturn]
+    move()
+    if (mode === 'keep') return { kind: 'left' }
+    if (blocker?.untracked) return { kind: 'stuck', reason: bringingBackWouldOverwrite(blocker.files) }
+    const { conflicts } = await this.popStash(repoId, { index: 0, hash: stash.hash })
+    return conflicts ? { kind: 'conflicts', files: conflicts } : { kind: 'back' }
   }
 
   private verifiedStash(repo: SampleRepository, stash: StashRef): SampleStash {
@@ -598,27 +620,14 @@ export class MockGitDataSource implements GitDataSource {
       }
       repo.currentBranch = branch
     }
-    if (options.stash && repo.workingTree.some((change) => change.kind !== 'submodule')) {
-      await this.createStash(repoId, { message: autoStashMessage('switching', branch), includeUntracked: true })
-      const stashed = repo.stashes![0]!
-      if (blocker?.conflictsOnReturn?.length) stashed.conflictFiles = [...blocker.conflictsOnReturn]
-      applySwitch()
-      if (options.stash === 'keep') {
-        return { kind: 'switched', branch, message: switchedKeepingStashMessage(branch, tracking) }
-      }
-      const brought = await this.popStash(repoId, { index: 0, hash: stashed.hash })
-      if (brought.conflicts && brought.conflicts.length > 0) {
-        return {
-          kind: 'switched',
-          branch,
-          message: switchedStashConflictMessage(branch, brought.conflicts, tracking),
-          stashConflicts: brought.conflicts,
-        }
-      }
-      return { kind: 'switched', branch, message: switchedCarryingStashMessage(branch, tracking) }
+    const stashed =
+      options.stash && (await this.withChangesStashed(repoId, autoStashMessage('switching', branch), options.stash, blocker, applySwitch))
+    if (!stashed) {
+      if (!options.stash) applySwitch()
+      return { kind: 'switched', branch, message: switchedMessage(branch, repo.workingTree.length, tracking) }
     }
-    applySwitch()
-    return { kind: 'switched', branch, message: switchedMessage(branch, repo.workingTree.length, tracking) }
+    const message = withStashedChanges(switchedMessage(branch, 0, tracking), stashed)
+    return { kind: 'switched', branch, message, ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**
@@ -696,29 +705,22 @@ export class MockGitDataSource implements GitDataSource {
     const candidate = local.behind > 0 ? repo.pullBlockedBy : undefined
     const blocker = candidate && hasAnyPath(repo.workingTree, candidate.files) ? candidate : undefined
     if (blocker && !options.stash) {
+      const blocked = { files: [...blocker.files], untracked: Boolean(blocker.untracked) }
       return {
-        message: `Uncommitted changes would be overwritten by pulling ${upstream.name}`,
-        blocked: { files: [...blocker.files], untracked: Boolean(blocker.untracked) },
+        message: overwriteRefusal(blocked, `pulling ${upstream.name}`),
+        blocked,
       }
     }
     const pulled = local.behind
-    if (options.stash && pulled > 0 && repo.workingTree.some((change) => change.kind !== 'submodule')) {
-      await this.createStash(repoId, { message: autoStashMessage('pulling', upstream.name), includeUntracked: true })
-      const stashed = repo.stashes![0]!
-      if (blocker?.conflictsOnReturn?.length) stashed.conflictFiles = [...blocker.conflictsOnReturn]
-      local.behind = 0
-      if (options.stash === 'keep') return { message: pulledKeepingStashMessage(pulled, upstream.name) }
-      const brought = await this.popStash(repoId, { index: 0, hash: stashed.hash })
-      if (brought.conflicts && brought.conflicts.length > 0) {
-        return {
-          message: pulledStashConflictMessage(pulled, upstream.name, brought.conflicts),
-          stashConflicts: brought.conflicts,
-        }
-      }
-      return { message: pulledCarryingStashMessage(pulled, upstream.name) }
+    const fastForward = () => void (local.behind = 0)
+    const message = pulledMessage(pulled, upstream.name)
+    if (!options.stash || pulled === 0) {
+      fastForward()
+      return { message }
     }
-    local.behind = 0
-    return { message: pulledMessage(pulled, upstream.name) }
+    const stashed = await this.withChangesStashed(repoId, autoStashMessage('pulling', upstream.name), options.stash, blocker, fastForward)
+    if (stashed === null) return { message }
+    return { message: withStashedChanges(message, stashed), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**

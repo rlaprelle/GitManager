@@ -3,13 +3,7 @@ import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:pa
 import {
   autoStashMessage,
   localNameOf,
-  pulledCarryingStashMessage,
-  pulledKeepingStashMessage,
-  pulledStashConflictMessage,
-  switchedCarryingStashMessage,
-  switchedKeepingStashMessage,
   switchedMessage,
-  switchedStashConflictMessage,
   withHookFailure,
 } from '../../../src/lib/checkout'
 import { pluralize } from '../../../src/lib/format'
@@ -36,6 +30,7 @@ import {
   recreatedMessage,
   remoteChanges,
 } from '../../../src/lib/remoteOperations'
+import { keptDespiteAsking, withStashedChanges } from '../../../src/lib/stash'
 import { untrackedOn, usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
@@ -94,14 +89,13 @@ import { applyRun } from './partialStaging'
 import { stagePaths, unstagePaths } from './staging'
 import {
   applyStashEntry,
-  autoStash,
   createStash,
   dropStashEntry,
   readStashCount,
   readStashFileDiff,
   readStashFiles,
   readStashes,
-  restoreAutoStash,
+  withChangesStashed,
 } from './stash'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
@@ -477,37 +471,22 @@ export class GitCliDataSource implements GitDataSource {
       const commitsLeft = await commitsOnlyOnDetachedHead(folder)
       if (commitsLeft > 0) return { kind: 'confirm', commitsLeft }
     }
+    const switched = (done: string, hookComplaint: string | null) => ({
+      kind: 'switched' as const,
+      branch: plan.branch,
+      message: withHookFailure(done, hookComplaint),
+    })
+    const withChangesAlong = async () => switchedMessage(plan.branch, (await readWorkingTree(folder)).length, plan.tracking)
     if (!options.stash) {
       const outcome = await switchTo(folder, plan.args, plan.branch, true)
-      if (outcome.kind === 'blocked') return outcome
-      const changes = (await readWorkingTree(folder)).length
-      const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), outcome.hookComplaint)
-      return { kind: 'switched', branch: plan.branch, message }
+      return outcome.kind === 'blocked' ? outcome : switched(await withChangesAlong(), outcome.hookComplaint)
     }
-    const stashed = await autoStash(folder, autoStashMessage('switching', plan.branch))
-    let hookComplaint: string | null
-    try {
-      ;({ hookComplaint } = await switchTo(folder, plan.args, plan.branch))
-    } catch (error) {
-      if (stashed) await restoreAutoStash(folder, stashed)
-      throw error
-    }
-    if (!stashed) {
-      const changes = (await readWorkingTree(folder)).length
-      const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), hookComplaint)
-      return { kind: 'switched', branch: plan.branch, message }
-    }
-    if (options.stash === 'keep') {
-      const message = withHookFailure(switchedKeepingStashMessage(plan.branch, plan.tracking), hookComplaint)
-      return { kind: 'switched', branch: plan.branch, message }
-    }
-    const brought = await applyStashEntry(folder, stashed, true)
-    if (brought.conflicts && brought.conflicts.length > 0) {
-      const message = withHookFailure(switchedStashConflictMessage(plan.branch, brought.conflicts, plan.tracking), hookComplaint)
-      return { kind: 'switched', branch: plan.branch, message, stashConflicts: brought.conflicts }
-    }
-    const message = withHookFailure(switchedCarryingStashMessage(plan.branch, plan.tracking), hookComplaint)
-    return { kind: 'switched', branch: plan.branch, message }
+    const { moved, stashed } = await withChangesStashed(folder, autoStashMessage('switching', plan.branch), options.stash, () =>
+      switchTo(folder, plan.args, plan.branch),
+    )
+    if (stashed === null) return switched(await withChangesAlong(), moved.hookComplaint)
+    const done = withStashedChanges(switchedMessage(plan.branch, 0, plan.tracking), stashed)
+    return { ...switched(done, moved.hookComplaint), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**
@@ -590,20 +569,12 @@ export class GitCliDataSource implements GitDataSource {
       if (blocked) return { message: blocked.message, blocked: blocked.blocked }
       return { message: pulledMessage(behind, upstream.name) }
     }
-    const stashed = await autoStash(folder, autoStashMessage('pulling', upstream.name))
-    try {
-      await fastForward(folder, upstream)
-    } catch (error) {
-      if (stashed) await restoreAutoStash(folder, stashed)
-      throw error
-    }
-    if (!stashed) return { message: pulledMessage(behind, upstream.name) }
-    if (options.stash === 'keep') return { message: pulledKeepingStashMessage(behind, upstream.name) }
-    const brought = await applyStashEntry(folder, stashed, true)
-    if (brought.conflicts && brought.conflicts.length > 0) {
-      return { message: pulledStashConflictMessage(behind, upstream.name, brought.conflicts), stashConflicts: brought.conflicts }
-    }
-    return { message: pulledCarryingStashMessage(behind, upstream.name) }
+    const { stashed } = await withChangesStashed(folder, autoStashMessage('pulling', upstream.name), options.stash, () =>
+      fastForward(folder, upstream),
+    )
+    const pulled = pulledMessage(behind, upstream.name)
+    if (stashed === null) return { message: pulled }
+    return { message: withStashedChanges(pulled, stashed), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**

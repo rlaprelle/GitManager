@@ -1,54 +1,27 @@
-import type { Branches, CheckoutTarget } from '@/types/git'
+import type { BlockedChanges, Branches, CheckoutTarget } from '@/types/git'
 import { pluralize } from './format'
-import { pulledMessage } from './remoteOperations'
+import { fileList } from './overwrite'
 import { splitRemoteBranch } from './refs'
-import { shortFileList } from './stash'
 
 /** What a successful checkout tells the user; both data sources word it the same way. */
 export function switchedMessage(branch: string, changesCarried: number, tracking?: string): string {
-  const switched = switchLead(branch, tracking)
+  const switched = tracking ? `Switched to a new branch ${branch}, tracking ${tracking}` : `Switched to ${branch}`
   if (changesCarried === 0) return switched
   const changes = pluralize(changesCarried, 'uncommitted change', 'uncommitted changes')
   return `${switched}; ${changes} came along`
 }
 
-function switchLead(branch: string, tracking?: string): string {
-  return tracking ? `Switched to a new branch ${branch}, tracking ${tracking}` : `Switched to ${branch}`
-}
-
+/** The message of the stash the app makes to let something go ahead, so that it is known in the list afterwards. */
 export function autoStashMessage(action: 'switching' | 'pulling' | 'merging', target: string): string {
   if (action === 'switching') return `Auto-stash before switching to ${target}`
   if (action === 'pulling') return `Auto-stash before pulling ${target}`
   return `Auto-stash before merging ${target}`
 }
 
-export function switchedKeepingStashMessage(branch: string, tracking?: string): string {
-  return `${switchLead(branch, tracking)}; your changes were left in a stash`
-}
-
-export function switchedCarryingStashMessage(branch: string, tracking?: string): string {
-  return `${switchLead(branch, tracking)} and brought your stashed changes back`
-}
-
-export function switchedStashConflictMessage(branch: string, conflicts: string[], tracking?: string): string {
-  return `${switchLead(branch, tracking)}, but bringing your stashed changes back had conflicts in ${shortFileList(conflicts)}. The stash was kept.`
-}
-
-export function pulledKeepingStashMessage(pulled: number, upstream: string): string {
-  return `${pulledMessage(pulled, upstream)}; your changes were left in a stash`
-}
-
-export function pulledCarryingStashMessage(pulled: number, upstream: string): string {
-  return `${pulledMessage(pulled, upstream)} and brought your stashed changes back`
-}
-
-export function pulledStashConflictMessage(pulled: number, upstream: string, conflicts: string[]): string {
-  return `${pulledMessage(pulled, upstream)}, but bringing your stashed changes back had conflicts in ${shortFileList(conflicts)}. The stash was kept.`
-}
-
-/** Pull couldn't fast-forward because uncommitted changes are in the way, after the user opened another repository. */
-export function blockedElsewhereMessage(repoName: string, blocked: string): string {
-  return `${blocked}. Open ${repoName} and press Pull again to stash them.`
+/** A pull couldn't go ahead because of these files, and the user has opened another repository since. */
+export function blockedElsewhereMessage(repoName: string, { files, untracked }: BlockedChanges): string {
+  const inTheWay = `${untracked ? 'your untracked' : 'your changes to'} ${fileList(files)}`
+  return `Pull didn’t go ahead: it would overwrite ${inTheWay}. Open ${repoName} and press Pull again to stash them.`
 }
 
 /**

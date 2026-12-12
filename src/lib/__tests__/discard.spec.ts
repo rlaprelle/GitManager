@@ -9,11 +9,9 @@ import {
   cannotDiscardUntrackedRun,
   discardSummary,
   discardedMessage,
-  isBlockingUnfinished,
   pathsToDiscardAll,
   refusalToDiscard,
   runDiscardedMessage,
-  unfinishedDiscardReason,
 } from '../discard'
 
 const file = (overrides: Partial<WorkingTreeChange> = {}): WorkingTreeChange => ({
@@ -35,20 +33,6 @@ const row = (overrides: Partial<StagingRow> = {}): StagingRow => ({
 })
 
 describe('discard rules', () => {
-  it('blocks discarding during a merge, rebase, cherry-pick or revert, but allows leftover conflicts', () => {
-    expect(isBlockingUnfinished(null)).toBe(false)
-    expect(isBlockingUnfinished('conflicts')).toBe(false)
-    expect(isBlockingUnfinished('merge')).toBe(true)
-    expect(isBlockingUnfinished('rebase')).toBe(true)
-    expect(isBlockingUnfinished('cherry-pick')).toBe(true)
-    expect(isBlockingUnfinished('revert')).toBe(true)
-
-    expect(unfinishedDiscardReason('merge')).toContain('A merge is in progress')
-    expect(unfinishedDiscardReason('rebase')).toContain('A rebase is in progress')
-    expect(unfinishedDiscardReason('cherry-pick')).toContain('A cherry-pick is in progress')
-    expect(unfinishedDiscardReason('revert')).toContain('A revert is in progress')
-  })
-
   it('allows discarding files and untracked folders, and refuses submodules and missing paths', () => {
     const tracked = file()
     const folder = file({ path: 'docs/', kind: 'folder', untracked: true, status: 'A' })

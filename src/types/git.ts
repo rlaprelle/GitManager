@@ -229,8 +229,11 @@ export interface OperationResult {
   mergeable?: string
   /** Set when Pull couldn't fast-forward because uncommitted changes would be overwritten; nothing moved yet. */
   blocked?: BlockedChanges
-  /** Set when Pull (with `stash: 'carry'`) brought back the auto-stashed changes with conflicts; the stash was kept. */
-  stashConflicts?: string[]
+  /**
+   * Set when the changes stashed for this were to come back and their stash is still there: they conflicted, or
+   * couldn't come back at all. The message says which.
+   */
+  stashKept?: boolean
 }
 
 /**
@@ -313,7 +316,7 @@ export interface CheckoutOptions {
  * happened yet because uncommitted changes would be overwritten; only a checkout with `stash` stashes them first.
  */
 export type CheckoutResult =
-  | { kind: 'switched'; branch: string; message: string; stashConflicts?: string[] }
+  | { kind: 'switched'; branch: string; message: string; stashKept?: boolean }
   | { kind: 'confirm'; commitsLeft: number }
   | { kind: 'blocked'; files: string[]; untracked: boolean }
 

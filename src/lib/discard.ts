@@ -1,4 +1,4 @@
-import type { UnfinishedOperation, WorkingTreeChange } from '@/types/git'
+import type { WorkingTreeChange } from '@/types/git'
 import { pluralize } from './format'
 import { type StagingRow, NO_PATHS } from './staging'
 import { noUncommittedChanges } from './workingTree'
@@ -6,25 +6,6 @@ import { noUncommittedChanges } from './workingTree'
 // Discarding uncommitted changes: putting tracked files back as they were in HEAD (unstaging them too),
 // removing untracked files (to the Recycle Bin on desktop), or discarding one block of a file's unstaged
 // changes. Both data sources and the UI share these rules and words.
-
-/** Operations in progress outside the app during which nothing may be discarded. Leftover conflicts alone may be. */
-export type BlockingUnfinished = Exclude<UnfinishedOperation, 'conflicts'>
-
-export function isBlockingUnfinished(operation: UnfinishedOperation | null): operation is BlockingUnfinished {
-  return operation !== null && operation !== 'conflicts'
-}
-
-const UNFINISHED_NAME: Record<BlockingUnfinished, string> = {
-  merge: 'A merge',
-  rebase: 'A rebase',
-  'cherry-pick': 'A cherry-pick',
-  revert: 'A revert',
-}
-
-/** Why nothing may be discarded while git is in the middle of a merge, rebase, cherry-pick or revert. */
-export function unfinishedDiscardReason(operation: BlockingUnfinished): string {
-  return `${UNFINISHED_NAME[operation]} is in progress here, started outside Git Manager: finish or abort it in a terminal first`
-}
 
 /** Whether a change can be discarded here: files and untracked folders can; submodules are discarded inside themselves. */
 export function canDiscard(change: Pick<WorkingTreeChange, 'kind'>): boolean {
