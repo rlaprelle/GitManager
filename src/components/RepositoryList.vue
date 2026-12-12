@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Repository } from '@/types/git'
 import { useListKeys } from '@/composables/useListKeys'
-import { headLabel } from '@/lib/format'
+import { headLabel, pluralize } from '@/lib/format'
 import GmIcon from './GmIcon.vue'
 
 const props = withDefaults(
@@ -99,7 +99,9 @@ const headerButton =
                 </span>
                 <span class="truncate font-mono text-[11px] text-gm-faint">{{ repo.path }}</span>
                 <span v-if="repo.problem" class="truncate pr-6 text-[12px] text-gm-warn">{{ repo.problem }}</span>
-                <span v-else class="truncate pr-6 text-[12px] text-gm-muted">on {{ headLabel(repo.currentBranch) }}</span>
+                <span v-else class="truncate pr-6 text-[12px] text-gm-muted">
+                  on {{ headLabel(repo.currentBranch) }}<span v-if="repo.stashCount > 0" data-testid="repo-stashes"> · {{ pluralize(repo.stashCount, 'stash', 'stashes') }}</span>
+                </span>
               </span>
             </button>
           </div>

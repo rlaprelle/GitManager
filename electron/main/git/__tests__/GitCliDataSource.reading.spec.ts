@@ -434,6 +434,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
       path: join(fixtures.root, 'gone'),
       currentBranch: null,
       changedFileCount: 0,
+      stashCount: 0,
       lastFetch: null,
       problem: 'Folder not found',
     })

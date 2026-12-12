@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { StagingGroup } from '@/types/git'
 import { useListKeys } from '@/composables/useListKeys'
 import { useRowWindow } from '@/composables/useRowWindow'
+import { canDiscard as canDiscardChange } from '@/lib/discard'
 import { type StagingRow, canMove, groupCount, pathsToStageAll, pathsToUnstageAll } from '@/lib/staging'
 import { hasSecondLine } from '@/lib/workingTree'
 import GmIcon from '../GmIcon.vue'
@@ -12,15 +13,22 @@ import ChangedFileLabel from './ChangedFileLabel.vue'
 // one list for the keys and one selection, as Local and Remote are among the branches: a row's index is its place
 // in `rows`, the staged rows first. A file partly staged is a row in each.
 
-const props = defineProps<{
-  rows: StagingRow[]
-  loading: boolean
-  selectedIndex: number
-  /** An operation is running: nothing can be staged or unstaged until it ends. */
-  busy: boolean
-  /** The host offers staging: without it the groups are only shown, with no buttons and no Enter. */
-  canStage: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    rows: StagingRow[]
+    loading: boolean
+    selectedIndex: number
+    /** An operation is running: nothing can be staged, unstaged, stashed or discarded until it ends. */
+    busy: boolean
+    /** The host offers staging: without it the groups are only shown, with no buttons and no Enter. */
+    canStage: boolean
+    /** The host offers discarding uncommitted changes. */
+    canDiscard?: boolean
+    /** The host offers stashing uncommitted changes. */
+    canStash?: boolean
+  }>(),
+  { canDiscard: false, canStash: false },
+)
 
 const emit = defineEmits<{
   /** A file was clicked: show its diff now. */
@@ -29,8 +37,12 @@ const emit = defineEmits<{
   move: [index: number]
   /** A row's button, or Enter or Space on the row: the file goes to the other group. */
   toggle: [index: number]
+  /** A row's Discard button: asks to discard all uncommitted changes to that file. */
+  discard: [index: number]
   stageAll: []
   unstageAll: []
+  discardAll: []
+  stash: []
 }>()
 
 const { onKeydown, scroller, tabindexOf } = useListKeys({
@@ -164,8 +176,16 @@ function bindList(group: StagingGroup, element: unknown): void {
   target.value = element as HTMLElement | null
 }
 
+const hasDiscardable = computed(() => props.rows.some((row) => canDiscardChange(row)))
+
 const allButton =
   'ml-auto inline-flex h-6 flex-none cursor-pointer items-center rounded-md border border-gm-line-strong bg-gm-raised px-2 text-[11px] text-gm-soft hover:bg-gm-hover hover:text-gm-text disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-gm-raised'
+
+const actionBarButton =
+  'inline-flex h-6 flex-none cursor-pointer items-center gap-1 rounded-md border border-gm-line-strong bg-gm-raised px-2 text-[11px] text-gm-soft hover:bg-gm-hover hover:text-gm-text disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-gm-raised'
+
+const rowIconButton =
+  'size-6 flex-none cursor-pointer items-center justify-center self-center rounded-md border border-gm-line-strong bg-gm-raised text-gm-soft group-hover:flex hover:bg-gm-hover hover:text-gm-text disabled:cursor-default disabled:text-gm-disabled'
 </script>
 
 <template>
@@ -176,6 +196,34 @@ const allButton =
   >
     <p v-if="loading" class="m-0 px-2 py-1 text-[12px] text-gm-muted">Loading files…</p>
     <div v-else @keydown="onListKeydown" @pointerdown="userActs" @focusout="onFocusout">
+      <div
+        v-if="(canStash && rows.length > 0) || (canDiscard && hasDiscardable)"
+        class="mb-2 flex flex-wrap items-center gap-1.5 border-b border-gm-line px-2 pb-2"
+      >
+        <button
+          v-if="canStash && rows.length > 0"
+          type="button"
+          data-testid="stash-button"
+          :class="actionBarButton"
+          :disabled="busy"
+          @click="emit('stash')"
+        >
+          <GmIcon name="stash" :size="12" />
+          Stash…
+        </button>
+        <button
+          v-if="canDiscard && hasDiscardable"
+          type="button"
+          data-testid="discard-all"
+          :class="actionBarButton"
+          class="hover:text-gm-warn"
+          :disabled="busy"
+          @click="emit('discardAll')"
+        >
+          <GmIcon name="undo" :size="12" />
+          Discard all
+        </button>
+      </div>
       <p v-if="canStage" id="staging-keys" class="sr-only">Enter or Space moves the selected file to the other group.</p>
       <template v-for="group in groups" :key="group.id">
         <div class="flex min-h-7 items-center gap-2 px-2 pb-1.5" :class="group.id === 'unstaged' && 'mt-3'">
@@ -213,8 +261,20 @@ const allButton =
           >
             <ChangedFileLabel :file="row" />
             <!-- For the mouse: an option holds nothing that takes the focus, and the keys have Enter and Space. Only the
-                 selected row and the one under the pointer have it, so the others keep its width for their names. A
-                 submodule's half that is only changes inside it has none: those are committed in the submodule. -->
+                 selected row and the one under the pointer have them, so the others keep their width for names. -->
+            <button
+              v-if="canDiscard && canDiscardChange(row)"
+              type="button"
+              tabindex="-1"
+              aria-hidden="true"
+              data-testid="discard-file"
+              title="Discard changes"
+              :disabled="busy"
+              :class="[rowIconButton, 'ml-auto hover:text-gm-warn', index === selectedIndex ? 'flex' : 'hidden']"
+              @click.stop="emit('discard', index)"
+            >
+              <GmIcon name="undo" :size="13" />
+            </button>
             <button
               v-if="canStage && canMove(row)"
               type="button"
@@ -223,8 +283,11 @@ const allButton =
               data-testid="stage-toggle"
               :title="group.toggle.title"
               :disabled="busy"
-              class="ml-auto size-6 flex-none cursor-pointer items-center justify-center self-center rounded-md border border-gm-line-strong bg-gm-raised text-gm-soft group-hover:flex hover:bg-gm-hover hover:text-gm-text disabled:cursor-default disabled:text-gm-disabled"
-              :class="index === selectedIndex ? 'flex' : 'hidden'"
+              :class="[
+                rowIconButton,
+                !(canDiscard && canDiscardChange(row)) && 'ml-auto',
+                index === selectedIndex ? 'flex' : 'hidden',
+              ]"
               @click.stop="toggle(index)"
             >
               <GmIcon :name="group.toggle.icon" :size="14" />

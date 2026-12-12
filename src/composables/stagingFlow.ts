@@ -9,8 +9,17 @@ import {
   identityProblem,
   pushedAmendWarning,
 } from '@/lib/commit'
+import {
+  NOTHING_TO_DISCARD_ALL,
+  canDiscard,
+  canDiscardRun,
+  cannotDiscardSubmodule,
+  isBlockingUnfinished,
+  unfinishedDiscardReason,
+} from '@/lib/discard'
 import { errorMessage } from '@/lib/errorMessage'
 import { shortHash } from '@/lib/format'
+import { runLineNumber } from '@/lib/partialStaging'
 import type { ButtonState } from '@/lib/remoteButtons'
 import {
   NOTHING_TO_STAGE_ALL,
@@ -25,18 +34,31 @@ import {
   rowAfterMove,
 } from '@/lib/staging'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
-import type { AmendPreview, CommitIdentity, Hunk, LineRun, LocalBranch, OperationResult, Repository, RunRequest, UnfinishedOperation } from '@/types/git'
+import type {
+  AmendPreview,
+  CommitIdentity,
+  Hunk,
+  LineRun,
+  LocalBranch,
+  OperationResult,
+  Repository,
+  RunRequest,
+  UnfinishedOperation,
+  WorkingTreeChange,
+} from '@/types/git'
 import { type CommitDraft, type CommitDrafts, EMPTY_DRAFT, commitDrafts } from './commitDrafts'
 import type { Reporter } from './reporter'
 
 /** Picks the row to select among the uncommitted changes just read; `shown` is the one selected when they arrived. */
 export type RowChoice = (after: StagingRow[], shown: StagingKey | undefined) => number
 
-/** What staging and committing need from useGitManager. */
+/** What staging, discarding and committing need from useGitManager. */
 export interface StagingFlowHost {
   source: GitDataSource
   report: Reporter
   repository: ComputedRef<Repository | undefined>
+  /** The uncommitted changes, each path once, while their row of the history is selected; empty otherwise. */
+  changes: ComputedRef<WorkingTreeChange[]>
   /** The uncommitted changes' rows while their row of the history is selected; empty otherwise. */
   rows: ComputedRef<StagingRow[]>
   /** The row whose diff is on screen, while the uncommitted changes are; undefined otherwise. */
@@ -90,9 +112,14 @@ export interface IdentityQuestion extends CommitIdentity {
   error: string | null
 }
 
+/** A discard waiting for the user to confirm before anything is lost. */
+export type PendingDiscard =
+  | { kind: 'files'; changes: WorkingTreeChange[]; all: boolean }
+  | { kind: 'run'; path: string; hunk: Hunk; run: LineRun; lineNo: number }
+
 /**
- * Staging and unstaging the uncommitted changes, a file or one run of its lines at a time, and committing what is
- * staged with the message being written.
+ * Staging, unstaging and discarding the uncommitted changes, a file or one run of its lines at a time, and committing
+ * what is staged with the message being written.
  * Each is an operation (one at a time, after a refresh already running), and each reads the changes again
  * afterwards, so what the app shows as staged is what git says, whichever of the two staged it.
  */
@@ -104,6 +131,7 @@ export function useStagingFlow(host: StagingFlowHost) {
   const drafts = ref<Record<string, CommitDraft>>({})
   const failure = ref<CommitFailure | null>(null)
   const identityQuestion = ref<IdentityQuestion | null>(null)
+  const pendingDiscard = ref<PendingDiscard | null>(null)
   /**
    * Amend mode, by repository, while it is on; the draft of a new commit is set aside meanwhile, and comes back after.
    * Kept when another repository opens, as a draft is: a stale one is refused by the branch or its last commit.
@@ -426,9 +454,74 @@ export function useStagingFlow(host: StagingFlowHost) {
     await host.amendEnded()
   }
 
+  // ---- discarding ----
+
+  /** Whether each run of the diff on screen can be discarded on its own. */
+  const canDiscardSelectedRun = computed(() => canDiscardRun(host.selectedRow.value))
+
+  /** Asks to discard all uncommitted changes (staged and unstaged) to the file at `index` in `rows`. */
+  function askDiscardFile(index: number): void {
+    const unfinished = host.unfinished.value
+    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedDiscardReason(unfinished))
+    const row = host.rows.value[index]
+    if (!row) return
+    const change = host.changes.value.find((candidate) => candidate.path === row.path)!
+    if (!canDiscard(change)) return report.info(cannotDiscardSubmodule(change.path))
+    pendingDiscard.value = { kind: 'files', changes: [change], all: false }
+  }
+
+  /** Asks to discard every discardable uncommitted file in the repository. */
+  function askDiscardAll(): void {
+    const unfinished = host.unfinished.value
+    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedDiscardReason(unfinished))
+    const changes = host.changes.value.filter(canDiscard)
+    if (changes.length === 0) return report.info(NOTHING_TO_DISCARD_ALL)
+    pendingDiscard.value = { kind: 'files', changes, all: true }
+  }
+
+  /** Asks to discard one block of the selected tracked file's unstaged changes. */
+  function askDiscardRun(hunkIndex: number, run: LineRun): void {
+    const unfinished = host.unfinished.value
+    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedDiscardReason(unfinished))
+    const row = host.selectedRow.value
+    const hunk = host.hunks.value[hunkIndex]
+    if (!row || !hunk || !canDiscardRun(row)) return
+    pendingDiscard.value = { kind: 'run', path: row.path, hunk, run, lineNo: runLineNumber(hunk, run) }
+  }
+
+  /** Carries out the pending discard once the user has confirmed. */
+  async function confirmDiscard(): Promise<void> {
+    const pending = pendingDiscard.value
+    if (!pending) return
+    pendingDiscard.value = null
+    await host.runOperation('discard', 'Discarding…', async (repo) => {
+      try {
+        await host.refreshFinished()
+        const result =
+          pending.kind === 'files'
+            ? await source.discard(
+                repo.id,
+                pending.changes.map((change) => change.path),
+              )
+            : await source.discardRun(repo.id, { path: pending.path, hunk: pending.hunk, run: pending.run })
+        report.info(result.message)
+      } catch (error) {
+        report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
+      }
+      await Promise.all([host.rereadUncommitted(repo.id, keptRow, 'wait'), host.rereadUnfinished(repo.id)])
+    })
+  }
+
+  function cancelDiscard(): void {
+    if (!pendingDiscard.value) return
+    pendingDiscard.value = null
+    report.info('Nothing was discarded')
+  }
+
   /** Another repository opened: the questions were about the one before (amend mode is kept with its repository). */
   function resetStaging(): void {
     identityQuestion.value = null
+    pendingDiscard.value = null
     dropAmendRead()
   }
 
@@ -455,6 +548,13 @@ export function useStagingFlow(host: StagingFlowHost) {
     identityQuestion,
     saveIdentity,
     cancelIdentity,
+    pendingDiscard,
+    canDiscardSelectedRun,
+    askDiscardFile,
+    askDiscardAll,
+    askDiscardRun,
+    confirmDiscard,
+    cancelDiscard,
     resetStaging,
   }
 }

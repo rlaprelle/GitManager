@@ -226,4 +226,22 @@ describe('StagingFileList', () => {
     expect(local[0]).toBe(100 - OVERSCAN_ROWS)
     wrapper.unmount()
   })
+
+  it('shows Stash… and Discard all independently according to host capability', async () => {
+    const discardOnly = mount(StagingFileList, {
+      props: { rows: ROWS, loading: false, selectedIndex: 0, busy: false, canStage: true, canDiscard: true, canStash: false },
+    })
+    expect(discardOnly.find('[data-testid="stash-button"]').exists()).toBe(false)
+    expect(discardOnly.find('[data-testid="discard-all"]').exists()).toBe(true)
+    await discardOnly.get('[data-testid="discard-all"]').trigger('click')
+    expect(discardOnly.emitted('discardAll')).toEqual([[]])
+
+    const stashOnly = mount(StagingFileList, {
+      props: { rows: ROWS, loading: false, selectedIndex: 0, busy: false, canStage: true, canDiscard: false, canStash: true },
+    })
+    expect(stashOnly.find('[data-testid="stash-button"]').exists()).toBe(true)
+    expect(stashOnly.find('[data-testid="discard-all"]').exists()).toBe(false)
+    await stashOnly.get('[data-testid="stash-button"]').trigger('click')
+    expect(stashOnly.emitted('stash')).toEqual([[]])
+  })
 })

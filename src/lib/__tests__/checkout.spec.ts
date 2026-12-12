@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { destinationOf, localNameOf, remotesToCheckOut, switchedMessage, withHookFailure } from '../checkout'
+import {
+  autoStashMessage,
+  destinationOf,
+  localNameOf,
+  pulledCarryingStashMessage,
+  pulledKeepingStashMessage,
+  pulledStashConflictMessage,
+  remotesToCheckOut,
+  switchedCarryingStashMessage,
+  switchedKeepingStashMessage,
+  switchedMessage,
+  switchedStashConflictMessage,
+  withHookFailure,
+} from '../checkout'
 
 describe('switchedMessage', () => {
   it('names the branch', () => {
@@ -14,6 +27,28 @@ describe('switchedMessage', () => {
   it('names the remote branch a new branch tracks', () => {
     expect(switchedMessage('feature/x', 2, 'origin/feature/x')).toBe(
       'Switched to a new branch feature/x, tracking origin/feature/x; 2 uncommitted changes came along',
+    )
+  })
+})
+
+describe('stash-before-switch, pull, and merge wording', () => {
+  it('builds auto-stash messages and outcome messages for carry, keep, and conflict', () => {
+    expect(autoStashMessage('switching', 'main')).toBe('Auto-stash before switching to main')
+    expect(autoStashMessage('pulling', 'origin/main')).toBe('Auto-stash before pulling origin/main')
+    expect(autoStashMessage('merging', 'feature/x')).toBe('Auto-stash before merging feature/x')
+
+    expect(switchedKeepingStashMessage('main')).toBe('Switched to main; your changes were left in a stash')
+    expect(switchedCarryingStashMessage('feature/x', 'origin/feature/x')).toBe(
+      'Switched to a new branch feature/x, tracking origin/feature/x and brought your stashed changes back',
+    )
+    expect(switchedStashConflictMessage('main', ['a.ts', 'b.ts'])).toBe(
+      'Switched to main, but bringing your stashed changes back had conflicts in a.ts and b.ts. The stash was kept.',
+    )
+
+    expect(pulledKeepingStashMessage(2, 'origin/main')).toBe('Pulled 2 commits from origin/main; your changes were left in a stash')
+    expect(pulledCarryingStashMessage(1, 'origin/main')).toBe('Pulled 1 commit from origin/main and brought your stashed changes back')
+    expect(pulledStashConflictMessage(1, 'origin/main', ['notes.txt'])).toBe(
+      'Pulled 1 commit from origin/main, but bringing your stashed changes back had conflicts in notes.txt. The stash was kept.',
     )
   })
 })

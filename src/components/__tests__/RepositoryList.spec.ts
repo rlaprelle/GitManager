@@ -4,7 +4,12 @@ import { sampleRepositories } from '@/data/sampleRepositories'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
-const listed: Repository[] = sampleRepositories.map((repo) => ({ ...repo, changedFileCount: repo.workingTree.length, problem: null }))
+const listed: Repository[] = sampleRepositories.map((repo) => ({
+  ...repo,
+  changedFileCount: repo.workingTree.length,
+  stashCount: repo.stashes?.length ?? 0,
+  problem: null,
+}))
 
 function mountList(selectedId = 'inventory', repositories = listed) {
   return mount(RepositoryList, { props: { repositories, selectedId } })
@@ -55,6 +60,18 @@ describe('RepositoryList', () => {
     expect(texts[2]).toContain('7 changed')
     expect(texts[0]).not.toContain('changed')
     expect(texts[1]).not.toContain('changed')
+  })
+
+  it('shows a stash count beside the branch only for repositories that hold stashes', () => {
+    const wrapper = mountList('inventory', [
+      { ...listed[0]!, stashCount: 0 },
+      { ...listed[1]!, stashCount: 1 },
+      { ...listed[2]!, stashCount: 3 },
+    ])
+    const texts = rows(wrapper).map((r) => r.text())
+    expect(texts[0]).not.toContain('stash')
+    expect(texts[1]).toContain('· 1 stash')
+    expect(texts[2]).toContain('· 3 stashes')
   })
 
   it('marks only the selected repository as pressed', () => {

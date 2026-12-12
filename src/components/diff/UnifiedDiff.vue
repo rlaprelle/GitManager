@@ -11,13 +11,15 @@ const props = withDefaults(
     hunks: Hunk[]
     /** What each run's button does; null for none (a commit's diff, or a comparison). */
     runAction?: PatchDirection | null
+    /** Whether each run also offers Discard (a tracked, non-conflicted file's unstaged half). */
+    canDiscardRun?: boolean
     /** An operation is running: the buttons wait for it. */
     busy?: boolean
   }>(),
-  { runAction: null, busy: false },
+  { runAction: null, canDiscardRun: false, busy: false },
 )
 
-const emit = defineEmits<{ moveRun: [hunkIndex: number, run: LineRun] }>()
+const emit = defineEmits<{ moveRun: [hunkIndex: number, run: LineRun]; discardRun: [hunkIndex: number, run: LineRun] }>()
 
 const lines = computed(() => toUnifiedLines(props.hunks))
 
@@ -45,15 +47,17 @@ const STYLE: Record<UnifiedLine['kind'], { row: string; sign: string; text: stri
       <span class="text-center select-none" :class="STYLE[line.kind].sign">{{ STYLE[line.kind].marker }}</span>
       <span
         class="whitespace-pre-wrap [overflow-wrap:anywhere]"
-        :class="[STYLE[line.kind].text, line.run && runAction ? 'pr-[84px]' : 'pr-3']"
+        :class="[STYLE[line.kind].text, line.run && runAction ? (canDiscardRun ? 'pr-[132px]' : 'pr-[84px]') : 'pr-3']"
         ><DiffLineText :text="line.text"
       /></span>
       <RunToggle
         v-if="line.run && runAction"
         :action="runAction"
         :start="line.run"
+        :can-discard="canDiscardRun"
         :busy="busy"
         @press="emit('moveRun', line.run.hunkIndex, line.run.run)"
+        @discard="emit('discardRun', line.run.hunkIndex, line.run.run)"
       />
     </div>
   </div>

@@ -13,13 +13,15 @@ const props = withDefaults(
     rightLabel: string
     /** What each run's button does; null for none (a commit's diff, or a comparison). */
     runAction?: PatchDirection | null
+    /** Whether each run also offers Discard (a tracked, non-conflicted file's unstaged half). */
+    canDiscardRun?: boolean
     /** An operation is running: the buttons wait for it. */
     busy?: boolean
   }>(),
-  { runAction: null, busy: false },
+  { runAction: null, canDiscardRun: false, busy: false },
 )
 
-const emit = defineEmits<{ moveRun: [hunkIndex: number, run: LineRun] }>()
+const emit = defineEmits<{ moveRun: [hunkIndex: number, run: LineRun]; discardRun: [hunkIndex: number, run: LineRun] }>()
 
 const rows = computed(() => toSideBySideRows(props.hunks))
 
@@ -56,7 +58,7 @@ const CELL_BG: Record<CellKind, string> = {
         <span class="pr-2 text-right text-gm-faint select-none" :class="CELL_BG[row.right.kind]">{{ row.right.no ?? '' }}</span>
         <span
           class="pl-1.5 whitespace-pre-wrap text-gm-code-text [overflow-wrap:anywhere]"
-          :class="[CELL_BG[row.right.kind], row.run && runAction ? 'pr-[84px]' : 'pr-2.5']"
+          :class="[CELL_BG[row.right.kind], row.run && runAction ? (canDiscardRun ? 'pr-[132px]' : 'pr-[84px]') : 'pr-2.5']"
           data-side="right"
           :data-cell="row.right.kind"
           ><DiffLineText :text="row.right.text" /></span
@@ -65,8 +67,10 @@ const CELL_BG: Record<CellKind, string> = {
           v-if="row.run && runAction"
           :action="runAction"
           :start="row.run"
+          :can-discard="canDiscardRun"
           :busy="busy"
           @press="emit('moveRun', row.run.hunkIndex, row.run.run)"
+          @discard="emit('discardRun', row.run.hunkIndex, row.run.run)"
         />
       </div>
     </template>

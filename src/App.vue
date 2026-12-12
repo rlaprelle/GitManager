@@ -8,10 +8,13 @@ import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
+import { discardSummary } from '@/lib/discard'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
+import { stashRefName } from '@/lib/stash'
 import { uncommittedLane } from '@/lib/workingTree'
 import AppHeader from '@/components/AppHeader.vue'
+import BlockedChangesDialog from '@/components/BlockedChangesDialog.vue'
 import BranchList from '@/components/BranchList.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -23,6 +26,8 @@ import NewBranchDialog from '@/components/NewBranchDialog.vue'
 import NoRepositories from '@/components/NoRepositories.vue'
 import PaneDivider from '@/components/PaneDivider.vue'
 import RepositoryList from '@/components/RepositoryList.vue'
+import StashDialog from '@/components/StashDialog.vue'
+import StashList from '@/components/StashList.vue'
 import StatusBar from '@/components/StatusBar.vue'
 import ToastStack from '@/components/ToastStack.vue'
 import DiffPanel, { type UncommittedView } from '@/components/diff/DiffPanel.vue'
@@ -76,6 +81,7 @@ const {
   runningOperation,
   operationRunning,
   pendingCheckout,
+  pendingBlockedChanges,
   filesLoading,
   diffLoading,
   repository,
@@ -113,6 +119,8 @@ const {
   checkoutRemoteBranch,
   confirmCheckout,
   cancelCheckout,
+  confirmBlockedChanges,
+  cancelBlockedChanges,
   pendingDelete,
   deletingBranch,
   deleteBranch,
@@ -153,6 +161,7 @@ const {
   mergePreview,
   mergeChecking,
   mergeBlocked,
+  mergeCanStash,
   mergeSession,
   mergeFile,
   mergeConflictsLeft,
@@ -161,6 +170,7 @@ const {
   openMergeDialog,
   closeMergeDialog,
   chooseMergeBranch,
+  stashForMerge,
   startMerge,
   confirmReplaceMerge,
   cancelReplaceMerge,
@@ -196,6 +206,29 @@ const {
   identityQuestion,
   saveIdentity,
   cancelIdentity,
+  pendingDiscard,
+  canDiscardSelectedRun,
+  askDiscardFile,
+  askDiscardAll,
+  askDiscardRun,
+  confirmDiscard,
+  cancelDiscard,
+  stashes,
+  selectedStash,
+  hasUntracked,
+  selectStash,
+  moveToStash,
+  stashDialogOpen,
+  stashError,
+  pendingDropStash,
+  openStashDialog,
+  closeStashDialog,
+  createStash,
+  applyStash,
+  popStash,
+  askDropStash,
+  confirmDropStash,
+  cancelDropStash,
   toasts,
   dismissToast,
   // The data source is a service, not state: unwrap it in case a parent passed it in reactive props.
@@ -211,6 +244,8 @@ const uncommittedRow = computed(() =>
   hasUncommitted.value ? { count: repository.value!.changedFileCount, lane: uncommittedLane(commits.value, currentBranch.value) } : null,
 )
 
+const canStash = computed(() => props.operations.includes('stash'))
+
 /** What the diff area needs for the uncommitted changes while their row is selected: the commit being written. */
 const uncommittedView = computed<UncommittedView | null>(() =>
   uncommittedSelected.value
@@ -222,6 +257,8 @@ const uncommittedView = computed<UncommittedView | null>(() =>
         busy: operationRunning.value,
         canStage: props.operations.includes('stage'),
         canCommit: props.operations.includes('commit'),
+        canDiscard: props.operations.includes('discard'),
+        canStash: canStash.value,
         amend: {
           toggle: amendToggle.value,
           on: amendTicked.value,
@@ -231,6 +268,16 @@ const uncommittedView = computed<UncommittedView | null>(() =>
       }
     : null,
 )
+
+const discardDialog = computed(() => {
+  const pending = pendingDiscard.value
+  if (!pending) return null
+  if (pending.kind === 'run') {
+    return { title: `Discard block at line ${pending.lineNo}?`, confirmLabel: 'Discard block', files: null }
+  }
+  const summary = discardSummary(pending.changes, pending.all)
+  return { title: summary.title, confirmLabel: summary.confirmLabel, files: summary }
+})
 
 /** Amend… in the header of the checked-out branch's last commit, where the host offers committing; null elsewhere. */
 const commitAmend = computed(() =>
@@ -404,6 +451,16 @@ onUnmounted(() => {
             @delete="deleteBranch"
             @delete-refused="deleteRefused"
           />
+          <StashList
+            :stashes="stashes"
+            :selected-hash="selectedStash?.hash ?? null"
+            :now="now"
+            :can-create-stash="canStash && hasUncommitted"
+            :busy="operationRunning"
+            @select="selectStash"
+            @move="moveToStash"
+            @create-stash="openStashDialog"
+          />
         </nav>
 
         <PaneDivider
@@ -422,7 +479,7 @@ onUnmounted(() => {
             :has-more="historyHasMore"
             :loading-more="loadingMoreHistory"
             :message="historyMessage"
-            :selected-index="selectedCommitIndex"
+            :selected-index="selectedStash ? -1 : selectedCommitIndex"
             :uncommitted="uncommittedRow"
             :uncommitted-selected="uncommittedSelected"
             :current-branch="currentBranch"
@@ -448,6 +505,8 @@ onUnmounted(() => {
             :file-list-sized="paneSizes.fileList !== null"
             :commit="commit"
             :uncommitted="uncommittedView"
+            :stash="selectedStash"
+            :can-stash="canStash"
             :file-diff="fileDiff"
             :details="commitDetails"
             :commit-amend="commitAmend"
@@ -462,6 +521,7 @@ onUnmounted(() => {
             :diff-mode="diffMode"
             :hunks="activeHunks"
             :run-action="runAction"
+            :can-discard-run="canDiscardSelectedRun"
             :diff-message="diffMessage"
             :large-diff="largeDiff"
             :compare-view="compareView"
@@ -484,6 +544,13 @@ onUnmounted(() => {
             @reset-file-list="resetPaneSize('fileList')"
             @toggle-staging="moveToOtherGroup"
             @move-run="moveRunToOtherGroup"
+            @discard-run="askDiscardRun"
+            @discard-file="askDiscardFile"
+            @discard-all="askDiscardAll"
+            @open-stash="openStashDialog"
+            @apply-stash="applyStash"
+            @pop-stash="popStash"
+            @drop-stash="askDropStash"
             @stage-all="stageAll"
             @unstage-all="unstageAll"
             @commit-draft="setCommitDraft"
@@ -551,7 +618,10 @@ onUnmounted(() => {
         :checking="mergeChecking"
         :blocked="mergeBlocked"
         :merging="runningOperation === 'merge'"
+        :can-stash="canStash && mergeCanStash"
+        :stashing="runningOperation === 'stash'"
         @choose="chooseMergeBranch"
+        @stash="stashForMerge"
         @merge="startMerge"
         @close="closeMergeDialog"
       />
@@ -578,6 +648,68 @@ onUnmounted(() => {
         The choices you made are dropped. Nothing on disk has changed, so
         <span class="font-mono text-gm-text">{{ mergeSession?.into }}</span> stays where it was.
       </ConfirmDialog>
+
+      <StashDialog
+        :open="stashDialogOpen"
+        :stashing="runningOperation === 'stash'"
+        :error="stashError"
+        :has-untracked="hasUntracked"
+        @stash="createStash"
+        @close="closeStashDialog"
+      />
+
+      <ConfirmDialog
+        :open="pendingDropStash !== null"
+        :title="pendingDropStash ? `Delete ${stashRefName(pendingDropStash.index)}?` : ''"
+        confirm-label="Delete stash"
+        @confirm="confirmDropStash"
+        @cancel="cancelDropStash"
+      >
+        <p v-if="pendingDropStash" class="m-0">
+          The stashed changes in <span class="font-mono text-gm-text">{{ stashRefName(pendingDropStash.index) }}</span>
+          (“{{ pendingDropStash.message }}”) will be permanently removed. This can’t be undone.
+        </p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        :open="discardDialog !== null"
+        :title="discardDialog?.title ?? ''"
+        :confirm-label="discardDialog?.confirmLabel ?? 'Discard'"
+        @confirm="confirmDiscard"
+        @cancel="cancelDiscard"
+      >
+        <template v-if="pendingDiscard?.kind === 'files' && discardDialog?.files">
+          <p class="m-0">
+            <template v-if="discardDialog.files.hasTracked && discardDialog.files.hasUntracked">
+              Tracked files will go back to the last commit{{ discardDialog.files.hasStaged ? ' (including staged changes)' : '' }}, and untracked files will be removed (moved to the Recycle Bin on desktop).
+            </template>
+            <template v-else-if="discardDialog.files.hasUntracked">
+              {{ pendingDiscard.changes.length === 1 ? 'This untracked file' : `These ${pendingDiscard.changes.length} untracked files` }} will be removed (moved to the Recycle Bin on desktop).
+            </template>
+            <template v-else>
+              Changes will be lost{{ discardDialog.files.hasStaged ? ' (including staged changes)' : '' }}, putting {{ pendingDiscard.changes.length === 1 ? 'the file' : 'the files' }} back as in the last commit.
+            </template>
+            This can’t be undone.
+          </p>
+          <ul class="mt-2 mb-0 list-disc pl-4 font-mono text-[12px] text-gm-text">
+            <li v-for="name in discardDialog.files.names" :key="name" class="break-all">{{ name }}</li>
+            <li v-if="discardDialog.files.more > 0" class="font-sans text-gm-muted">and {{ discardDialog.files.more }} more</li>
+          </ul>
+        </template>
+        <template v-else-if="pendingDiscard?.kind === 'run'">
+          <p class="m-0">
+            The unstaged changes in the block at line {{ pendingDiscard.lineNo }} of
+            <span class="font-mono text-gm-text">{{ pendingDiscard.path }}</span> will be reverted. This can’t be undone.
+          </p>
+        </template>
+      </ConfirmDialog>
+
+      <BlockedChangesDialog
+        :pending="pendingBlockedChanges"
+        :running="runningOperation === 'checkout' || runningOperation === 'pull'"
+        @choose="confirmBlockedChanges"
+        @cancel="cancelBlockedChanges"
+      />
 
       <StatusBar
         :status="status"

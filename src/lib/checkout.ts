@@ -1,13 +1,49 @@
 import type { Branches, CheckoutTarget } from '@/types/git'
 import { pluralize } from './format'
+import { pulledMessage } from './remoteOperations'
 import { splitRemoteBranch } from './refs'
+import { shortFileList } from './stash'
 
 /** What a successful checkout tells the user; both data sources word it the same way. */
 export function switchedMessage(branch: string, changesCarried: number, tracking?: string): string {
-  const switched = tracking ? `Switched to a new branch ${branch}, tracking ${tracking}` : `Switched to ${branch}`
+  const switched = switchLead(branch, tracking)
   if (changesCarried === 0) return switched
   const changes = pluralize(changesCarried, 'uncommitted change', 'uncommitted changes')
   return `${switched}; ${changes} came along`
+}
+
+function switchLead(branch: string, tracking?: string): string {
+  return tracking ? `Switched to a new branch ${branch}, tracking ${tracking}` : `Switched to ${branch}`
+}
+
+export function autoStashMessage(action: 'switching' | 'pulling' | 'merging', target: string): string {
+  if (action === 'switching') return `Auto-stash before switching to ${target}`
+  if (action === 'pulling') return `Auto-stash before pulling ${target}`
+  return `Auto-stash before merging ${target}`
+}
+
+export function switchedKeepingStashMessage(branch: string, tracking?: string): string {
+  return `${switchLead(branch, tracking)}; your changes were left in a stash`
+}
+
+export function switchedCarryingStashMessage(branch: string, tracking?: string): string {
+  return `${switchLead(branch, tracking)} and brought your stashed changes back`
+}
+
+export function switchedStashConflictMessage(branch: string, conflicts: string[], tracking?: string): string {
+  return `${switchLead(branch, tracking)}, but bringing your stashed changes back had conflicts in ${shortFileList(conflicts)}. The stash was kept.`
+}
+
+export function pulledKeepingStashMessage(pulled: number, upstream: string): string {
+  return `${pulledMessage(pulled, upstream)}; your changes were left in a stash`
+}
+
+export function pulledCarryingStashMessage(pulled: number, upstream: string): string {
+  return `${pulledMessage(pulled, upstream)} and brought your stashed changes back`
+}
+
+export function pulledStashConflictMessage(pulled: number, upstream: string, conflicts: string[]): string {
+  return `${pulledMessage(pulled, upstream)}, but bringing your stashed changes back had conflicts in ${shortFileList(conflicts)}. The stash was kept.`
 }
 
 /**
