@@ -21,8 +21,11 @@ const emit = defineEmits<{
   drop: [stash: StashEntry]
 }>()
 
+// Only one of the colour sets goes on a button: of two classes setting the same thing, the style sheet's order picks.
 const actionButton =
-  'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-gm-line-strong bg-gm-raised px-2.5 text-[12px] text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-gm-raised'
+  'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[12px] hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled'
+const neutral = 'border-gm-line-strong bg-gm-raised disabled:hover:bg-gm-raised'
+const accented = 'border-gm-accent/50 bg-gm-selected disabled:hover:bg-gm-selected'
 </script>
 
 <template>
@@ -47,7 +50,8 @@ const actionButton =
           type="button"
           data-testid="stash-apply"
           title="Bring these changes back and keep the stash"
-          :class="actionButton"
+          :class="[actionButton, neutral]"
+          class="text-gm-text"
           :disabled="busy"
           @click="emit('apply', stash)"
         >
@@ -57,8 +61,8 @@ const actionButton =
           type="button"
           data-testid="stash-pop"
           title="Bring these changes back and remove the stash"
-          :class="actionButton"
-          class="border-gm-accent/50 bg-gm-selected text-gm-text hover:bg-gm-hover"
+          :class="[actionButton, accented]"
+          class="text-gm-text"
           :disabled="busy"
           @click="emit('pop', stash)"
         >
@@ -68,7 +72,7 @@ const actionButton =
           type="button"
           data-testid="stash-drop"
           title="Delete this stash"
-          :class="actionButton"
+          :class="[actionButton, neutral]"
           class="text-gm-soft hover:text-gm-warn"
           :disabled="busy"
           @click="emit('drop', stash)"

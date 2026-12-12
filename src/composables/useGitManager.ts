@@ -1013,13 +1013,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function pull(pullOptions?: PullOptions): Promise<void> {
     const found: {
       diverged?: DivergedPull
-      blocked?: { repo: Repository; branch: string; files: string[]; untracked: boolean; message: string }
+      blocked?: { repo: Repository; branch: string; files: string[]; untracked: boolean }
     } = {}
     await runRemoteOperation('pull', 'Pulling…', async (repo) => {
       const branch = checkedOutBranch(repo)
       const result = pullOptions === undefined ? await source.pull(repo.id, branch) : await source.pull(repo.id, branch, pullOptions)
       if (result.mergeable) found.diverged = { repo, upstream: result.mergeable, message: result.message }
-      if (result.blocked) found.blocked = { repo, branch, message: result.message, ...result.blocked }
+      if (result.blocked) found.blocked = { repo, branch, ...result.blocked }
       return result
     })
     if (found.blocked) {

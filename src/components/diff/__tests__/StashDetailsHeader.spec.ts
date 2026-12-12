@@ -46,4 +46,12 @@ describe('StashDetailsHeader', () => {
     expect(busy.get('[data-testid="stash-pop"]').attributes('disabled')).toBeDefined()
     expect(busy.get('[data-testid="stash-drop"]').attributes('disabled')).toBeDefined()
   })
+
+  it('marks Pop as the main action, with no second border or background for the order of the styles to choose between', () => {
+    const wrapper = mount(StashDetailsHeader, { props: { stash: STASH, fileCount: 1, now: NOW, canStash: true, busy: false } })
+    const look = (testId: string) =>
+      wrapper.get(`[data-testid="${testId}"]`).classes().filter((name) => /^(border|bg)-gm-/.test(name)).sort()
+    expect(look('stash-pop')).toEqual(['bg-gm-selected', 'border-gm-accent/50'])
+    expect(look('stash-apply')).toEqual(['bg-gm-raised', 'border-gm-line-strong'])
+  })
 })
