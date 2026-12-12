@@ -14,10 +14,11 @@ import {
 import { divergedPushRefusal } from '@/lib/remoteButtons'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
+import { NO_PATHS } from '@/lib/staging'
 import {
-  NO_PATHS,
   cannotDiscardSubmodule,
   cannotDiscardUntrackedRun,
+  discardWouldOverwrite,
   discardedMessage,
   runDiscardedMessage,
 } from '@/lib/discard'
@@ -144,6 +145,8 @@ export interface StagingOptions {
    * changes inside it (a source may have one without being asked).
    */
   submodule?: boolean
+  /** The changes include a staged move, moved.txt, and a new file, home.txt, where the moved one was. */
+  movedAndReplaced?: boolean
 }
 
 /** Enough to cover every sample commit while keeping real-git runs quick. */
@@ -540,6 +543,19 @@ function describeDiscardingRules(name: string, createStagingSubject: (options: S
       const soleRun = await firstStagingRun(subject, single.path, 'unstaged')
       expect(await source.discardRun(repoId, soleRun)).toEqual({ message: runDiscardedMessage(single.path) })
       expect(await workingChangeAt(subject, single.path)).toBeUndefined()
+    })
+
+    it('refuses, discarding nothing, to put a moved file back over a new one, unless that one is discarded too', async () => {
+      const subject = await createStagingSubject({ identity: true, movedAndReplaced: true })
+      const { source, repoId } = subject
+      const before = await workingChangesOf(subject)
+      expect(await workingChangeAt(subject, 'moved.txt')).toMatchObject({ status: 'R', oldPath: 'home.txt' })
+      await expect(source.discard(repoId, ['moved.txt'])).rejects.toThrow(discardWouldOverwrite('moved.txt', 'home.txt'))
+      expect(await workingChangesOf(subject)).toEqual(before)
+
+      await source.discard(repoId, ['moved.txt', 'home.txt'])
+      expect(await workingChangeAt(subject, 'moved.txt')).toBeUndefined()
+      expect(await workingChangeAt(subject, 'home.txt')).toBeUndefined()
     })
 
     it('refuses invalid paths, submodules, untracked or stale runs, non-run slices, and unknown repositories cleanly', async () => {

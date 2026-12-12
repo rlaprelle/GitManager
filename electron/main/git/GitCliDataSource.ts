@@ -80,7 +80,7 @@ import type {
 import { cloneInto, planClone } from './cloneInto'
 import { commitIdentity, commitStaged, previewAmend, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
-import { type TrashItem, discardFileRun, discardPaths, removeDirectly } from './discard'
+import { type TrashItem, discardFileRun, discardPaths } from './discard'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
@@ -184,11 +184,11 @@ export class GitCliDataSource implements GitDataSource {
   constructor(
     private readonly repositories: RepositoryCatalog,
     private readonly chooseFolder: ChooseFolder,
+    /** Where a discard puts the files git has no copy of. */
+    private readonly trashItem: TrashItem,
     private readonly chooseFile: ChooseFile = async () => null,
     /** The most a diff may be before it is too large to show; tests give a small one rather than make git write 64 MB. */
     private readonly maxDiffBytes: number = MAX_GIT_OUTPUT_BYTES,
-    /** Moves an untracked file or folder to the Recycle Bin in the desktop app; unit tests remove it directly. */
-    private readonly trashItem: TrashItem = removeDirectly,
   ) {
     // Built here, not as a field: fields are set before the constructor's parameters (maxDiffBytes) are.
     this.compareLookup = {
@@ -384,7 +384,7 @@ export class GitCliDataSource implements GitDataSource {
     return applyRun(await this.folderOf(repoId), request, 'staged', this.maxDiffBytes).catch(sayingDiffTooLarge)
   }
 
-  /** See `discard.ts`: tracked files return to HEAD; untracked and newly staged files go to `trashItem`. */
+  /** See `discard.ts`: tracked files return to HEAD; files git has no copy of go to the Recycle Bin. */
   async discard(repoId: string, paths: string[]): Promise<OperationResult> {
     return discardPaths(await this.folderOf(repoId), paths, this.trashItem)
   }

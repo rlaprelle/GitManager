@@ -199,6 +199,16 @@ describe('GitCliDataSource talking to a remote', () => {
     })
   })
 
+  it('gives git’s own words for a pull that failed for another reason, offering no stash', async () => {
+    const { source, folder, colleague } = await withColleague()
+    await commitInFixture(fixtures, colleague, 'README.md', '# Changed upstream\n', 'Edit the readme')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
+    const before = await tipOf(folder, 'main')
+    await writeFile(join(folder, '.git', 'index.lock'), '')
+    await expect(source.pull('repo', 'main')).rejects.toThrow('index.lock')
+    expect(await tipOf(folder, 'main')).toBe(before)
+  })
+
   it('pulls only into a branch that is checked out, never onto a detached HEAD', async () => {
     const source = sourceFor(...allFixtures())
     await expect(source.pull('detached', 'main')).rejects.toThrow('No branch is checked out')

@@ -130,6 +130,28 @@ export async function closeApp(): Promise<void> {
   app = undefined
 }
 
+/**
+ * Stands in for the Recycle Bin, so that no test leaves anything in this machine's: what the app puts there is moved
+ * to a folder of the test's own, which this answers.
+ */
+export async function useOwnRecycleBin(): Promise<string> {
+  const bin = join(userData, 'recycle-bin')
+  await app!.evaluate(({ shell }, folder) => {
+    const { mkdirSync, renameSync } = process.getBuiltinModule('node:fs')
+    const { basename, join: joinPath } = process.getBuiltinModule('node:path')
+    mkdirSync(folder, { recursive: true })
+    shell.trashItem = async (path) => renameSync(path, joinPath(folder, basename(path)))
+  }, bin)
+  return bin
+}
+
+/** The Recycle Bin refuses everything, as it does a file another program has open. */
+export async function recycleBinRefuses(reason: string): Promise<void> {
+  await app!.evaluate(({ shell }, message) => {
+    shell.trashItem = async () => Promise.reject(new Error(message))
+  }, reason)
+}
+
 /** Makes the native folder picker answer with this folder, as if the user had chosen it. */
 export async function folderPickerChooses(folder: string): Promise<void> {
   await app!.evaluate(({ dialog }, chosen) => {

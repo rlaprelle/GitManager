@@ -15,6 +15,7 @@ import {
   createStagingRepository,
   gitInFixture,
   originOf,
+  recycleBin,
   removeFixtures,
   renameInFixture,
 } from './fixtures'
@@ -102,8 +103,11 @@ export function sourceFor(...repositories: StoredRepository[]): GitCliDataSource
 }
 
 export function choosing(chosenFolder: string | null, ...repositories: StoredRepository[]): GitCliDataSource {
-  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder)
+  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder, trashItem)
 }
+
+/** The Recycle Bin of a source whose test doesn't look in it. */
+export const trashItem = (path: string) => recycleBin(fixtures.root).trashItem(path)
 
 /** A working-tree file of a listed repository, as one side of a comparison. */
 export const working = (repoId: string, path: string) => ({ kind: 'repository' as const, repoId, branch: null, path })
@@ -173,12 +177,13 @@ export const realGitSubjects: ContractSubjects = {
       fastForward: async () => 'feature/ahead',
     }
   },
-  staging: async ({ identity, submodule }) => {
+  staging: async ({ identity, submodule, movedAndReplaced }) => {
     // Without an identity, the contract saves one in the global config.
     if (!identity) await useOwnGlobalConfig()
     const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
     await changeInRuns(folder)
     if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
+    if (movedAndReplaced) await moveAndReplace(folder)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
   },
   inTheWay: async (what) => {
@@ -211,6 +216,15 @@ async function repositoryWithChangesInTheWay(what: InTheWay): Promise<string> {
   if (what === 'edit') await write('1', '2', '3', '4', 'mine')
   else await write('mine', '2', '3', '4', '5')
   return folder
+}
+
+/** home.txt, committed, then moved to moved.txt (staged), with a new home.txt in its place. */
+async function moveAndReplace(folder: string): Promise<void> {
+  await writeFile(join(folder, 'home.txt'), 'first here\n')
+  await gitInFixture(fixtures, folder, 'add', 'home.txt')
+  await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Add home', '--', 'home.txt')
+  await gitInFixture(fixtures, folder, 'mv', 'home.txt', 'moved.txt')
+  await writeFile(join(folder, 'home.txt'), 'new here\n')
 }
 
 /**

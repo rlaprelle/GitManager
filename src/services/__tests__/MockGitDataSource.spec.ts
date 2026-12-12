@@ -1,12 +1,40 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
-import type { SampleFileChange, SampleRepository, SampleStash } from '@/data/sampleTypes'
+import type { SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import { unfinishedCommitReason } from '@/lib/commit'
 import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 import { NO_COMMIT_YET } from '@/lib/commit'
-import { NOTHING_TO_STASH, NO_COMMIT_TO_STASH, unfinishedStashReason } from '@/lib/stash'
+import { NOTHING_TO_STASH, NO_COMMIT_TO_STASH, STASH_LIST_CHANGED, unfinishedStashReason } from '@/lib/stash'
 import { NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
+import { unfinishedReason } from '@/lib/unfinished'
+
+/** home.txt moved to moved.txt and staged, with a new home.txt in its place. */
+const MOVED_AND_REPLACED: SampleWorkingTreeChange[] = [
+  {
+    path: 'moved.txt',
+    oldPath: 'home.txt',
+    status: 'R',
+    kind: 'file',
+    untracked: false,
+    staged: 'all',
+    stagedHalf: { status: 'R', oldPath: 'home.txt' },
+    unstagedHalf: null,
+    conflicted: false,
+    diff: { kind: 'hunks', hunks: [] },
+  },
+  {
+    path: 'home.txt',
+    status: 'A',
+    kind: 'file',
+    untracked: true,
+    staged: 'none',
+    stagedHalf: null,
+    unstagedHalf: { status: 'A' },
+    conflicted: false,
+    diff: { kind: 'hunks', hunks: [] },
+  },
+]
 
 describeGitDataSourceContract('MockGitDataSource', {
   repositories: async () => ({
@@ -40,8 +68,10 @@ describeGitDataSourceContract('MockGitDataSource', {
     }
   },
   // storefront-web has one uncommitted change of each kind, some staged, on develop.
-  staging: async ({ identity }) => {
-    const source = new MockGitDataSource(undefined, 0, identity ? { name: 'Sam Rivera', email: 'sam@example.com' } : null)
+  staging: async ({ identity, movedAndReplaced }) => {
+    const repositories = structuredClone(sampleRepositories)
+    if (movedAndReplaced) repositories.find((repo) => repo.id === 'storefront')!.workingTree.push(...MOVED_AND_REPLACED)
+    const source = new MockGitDataSource(repositories, 0, identity ? { name: 'Sam Rivera', email: 'sam@example.com' } : null)
     // develop tracks origin/develop, which a push moves to its last commit.
     const pushed = async () => (await source.push('storefront', 'develop'), 'origin/develop')
     return { source, repoId: 'storefront', branch: 'develop', pushed }
@@ -358,70 +388,62 @@ describe('MockGitDataSource committing', () => {
 })
 
 describe('MockGitDataSource discarding, stashing, and blocked checkout/pull', () => {
-  it('covers discard and discardRun validation, whole-unstaged discard, and untracked/unfinished refusals', async () => {
-    const repos = structuredClone(sampleRepositories)
-    const storefront = repos.find((r) => r.id === 'storefront')!
-    const source = new MockGitDataSource(repos, 0)
+  describe('discarding a block', () => {
+    const HUNK = { oldStart: 1, newStart: 1, context: '', lines: [' a', '-b', '+c'] }
+    const RUN = { start: 1, end: 3 }
 
-    await expect(source.discard('storefront', [])).rejects.toThrow('No files were named')
-    await expect(source.discard('storefront', ['no-such-file.ts'])).rejects.toThrow('no-such-file.ts')
-    await expect(source.discard('storefront', ['vendor/design-tokens'])).rejects.toThrow('submodule')
-
-    // Discarding an untracked file's run is refused.
-    const untrackedDiff = await source.getWorkingTreeDiff('storefront', '.env.example', 'unstaged')
-    if (untrackedDiff.kind === 'hunks') {
-      await expect(
-        source.discardRun('storefront', { path: '.env.example', hunk: untrackedDiff.hunks[0]!, run: { start: 0, end: 1 } }),
-      ).rejects.toThrow('untracked file')
+    /** storefront-web with one more change, and a source over it. */
+    function withChange(change: Partial<SampleWorkingTreeChange> & { path: string }): MockGitDataSource {
+      const repositories = structuredClone(sampleRepositories)
+      repositories.find((repo) => repo.id === 'storefront')!.workingTree.push({
+        status: 'M',
+        kind: 'file',
+        untracked: false,
+        staged: 'none',
+        stagedHalf: null,
+        unstagedHalf: { status: 'M' },
+        conflicted: false,
+        diff: { kind: 'hunks', hunks: [HUNK] },
+        ...change,
+      })
+      return new MockGitDataSource(repositories, 0)
     }
+    const changeAt = async (source: MockGitDataSource, path: string) =>
+      (await source.getWorkingTreeFiles('storefront')).find((change) => change.path === path)
 
-    // Discarding the sole run of a partly staged file without `texts` keeps its staged half.
-    const noTextsDiff = { oldStart: 1, newStart: 1, context: '', lines: [' a', '-b', '+c'] }
-    storefront.workingTree.push({
-      path: 'partly-no-texts.txt',
-      status: 'M',
-      kind: 'file',
-      untracked: false,
-      staged: 'part',
-      stagedHalf: { status: 'M' },
-      unstagedHalf: { status: 'M' },
-      conflicted: false,
-      diff: { kind: 'hunks', hunks: [noTextsDiff] },
-      unstagedDiff: { kind: 'hunks', hunks: [noTextsDiff] },
+    it('keeps what is staged when the block was all that wasn’t, for a sample with diffs but no texts', async () => {
+      const source = withChange({
+        path: 'partly.txt',
+        staged: 'part',
+        stagedHalf: { status: 'M' },
+        unstagedDiff: { kind: 'hunks', hunks: [HUNK] },
+      })
+      await source.discardRun('storefront', { path: 'partly.txt', hunk: HUNK, run: RUN })
+      expect(await changeAt(source, 'partly.txt')).toMatchObject({ staged: 'all', unstagedHalf: null })
     })
-    await source.discardRun('storefront', { path: 'partly-no-texts.txt', hunk: noTextsDiff, run: { start: 1, end: 3 } })
-    const kept = (await source.getWorkingTreeFiles('storefront')).find((c) => c.path === 'partly-no-texts.txt')
-    expect(kept?.staged).toBe('all')
 
-    // Discarding a run on a binary sample file (diff.kind !== 'hunks') refuses via hunksOf fallback.
-    storefront.workingTree.push({
-      path: 'logo.bin',
-      status: 'M',
-      kind: 'file',
-      untracked: false,
-      staged: 'none',
-      stagedHalf: null,
-      unstagedHalf: { status: 'M' },
-      conflicted: false,
-      diff: { kind: 'folder', files: [], more: 0 },
+    it('leaves no change when the block was the only one', async () => {
+      const source = withChange({ path: 'once.txt' })
+      await source.discardRun('storefront', { path: 'once.txt', hunk: HUNK, run: RUN })
+      expect(await changeAt(source, 'once.txt')).toBeUndefined()
     })
-    await expect(
-      source.discardRun('storefront', { path: 'logo.bin', hunk: noTextsDiff, run: { start: 1, end: 3 } }),
-    ).rejects.toThrow('has changed since its diff was shown')
 
-    // Discarding the sole run of an unstaged-only file drops it completely.
-    const themeDiff = await source.getWorkingTreeDiff('storefront', 'src/styles/theme.css', 'unstaged')
-    if (themeDiff.kind === 'hunks') {
-      await source.discardRun('storefront', { path: 'src/styles/theme.css', hunk: themeDiff.hunks[0]!, run: { start: 1, end: 4 } })
-    }
-    expect((await source.getWorkingTreeFiles('storefront')).some((c) => c.path === 'src/styles/theme.css')).toBe(false)
+    it('refuses a block of something that has no lines', async () => {
+      const source = withChange({ path: 'logo.bin', diff: { kind: 'folder', files: [], more: 0 } })
+      await expect(source.discardRun('storefront', { path: 'logo.bin', hunk: HUNK, run: RUN })).rejects.toThrow(
+        'has changed since its diff was shown',
+      )
+    })
+  })
 
-    // Unfinished merge blocks discard and discardRun.
+  it('discards nothing in the middle of a merge', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    const before = await source.getWorkingTreeFiles('storefront')
     source.getUnfinishedOperation = async () => 'merge'
-    await expect(source.discard('storefront', ['.env.example'])).rejects.toThrow('A merge is in progress here')
-    await expect(source.discardRun('storefront', { path: '.env.example', hunk: noTextsDiff, run: { start: 1, end: 3 } })).rejects.toThrow(
-      'A merge is in progress here',
-    )
+    await expect(source.discard('storefront', ['.env.example'])).rejects.toThrow(unfinishedReason('merge'))
+    const run = { path: 'src/styles/theme.css', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }
+    await expect(source.discardRun('storefront', run)).rejects.toThrow(unfinishedReason('merge'))
+    expect(await source.getWorkingTreeFiles('storefront')).toEqual(before)
   })
 })
 
@@ -441,6 +463,14 @@ describe('MockGitDataSource stashing', () => {
     ...entry,
   })
   const ref = { index: 0, hash: '1'.repeat(40) }
+
+  it('makes the first stash of a repository that has none', async () => {
+    const source = storefrontWith((storefront) => delete storefront.stashes)
+    expect(await source.getStashes('storefront')).toEqual([])
+    await expect(source.applyStash('storefront', { index: 0, hash: '1'.repeat(40) })).rejects.toThrow(STASH_LIST_CHANGED)
+    await source.createStash('storefront', { message: 'First', includeUntracked: true })
+    expect((await source.getStashes('storefront')).map((stash) => stash.message)).toEqual(['First'])
+  })
 
   it('refuses with nothing to stash, and before a first commit', async () => {
     await expect(new MockGitDataSource().createStash('inventory', { message: '', includeUntracked: true })).rejects.toThrow(NOTHING_TO_STASH)

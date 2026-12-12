@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { WorkingTreeChange } from '@/types/git'
 import type { StagingRow } from '../staging'
 import {
-  NOTHING_TO_DISCARD_ALL,
   canDiscard,
   canDiscardRun,
   cannotDiscardSubmodule,
-  cannotDiscardUntrackedRun,
-  discardSummary,
+  discardQuestion,
+  discardRunQuestion,
+  discardWouldOverwrite,
   discardedMessage,
-  pathsToDiscardAll,
+  notMovedToRecycleBin,
   refusalToDiscard,
   runDiscardedMessage,
 } from '../discard'
@@ -45,7 +45,6 @@ describe('discard rules', () => {
     expect(refusalToDiscard(undefined, 'a.ts')).toBe('a.ts has no uncommitted changes')
     expect(refusalToDiscard(sub, 'vendor/tokens')).toBe(cannotDiscardSubmodule('vendor/tokens'))
     expect(refusalToDiscard(tracked, 'src/app.ts')).toBeNull()
-    expect(pathsToDiscardAll([tracked, sub, folder])).toEqual(['src/app.ts', 'docs/'])
   })
 
   it('allows discarding a single block only on a tracked, non-conflicted file’s unstaged half', () => {
@@ -59,36 +58,79 @@ describe('discard rules', () => {
     expect(canDiscardRun(row({ insideSubmodule: true }))).toBe(false)
   })
 
-  it('words messages and confirmation summaries clearly', () => {
-    expect(NOTHING_TO_DISCARD_ALL).toContain('Nothing')
-    expect(cannotDiscardUntrackedRun('notes.txt')).toContain('untracked file')
+  it('names what was discarded: the file, or how many', () => {
     expect(discardedMessage(['a.ts'])).toBe('Discarded a.ts')
     expect(discardedMessage(['a.ts', 'b.ts'])).toBe('Discarded 2 files')
     expect(runDiscardedMessage('a.ts')).toBe('Discarded a block of a.ts')
+  })
+})
 
-    const one = discardSummary([file({ staged: 'part', stagedHalf: { status: 'M' } })], false)
-    expect(one).toEqual({
-      title: 'Discard src/app.ts?',
-      confirmLabel: 'Discard',
-      names: ['src/app.ts'],
-      more: 0,
-      hasTracked: true,
-      hasUntracked: false,
-      hasStaged: true,
+describe('the question before a discard', () => {
+  const added = file({ path: 'new.ts', status: 'A', untracked: true, unstagedHalf: { status: 'A' } })
+  const addedStaged = file({ path: 'staged.ts', status: 'A', staged: 'all', stagedHalf: { status: 'A' }, unstagedHalf: null })
+  const edited = file()
+  const editedStaged = file({ path: 'b.ts', staged: 'part', stagedHalf: { status: 'M' } })
+  const effects = (...changes: WorkingTreeChange[]) => discardQuestion(changes, false).effects
+
+  it('says a tracked file goes back to the last commit for good, staged changes included when it has some', () => {
+    expect(effects(edited)).toEqual(['The file goes back to how it was in the last commit. This can’t be undone.'])
+    expect(effects(editedStaged)).toEqual(['The file goes back to how it was in the last commit, its staged changes included. This can’t be undone.'])
+    expect(effects(edited, editedStaged)).toEqual([
+      '2 files go back to how they were in the last commit, their staged changes included. This can’t be undone.',
+    ])
+  })
+
+  it('says a file no commit has goes to the Recycle Bin, staged or not, and not that this can’t be undone', () => {
+    expect(effects(added)).toEqual(['The new file will be moved to the Recycle Bin.'])
+    expect(effects(addedStaged)).toEqual(['The new file will be moved to the Recycle Bin.'])
+    expect(effects(added, addedStaged)).toEqual(['2 new files will be moved to the Recycle Bin.'])
+    expect(effects(file({ path: 'docs/', kind: 'folder', status: 'A', untracked: true }))).toEqual(['The new folder will be moved to the Recycle Bin.'])
+  })
+
+  it('says both when there are both', () => {
+    expect(effects(edited, added)).toEqual([
+      '1 file goes back to how it was in the last commit. This can’t be undone.',
+      '1 new file will be moved to the Recycle Bin.',
+    ])
+  })
+
+  it('asks about the file by name, or about how many, and names the first five', () => {
+    expect(discardQuestion([edited], false)).toMatchObject({ title: 'Discard src/app.ts?', confirmLabel: 'Discard', names: ['src/app.ts'], more: 0 })
+    const many = ['1', '2', '3', '4', '5', '6', '7'].map((n) => file({ path: `f${n}.ts` }))
+    expect(discardQuestion(many, true)).toMatchObject({
+      title: 'Discard all 7 changed files?',
+      confirmLabel: 'Discard all',
+      names: ['f1.ts', 'f2.ts', 'f3.ts', 'f4.ts', 'f5.ts'],
+      more: 2,
     })
+  })
 
-    const several = discardSummary([file({ path: 'a.ts' }), file({ path: 'b.ts', untracked: true })], false)
-    expect(several.title).toBe('Discard 2 files?')
-    expect(several.hasTracked).toBe(true)
-    expect(several.hasUntracked).toBe(true)
+  it('names once a path that has two changes: forgotten by git, and still there', () => {
+    const forgotten = file({ status: 'D', staged: 'all', stagedHalf: { status: 'D' }, unstagedHalf: null })
+    const stillThere = file({ status: 'A', untracked: true, unstagedHalf: { status: 'A' } })
+    expect(discardQuestion([forgotten, stillThere], false)).toMatchObject({ title: 'Discard src/app.ts?', names: ['src/app.ts'], more: 0 })
+  })
 
-    const many = discardSummary(
-      ['1', '2', '3', '4', '5', '6', '7'].map((n) => file({ path: `f${n}.ts` })),
-      true,
+  it('asks about one block by its line', () => {
+    expect(discardRunQuestion('a.ts', 12)).toEqual({
+      title: 'Discard block at line 12?',
+      confirmLabel: 'Discard block',
+      effects: ['The block’s unstaged changes will be reverted. This can’t be undone.'],
+      names: ['a.ts'],
+      more: 0,
+    })
+  })
+})
+
+describe('what stops a discard', () => {
+  it('names what putting the file back would overwrite, and what to do with it', () => {
+    expect(discardWouldOverwrite('new.ts', 'old.ts')).toBe('discarding new.ts would overwrite old.ts: discard or move it first')
+    expect(discardWouldOverwrite('old.ts', 'old.ts')).toBe(
+      'discarding old.ts would overwrite the file that is there now, which git doesn’t track: move it first',
     )
-    expect(many.title).toBe('Discard all 7 changed files?')
-    expect(many.confirmLabel).toBe('Discard all')
-    expect(many.names).toEqual(['f1.ts', 'f2.ts', 'f3.ts', 'f4.ts', 'f5.ts'])
-    expect(many.more).toBe(2)
+  })
+
+  it('names the file the Recycle Bin refused, and why', () => {
+    expect(notMovedToRecycleBin('a.ts', 'in use')).toBe('couldn’t move a.ts to the Recycle Bin: in use')
   })
 })

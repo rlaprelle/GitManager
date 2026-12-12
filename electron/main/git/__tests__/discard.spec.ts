@@ -1,9 +1,10 @@
 // @vitest-environment node
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { discardWouldOverwrite } from '../../../../src/lib/discard'
 import { changeRuns } from '../../../../src/lib/partialStaging'
-import { discardFileRun, discardPaths, insideRepoPath, removeDirectly } from '../discard'
+import { discardFileRun, discardPaths, insideRepoPath } from '../discard'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import { unfinishedOperation } from '../merge'
 import { applyStashEntry, createStash, readStashes } from '../stash'
@@ -12,6 +13,7 @@ import {
   commitInFixture,
   createScratchRepository,
   gitInFixture,
+  recycleBin,
 } from './fixtures'
 import { fixtures, useRealGit } from './realGit'
 import { readWorkingTree, workingTreeDiff } from '../workingTree'
@@ -27,8 +29,6 @@ async function repoWithFiles() {
   return folder
 }
 
-const exists = async (path: string) => (await stat(path).catch(() => null)) !== null
-
 describe('discardPaths', () => {
   it('restores a tracked modified file (including staged changes) back to HEAD', async () => {
     const folder = await repoWithFiles()
@@ -36,7 +36,7 @@ describe('discardPaths', () => {
     await gitInFixture(fixtures, folder, 'add', 'notes.txt')
     await writeFile(join(folder, 'notes.txt'), 'staged + unstaged\n')
 
-    expect(await discardPaths(folder, ['notes.txt'])).toEqual({ message: 'Discarded notes.txt' })
+    expect(await discardPaths(folder, ['notes.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded notes.txt' })
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toContain('line 1\n')
     expect(await readWorkingTree(folder)).toEqual([])
   })
@@ -46,95 +46,228 @@ describe('discardPaths', () => {
     await rm(join(folder, 'old.txt'))
     await gitInFixture(fixtures, folder, 'add', 'old.txt')
 
-    expect(await discardPaths(folder, ['old.txt'])).toEqual({ message: 'Discarded old.txt' })
+    expect(await discardPaths(folder, ['old.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded old.txt' })
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
     expect(await readWorkingTree(folder)).toEqual([])
   })
 
-  it('moves untracked files and untracked folders to trashItem', async () => {
+  it('moves untracked files and untracked folders to the Recycle Bin', async () => {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'draft.txt'), 'hello\n')
-    await mkdir(join(folder, 'scratch'), { recursive: true })
+    await mkdir(join(folder, 'scratch'))
     await writeFile(join(folder, 'scratch', 'a.txt'), 'a\n')
-    const trashed: string[] = []
-    const trash = vi.fn(async (fullPath: string) => {
-      trashed.push(fullPath)
-      await removeDirectly(fullPath)
-    })
-
-    expect(await discardPaths(folder, ['draft.txt', 'scratch/'], trash)).toEqual({ message: 'Discarded 2 files' })
-    expect(trashed).toEqual([join(folder, 'draft.txt'), join(folder, 'scratch')])
-    expect(await exists(join(folder, 'draft.txt'))).toBe(false)
-    expect(await exists(join(folder, 'scratch'))).toBe(false)
+    const bin = recycleBin(folder)
+    expect(await discardPaths(folder, ['draft.txt', 'scratch/'], bin.trashItem)).toEqual({ message: 'Discarded 2 files' })
+    expect(bin.contents).toEqual({ 'draft.txt': 'hello\n', scratch: 'folder' })
     expect(await readWorkingTree(folder)).toEqual([])
   })
 
-  it('unstages and trashes a newly added staged file (including before any commit)', async () => {
+  it('moves a new file that is staged to the Recycle Bin, before a first commit too', async () => {
     const folder = await createScratchRepository(fixtures, `discard-unborn-${++count}`)
     await writeFile(join(folder, 'first.txt'), 'hello\n')
     await gitInFixture(fixtures, folder, 'add', 'first.txt')
-    const trash = vi.fn(removeDirectly)
-
-    expect(await discardPaths(folder, ['first.txt'], trash)).toEqual({ message: 'Discarded first.txt' })
-    expect(trash).toHaveBeenCalledWith(join(folder, 'first.txt'))
-    expect(await exists(join(folder, 'first.txt'))).toBe(false)
+    const bin = recycleBin(folder)
+    expect(await discardPaths(folder, ['first.txt'], bin.trashItem)).toEqual({ message: 'Discarded first.txt' })
+    expect(bin.contents).toEqual({ 'first.txt': 'hello\n' })
     expect(await readWorkingTree(folder)).toEqual([])
   })
 
-  it('restores a staged rename: puts oldPath back and trashes the new path', async () => {
+  it('discards a new file that is staged and has gone from disk, with nothing to move to the Recycle Bin', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'gone.txt'), 'temp\n')
+    await gitInFixture(fixtures, folder, 'add', 'gone.txt')
+    await rm(join(folder, 'gone.txt'))
+    const bin = recycleBin(folder)
+    expect(await discardPaths(folder, ['gone.txt'], bin.trashItem)).toEqual({ message: 'Discarded gone.txt' })
+    expect(bin.contents).toEqual({})
+    expect(await readWorkingTree(folder)).toEqual([])
+  })
+
+  it('undoes a staged move: the file is back where it was, and what was moved is in the Recycle Bin', async () => {
     const folder = await repoWithFiles()
     await gitInFixture(fixtures, folder, 'mv', 'old.txt', 'moved.txt')
-    const trash = vi.fn(removeDirectly)
-
-    expect(await discardPaths(folder, ['moved.txt'], trash)).toEqual({ message: 'Discarded moved.txt' })
-    expect(trash).toHaveBeenCalledWith(join(folder, 'moved.txt'))
+    const bin = recycleBin(folder)
+    expect(await discardPaths(folder, ['moved.txt'], bin.trashItem)).toEqual({ message: 'Discarded moved.txt' })
+    expect(bin.contents).toEqual({ 'moved.txt': 'old content\n' })
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
-    expect(await exists(join(folder, 'moved.txt'))).toBe(false)
     expect(await readWorkingTree(folder)).toEqual([])
   })
 
-  it('restores a staged rename whose target also existed in HEAD', async () => {
+  it('undoes a staged move that changed only the case of the name', async () => {
+    const folder = await repoWithFiles()
+    await gitInFixture(fixtures, folder, 'mv', 'old.txt', 'OLD.txt')
+    expect(await discardPaths(folder, ['OLD.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded OLD.txt' })
+    expect(await readdir(folder)).toContain('old.txt')
+    expect(await readWorkingTree(folder)).toEqual([])
+  })
+
+  it('undoes a staged move onto another tracked file', async () => {
     const folder = await repoWithFiles()
     await gitInFixture(fixtures, folder, 'mv', '-f', 'old.txt', 'notes.txt')
-    const trash = vi.fn(removeDirectly)
-    // git reports a deletion of old.txt and modification of notes.txt when overwriting a distinct tracked file.
     const paths = (await readWorkingTree(folder)).map((change) => change.path)
-    expect(await discardPaths(folder, paths, trash)).toEqual({ message: `Discarded ${paths.length} files` })
-    expect(trash).not.toHaveBeenCalled()
+    await discardPaths(folder, paths, recycleBin(folder).trashItem)
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toContain('line 1\n')
     expect(await readWorkingTree(folder)).toEqual([])
   })
 
-  it('refuses empty paths, unknown paths, submodules, and unfinished merge/rebase/cherry-pick', async () => {
+  it('loses nothing when the Recycle Bin refuses a file, and says which', async () => {
     const folder = await repoWithFiles()
-    await expect(discardPaths(folder, [])).rejects.toThrow('No files were named')
-    await expect(discardPaths(folder, ['missing.txt'])).rejects.toThrow('missing.txt has no uncommitted changes')
+    await writeFile(join(folder, 'draft.txt'), 'hello\n')
+    await writeFile(join(folder, 'notes.txt'), 'edited\n')
+    const before = await readWorkingTree(folder)
+    const refusing = () => Promise.reject(new Error('Failed to move item to trash'))
+    await expect(discardPaths(folder, ['notes.txt', 'draft.txt'], refusing)).rejects.toThrow(
+      'couldn’t move draft.txt to the Recycle Bin: Failed to move item to trash',
+    )
+    expect(await readWorkingTree(folder)).toEqual(before)
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('edited\n')
+  })
 
+  it('refuses no paths, a path with no changes, and a submodule', async () => {
+    const folder = await repoWithFiles()
     await addMovedSubmoduleInFixture(fixtures, folder)
-    await expect(discardPaths(folder, ['libs/core'])).rejects.toThrow('inside the submodule itself')
+    const discard = (...paths: string[]) => discardPaths(folder, paths, recycleBin(folder).trashItem)
+    await expect(discard()).rejects.toThrow('No files were named')
+    await expect(discard('missing.txt')).rejects.toThrow('missing.txt has no uncommitted changes')
+    await expect(discard('libs/core')).rejects.toThrow('inside the submodule itself')
+  })
 
+  it('refuses in the middle of a merge, leaving the changes', async () => {
+    const folder = await repoWithFiles()
     await writeFile(join(folder, 'notes.txt'), 'dirty\n')
     await writeFile(join(folder, '.git', 'MERGE_HEAD'), '0'.repeat(40) + '\n')
-    await expect(discardPaths(folder, ['notes.txt'])).rejects.toThrow('A merge is in progress')
-    await rm(join(folder, '.git', 'MERGE_HEAD'))
+    await expect(discardPaths(folder, ['notes.txt'], recycleBin(folder).trashItem)).rejects.toThrow('A merge is in progress')
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('dirty\n')
   })
 
-  it('counts duplicate paths once and discards conflicted files left by a conflicting stash pop', async () => {
+  it('puts back a file left with conflicts, counting a path named twice once', async () => {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'notes.txt'), 'stashed conflict\nline 2\nline 3\n')
     await createStash(folder, { message: 'stash conflict', includeUntracked: false })
     await commitInFixture(fixtures, folder, 'notes.txt', 'committed conflict\nline 2\nline 3\n', 'Diverge notes')
     const [stash] = await readStashes(folder)
-    const pop = await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
-    expect(pop.conflicts).toEqual(['notes.txt'])
+    await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
     expect(await unfinishedOperation(folder)).toBe('conflicts')
 
-    expect(await discardPaths(folder, ['notes.txt', 'notes.txt'])).toEqual({ message: 'Discarded notes.txt' })
+    expect(await discardPaths(folder, ['notes.txt', 'notes.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded notes.txt' })
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('committed conflict\nline 2\nline 3\n')
-    expect(await readWorkingTree(folder)).toEqual([])
     expect(await unfinishedOperation(folder)).toBeNull()
+  })
+})
+
+describe('discardPaths, where putting a file back would overwrite one git has no copy of', () => {
+  /** Each arranges something in the way of putting `discard` back, and names it; git lists it as a change, or doesn't. */
+  const cases = [
+    {
+      what: 'a new file where the moved one was',
+      discard: 'moved.txt',
+      inTheWay: 'old.txt',
+      listed: true,
+      arrange: async (folder: string) => {
+        await gitInFixture(fixtures, folder, 'mv', 'old.txt', 'moved.txt')
+        await writeFile(join(folder, 'old.txt'), 'mine\n')
+      },
+    },
+    {
+      what: 'an ignored file where a deleted one was',
+      discard: 'old.txt',
+      inTheWay: 'old.txt',
+      listed: false,
+      arrange: async (folder: string) => {
+        await gitInFixture(fixtures, folder, 'rm', '--quiet', '--cached', 'old.txt')
+        await writeFile(join(folder, '.git', 'info', 'exclude'), 'old.txt\n')
+        await writeFile(join(folder, 'old.txt'), 'mine\n')
+      },
+    },
+    {
+      what: 'a file where the folder was',
+      discard: 'docs/guide.txt',
+      inTheWay: 'docs',
+      listed: true,
+      arrange: async (folder: string) => {
+        await rm(join(folder, 'docs'), { recursive: true })
+        await writeFile(join(folder, 'docs'), 'mine\n')
+      },
+    },
+    {
+      what: 'a new file where the one moved out of a folder was',
+      discard: 'moved.txt',
+      inTheWay: 'docs/guide.txt',
+      listed: true,
+      arrange: async (folder: string) => {
+        await gitInFixture(fixtures, folder, 'mv', 'docs/guide.txt', 'moved.txt')
+        await mkdir(join(folder, 'docs'), { recursive: true })
+        await writeFile(join(folder, 'docs', 'keep.txt'), 'kept\n')
+        await gitInFixture(fixtures, folder, 'add', 'docs/keep.txt')
+        await writeFile(join(folder, 'docs', 'guide.txt'), 'mine\n')
+      },
+    },
+    {
+      what: 'a staged folder where the file was',
+      discard: 'old.txt',
+      inTheWay: 'old.txt/deep/mine.txt',
+      listed: true,
+      arrange: async (folder: string) => {
+        await rm(join(folder, 'old.txt'))
+        await mkdir(join(folder, 'old.txt', 'deep'), { recursive: true })
+        await writeFile(join(folder, 'old.txt', 'deep', 'mine.txt'), 'mine\n')
+        await gitInFixture(fixtures, folder, 'add', '--all')
+      },
+    },
+    {
+      what: 'a folder where the file was',
+      discard: 'old.txt',
+      inTheWay: 'old.txt/deep/mine.txt',
+      listed: false,
+      arrange: async (folder: string) => {
+        await rm(join(folder, 'old.txt'))
+        await mkdir(join(folder, 'old.txt', 'deep'), { recursive: true })
+        await writeFile(join(folder, 'old.txt', 'deep', 'mine.txt'), 'mine\n')
+      },
+    },
+  ]
+
+  async function arranged({ arrange }: (typeof cases)[number]) {
+    const folder = await repoWithFiles()
+    await mkdir(join(folder, 'docs'))
+    await commitInFixture(fixtures, folder, 'docs/guide.txt', 'guide\n', 'Add a guide')
+    await arrange(folder)
+    return folder
+  }
+
+  it.each(cases)('refuses for $what, changing nothing', async (example) => {
+    const folder = await arranged(example)
+    const before = await readWorkingTree(folder)
+    const bin = recycleBin(folder)
+    await expect(discardPaths(folder, [example.discard], bin.trashItem)).rejects.toThrow(
+      discardWouldOverwrite(example.discard, example.inTheWay),
+    )
+    expect(await readFile(join(folder, example.inTheWay), 'utf8')).toBe('mine\n')
+    expect(bin.contents).toEqual({})
+    expect(await readWorkingTree(folder)).toEqual(before)
+  })
+
+  it.each(cases.filter(({ listed }) => listed))('moves it to the Recycle Bin first when everything is discarded, for $what', async (example) => {
+    const folder = await arranged(example)
+    const bin = recycleBin(folder)
+    const paths = (await readWorkingTree(folder)).map((change) => change.path)
+    await discardPaths(folder, paths, bin.trashItem)
+    expect(bin.contents).toMatchObject({ [example.inTheWay]: 'mine\n' })
+    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
+    expect(await readFile(join(folder, 'docs', 'guide.txt'), 'utf8')).toBe('guide\n')
+  })
+
+  it('discards both changes of a path: the file git was told to forget, and the one still there', async () => {
+    const folder = await repoWithFiles()
+    await gitInFixture(fixtures, folder, 'rm', '--quiet', '--cached', 'old.txt')
+    await writeFile(join(folder, 'old.txt'), 'mine\n')
+    const bin = recycleBin(folder)
+    expect(await discardPaths(folder, ['old.txt'], bin.trashItem)).toEqual({ message: 'Discarded old.txt' })
+    expect(bin.contents).toEqual({ 'old.txt': 'mine\n' })
+    expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
+    expect(await readWorkingTree(folder)).toEqual([])
   })
 })
 
@@ -186,22 +319,34 @@ describe('discardFileRun', () => {
     await expect(
       discardFileRun(folder, { path: 'notes.txt', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
     ).rejects.toThrow('A cherry-pick is in progress')
-    await rm(join(folder, '.git', 'CHERRY_PICK_HEAD'))
+  })
 
-    // Binary file has no hunks -> discardFileRun refuses.
-    await commitInFixture(fixtures, folder, 'pic.bin', Buffer.from([0, 1, 2, 3]).toString('latin1'), 'Add binary')
+  it('refuses a binary file, which has no blocks', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'pic.bin'), Buffer.from([0, 1, 2, 3]))
+    await gitInFixture(fixtures, folder, 'add', 'pic.bin')
     await writeFile(join(folder, 'pic.bin'), Buffer.from([0, 9, 8, 7]))
     await expect(
       discardFileRun(folder, { path: 'pic.bin', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
     ).rejects.toThrow('has changed since its diff was shown')
+  })
 
-    // Newly staged file already deleted on disk skips trashItem cleanly.
-    await writeFile(join(folder, 'gone.txt'), 'temp\n')
-    await gitInFixture(fixtures, folder, 'add', 'gone.txt')
-    await rm(join(folder, 'gone.txt'))
-    const trash = vi.fn(removeDirectly)
-    expect(await discardPaths(folder, ['gone.txt'], trash)).toEqual({ message: 'Discarded gone.txt' })
-    expect(trash).not.toHaveBeenCalled()
+  it.each([
+    ['Windows line endings', (line: string) => `${line}\r\n`],
+    ['Latin-1 text', (line: string) => `${line} caf\xe9\n`],
+  ])('leaves every other byte of a file with %s as it was', async (_what, lineOf) => {
+    const folder = await repoWithFiles()
+    const bytes = (...lines: string[]) => Buffer.from(lines.map(lineOf).join(''), 'latin1')
+    const middle = ['2', '3', '4', '5', '6', '7', '8', '9']
+    await writeFile(join(folder, 'bytes.txt'), bytes('1', ...middle, '10'))
+    await gitInFixture(fixtures, folder, '-c', 'core.autocrlf=false', 'add', 'bytes.txt')
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Add bytes')
+    await writeFile(join(folder, 'bytes.txt'), bytes('first', ...middle, 'last'))
+
+    const diff = await workingTreeDiff(folder, 'bytes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
+    const hunk = diff.kind === 'hunks' ? diff.hunks[0]! : expect.unreachable()
+    await discardFileRun(folder, { path: 'bytes.txt', hunk, run: changeRuns(hunk)[0]! }, MAX_GIT_OUTPUT_BYTES)
+    expect(await readFile(join(folder, 'bytes.txt'))).toEqual(bytes('1', ...middle, 'last'))
   })
 })
 

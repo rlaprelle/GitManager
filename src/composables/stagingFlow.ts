@@ -464,9 +464,9 @@ export function useStagingFlow(host: StagingFlowHost) {
     if (isBlockingUnfinished(unfinished)) return report.info(unfinishedReason(unfinished))
     const row = host.rows.value[index]
     if (!row) return
-    const change = host.changes.value.find((candidate) => candidate.path === row.path)!
-    if (!canDiscard(change)) return report.info(cannotDiscardSubmodule(change.path))
-    pendingDiscard.value = { kind: 'files', changes: [change], all: false }
+    if (!canDiscard(row)) return report.info(cannotDiscardSubmodule(row.path))
+    const changes = host.changes.value.filter((change) => change.path === row.path)
+    pendingDiscard.value = { kind: 'files', changes, all: false }
   }
 
   /** Asks to discard every discardable uncommitted file in the repository. */

@@ -390,21 +390,9 @@ export class MockGitDataSource implements GitDataSource {
       for (const path of entry.conflictFiles) {
         const existing = repo.workingTree.find((change) => change.path === path)
         if (existing) existing.conflicted = true
-        else {
-          const fromStash = entry.files.find((file) => file.path === path)
-          repo.workingTree.push({
-            path,
-            status: fromStash?.status ?? 'M',
-            kind: 'file',
-            untracked: false,
-            staged: 'none',
-            stagedHalf: null,
-            unstagedHalf: { status: fromStash?.status ?? 'M' },
-            conflicted: true,
-            diff: { kind: 'hunks', hunks: structuredClone(fromStash?.hunks ?? []) },
-          })
-        }
       }
+      const others = entry.files.filter((file) => entry.conflictFiles!.includes(file.path) && !hasAnyPath(repo.workingTree, [file.path]))
+      repo.workingTree.push(...others.map((file) => ({ ...workingTreeChangeFromStashFile(file), conflicted: true })))
       return { message: stashApplyConflictMessage(info, entry.conflictFiles), conflicts: [...entry.conflictFiles] }
     }
     const incoming = entry.workingTree ? structuredClone(entry.workingTree) : entry.files.map(workingTreeChangeFromStashFile)
