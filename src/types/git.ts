@@ -179,6 +179,8 @@ export interface Repository {
   /** The checked-out branch, or null when HEAD is detached (a commit is checked out directly). */
   currentBranch: string | null
   changedFileCount: number
+  /** How many stashes the repository holds; 0 when none or unreadable. */
+  stashCount: number
   /** When the repository was last fetched, ISO 8601, or null if never. */
   lastFetch: string | null
   /** Why the repository can't be read ('Folder not found'), or null when it can. */
@@ -204,6 +206,20 @@ export interface HistoryPage {
   hasMore: boolean
 }
 
+/** Whether to bring auto-stashed changes back after switching/pulling (`carry`) or leave them stashed (`keep`). */
+export type StashMode = 'carry' | 'keep'
+
+/** Files whose uncommitted changes prevented a switch or pull from going ahead. */
+export interface BlockedChanges {
+  files: string[]
+  untracked: boolean
+}
+
+export interface PullOptions {
+  /** Stash uncommitted changes before fast-forwarding: `'carry'` brings them back afterwards; `'keep'` leaves them stashed. */
+  stash?: StashMode
+}
+
 export interface OperationResult {
   message: string
   /**
@@ -211,6 +227,10 @@ export interface OperationResult {
    * ('origin/main') the user can merge instead. The pull still fetched.
    */
   mergeable?: string
+  /** Set when Pull couldn't fast-forward because uncommitted changes would be overwritten; nothing moved yet. */
+  blocked?: BlockedChanges
+  /** Set when Pull (with `stash: 'carry'`) brought back the auto-stashed changes with conflicts; the stash was kept. */
+  stashConflicts?: string[]
 }
 
 /**
@@ -283,15 +303,19 @@ export type CheckoutTarget = { local: string } | { remote: string }
 export interface CheckoutOptions {
   /** Switch even though commits on a detached HEAD would be left on no branch. */
   leaveCommits?: boolean
+  /** Stash uncommitted changes before switching: `'carry'` brings them back on the new branch; `'keep'` leaves them stashed. */
+  stash?: StashMode
 }
 
 /**
  * What a checkout did. `confirm` means nothing happened yet: switching would leave commits that
- * no branch contains, and only a checkout with `leaveCommits` goes ahead.
+ * no branch contains, and only a checkout with `leaveCommits` goes ahead. `blocked` means nothing
+ * happened yet because uncommitted changes would be overwritten; only a checkout with `stash` stashes them first.
  */
 export type CheckoutResult =
-  | { kind: 'switched'; branch: string; message: string }
+  | { kind: 'switched'; branch: string; message: string; stashConflicts?: string[] }
   | { kind: 'confirm'; commitsLeft: number }
+  | { kind: 'blocked'; files: string[]; untracked: boolean }
 
 /** A branch the repository lists. Its kind matters, because a local branch may itself be named 'origin/x'. */
 export interface ListedBranch {
@@ -429,4 +453,37 @@ export interface IdentityCheck extends CommitIdentity {
 export interface PickedFile {
   fileId: string
   path: string
+}
+
+/** One stash in a repository's stash stack, newest first (`index` 0 is `stash@{0}`). */
+export interface StashEntry {
+  /** Position on git's stash stack (`stash@{index}`), 0 being the newest. */
+  index: number
+  /** Full hash of the stash commit; operations check it so a shifted stack never acts on the wrong stash. */
+  hash: string
+  /** The stash's message (user message, or git's default subject without the 'WIP on <branch>:' / 'On <branch>:' prefix). */
+  message: string
+  /** The branch the stash was made on, or null when detached or unknown. */
+  branch: string | null
+  /** ISO 8601 timestamp when the stash was created. */
+  date: string
+}
+
+/** What to stash: an optional message, and whether to include untracked files. */
+export interface StashRequest {
+  message: string
+  includeUntracked: boolean
+}
+
+/** Identifies a stash as the user saw it: its stack index and full commit hash. */
+export interface StashRef {
+  index: number
+  hash: string
+}
+
+/** Outcome of bringing a stash back: clean, or with conflicts (in which case the stash stayed on the stack). */
+export interface StashApplyResult {
+  message: string
+  /** Paths left with conflicts; absent when the stash applied cleanly. */
+  conflicts?: string[]
 }

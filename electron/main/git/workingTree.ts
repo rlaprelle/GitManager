@@ -40,7 +40,7 @@ export function parseWorkingTree(output: string): WorkingTreeChange[] {
  * submodule), and the objects the last commit and the index have at the path (a submodule's commits; null when
  * one has none).
  */
-interface ListedChange {
+export interface ListedChange {
   change: WorkingTreeChange
   sub: string
   inHead: string | null
@@ -180,9 +180,14 @@ function changesInsideSubmodule(sub: string): boolean {
   return sub[2] === 'M' || sub[3] === 'U'
 }
 
+/** The working tree's entries with their HEAD/index object info, read afresh. */
+export async function readWorkingTreeEntries(folder: string): Promise<ListedChange[]> {
+  return listChanges(await runGit(folder, WORKING_TREE_STATUS))
+}
+
 /** The working tree's changes, read afresh. */
 export async function readWorkingTree(folder: string): Promise<WorkingTreeChange[]> {
-  return parseWorkingTree(await runGit(folder, WORKING_TREE_STATUS))
+  return (await readWorkingTreeEntries(folder)).map(({ change }) => change)
 }
 
 /**

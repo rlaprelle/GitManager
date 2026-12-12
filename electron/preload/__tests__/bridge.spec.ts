@@ -34,6 +34,15 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, 'cloneRepository' | 'onCl
   unstage: ['repo', ['src/app.ts']],
   stageRun: ['repo', { path: 'src/app.ts', hunk: { oldStart: 3, newStart: 3, context: '', lines: [' a', '-b', '+c'] }, run: { start: 1, end: 3 } }],
   unstageRun: ['repo', { path: 'src/app.ts', hunk: { oldStart: 1, newStart: 1, context: 'main()', lines: ['+c'] }, run: { start: 0, end: 1 } }],
+  discard: ['repo', ['src/app.ts', 'build/']],
+  discardRun: ['repo', { path: 'src/app.ts', hunk: { oldStart: 3, newStart: 3, context: '', lines: [' a', '-b', '+c'] }, run: { start: 1, end: 3 } }],
+  getStashes: ['repo'],
+  getStashFiles: ['repo', { index: 0, hash: HASH }],
+  getStashFileDiff: ['repo', { index: 0, hash: HASH }, 'src/app.ts'],
+  createStash: ['repo', { message: 'WIP', includeUntracked: true }],
+  applyStash: ['repo', { index: 0, hash: HASH }],
+  popStash: ['repo', { index: 0, hash: HASH }],
+  dropStash: ['repo', { index: 0, hash: HASH }],
   getCommitIdentity: ['repo'],
   setCommitIdentity: ['repo', { name: 'Ada Lovelace', email: 'ada@example.com' }],
   previewAmend: ['repo'],
@@ -167,6 +176,13 @@ describe('the bridge cloning', () => {
     stopListening()
     await bridge.git.cloneRepository(REQUEST)
     expect(heard).toEqual([HALFWAY])
+  })
+
+  it('forwards optional pull options when provided', async () => {
+    const { calls, source } = recordingSource()
+    const { bridge } = connectedBridge(source)
+    await bridge.git.pull('repo', 'main', { stash: 'carry' })
+    expect(calls.pull).toHaveBeenCalledWith('repo', 'main', { stash: 'carry' })
   })
 })
 

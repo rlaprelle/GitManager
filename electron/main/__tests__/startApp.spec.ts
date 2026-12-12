@@ -57,6 +57,7 @@ function fakeElectron({ isPackaged = false } = {}) {
     Menu: { setApplicationMenu: vi.fn<(menu: null) => void>() },
     dialog: { showOpenDialog: vi.fn(async (..._args: unknown[]) => PICKER_CANCELLED) },
     ipcMain: { handle: (channel: string, listener: Handler) => void handlers.set(channel, listener) },
+    shell: { trashItem: vi.fn(async (path: string) => void (await rm(path, { recursive: true, force: true }))) },
   }
   return {
     electron,

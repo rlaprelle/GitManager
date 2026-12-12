@@ -24,6 +24,15 @@ function recordingBridge() {
     unstage: (...args) => (calls.push(['unstage', ...args]), mock.unstage(...args)),
     stageRun: (...args) => (calls.push(['stageRun', ...args]), mock.stageRun(...args)),
     unstageRun: (...args) => (calls.push(['unstageRun', ...args]), mock.unstageRun(...args)),
+    discard: (...args) => (calls.push(['discard', ...args]), mock.discard(...args)),
+    discardRun: (...args) => (calls.push(['discardRun', ...args]), mock.discardRun(...args)),
+    getStashes: (...args) => (calls.push(['getStashes', ...args]), mock.getStashes(...args)),
+    getStashFiles: (...args) => (calls.push(['getStashFiles', ...args]), mock.getStashFiles(...args)),
+    getStashFileDiff: (...args) => (calls.push(['getStashFileDiff', ...args]), mock.getStashFileDiff(...args)),
+    createStash: (...args) => (calls.push(['createStash', ...args]), mock.createStash(...args)),
+    applyStash: (...args) => (calls.push(['applyStash', ...args]), mock.applyStash(...args)),
+    popStash: (...args) => (calls.push(['popStash', ...args]), mock.popStash(...args)),
+    dropStash: (...args) => (calls.push(['dropStash', ...args]), mock.dropStash(...args)),
     getCommitIdentity: (...args) => (calls.push(['getCommitIdentity', ...args]), mock.getCommitIdentity(...args)),
     setCommitIdentity: (...args) => (calls.push(['setCommitIdentity', ...args]), mock.setCommitIdentity(...args)),
     commit: (...args) => (calls.push(['commit', ...args]), mock.commit(...args)),
@@ -151,6 +160,40 @@ describe('IpcGitDataSource staging and committing', () => {
     ])
     expect(() => structuredClone(calls)).not.toThrow()
   })
+
+  it('sends discard paths and discard runs as plain copies', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const path = 'src/cart/CartDrawer.tsx'
+    const diff = await source.getWorkingTreeDiff('storefront', path, 'unstaged')
+    const hunk = diff.kind === 'hunks' ? diff.hunks[0]! : expect.unreachable(`${path} has no lines`)
+    expect(await source.discardRun('storefront', reactive({ path, hunk, run: { start: 3, end: 5 } }))).toEqual({
+      message: `Discarded a block of ${path}`,
+    })
+    expect(await source.discard('storefront', reactive(['.env.example']))).toEqual({ message: 'Discarded .env.example' })
+    expect(calls.slice(-2)).toEqual([
+      ['discardRun', 'storefront', { path, hunk, run: { start: 3, end: 5 } }],
+      ['discard', 'storefront', ['.env.example']],
+    ])
+    expect(() => structuredClone(calls)).not.toThrow()
+  })
+
+  it('sends stash requests and refs as plain copies', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const before = await source.getStashes('storefront')
+    expect(before.length).toBeGreaterThan(0)
+    const first = reactive({ index: before[0]!.index, hash: before[0]!.hash })
+    const files = await source.getStashFiles('storefront', first)
+    await source.getStashFileDiff('storefront', first, files[0]!.path)
+    await source.createStash('storefront', reactive({ message: 'Pause checkout work', includeUntracked: true }))
+    const after = await source.getStashes('storefront')
+    const newest = reactive({ index: after[0]!.index, hash: after[0]!.hash })
+    await source.applyStash('storefront', newest)
+    await source.dropStash('storefront', newest)
+    await source.popStash('storefront', reactive({ index: 0, hash: before[0]!.hash }))
+    expect(() => structuredClone(calls)).not.toThrow()
+  })
 })
 
 describe('IpcGitDataSource deleting a branch', () => {
@@ -176,6 +219,8 @@ describe('IpcGitDataSource', () => {
     await source.listRepositories()
     await source.getBranches('inventory')
     await source.getHistory('inventory', 5)
+    await source.locateCommit('inventory', '9f3a1c2', 100)
+    await source.getCommitDetails('inventory', '9f3a1c2')
     await source.getCommitFiles('inventory', '9f3a1c2')
     await source.getFileDiff('inventory', '9f3a1c2', 'src/main/resources/application.yml')
     await source.getWorkingTreeFiles('inventory')
@@ -191,15 +236,18 @@ describe('IpcGitDataSource', () => {
     await source.chooseCloneFolder()
     await source.cloneRepository({ url: 'https://host/tools.git', name: 'tools' })
     await source.cancelClone()
-    await source.checkout('inventory', { remote: 'origin/release/2.4' }, { leaveCommits: true })
+    await source.checkout('inventory', { remote: 'origin/release/2.4' }, { leaveCommits: true, stash: 'keep' })
     await source.fetch('inventory')
     await source.pull('inventory', 'release/2.4')
+    await source.pull('inventory', 'release/2.4', reactive({ stash: 'carry' as const }))
     await source.push('inventory', 'release/2.4')
     await source.getUnfinishedOperation('inventory')
     expect(calls).toEqual([
       ['listRepositories'],
       ['getBranches', 'inventory'],
       ['getHistory', 'inventory', 5],
+      ['locateCommit', 'inventory', '9f3a1c2', 100],
+      ['getCommitDetails', 'inventory', '9f3a1c2'],
       ['getCommitFiles', 'inventory', '9f3a1c2'],
       ['getFileDiff', 'inventory', '9f3a1c2', 'src/main/resources/application.yml'],
       ['getWorkingTreeFiles', 'inventory'],
@@ -216,9 +264,10 @@ describe('IpcGitDataSource', () => {
       ['chooseCloneFolder'],
       ['cloneRepository', { url: 'https://host/tools.git', name: 'tools' }],
       ['cancelClone'],
-      ['checkout', 'inventory', { remote: 'origin/release/2.4' }, { leaveCommits: true }],
+      ['checkout', 'inventory', { remote: 'origin/release/2.4' }, { leaveCommits: true, stash: 'keep' }],
       ['fetch', 'inventory'],
       ['pull', 'inventory', 'release/2.4'],
+      ['pull', 'inventory', 'release/2.4', { stash: 'carry' }],
       ['push', 'inventory', 'release/2.4'],
       ['getUnfinishedOperation', 'inventory'],
     ])

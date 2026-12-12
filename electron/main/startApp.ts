@@ -35,6 +35,7 @@ export interface ElectronLike<Window extends WindowLike> {
   Menu: { setApplicationMenu(menu: null): void }
   dialog: OpenDialog<Window>
   ipcMain: IpcRegistrar
+  shell?: { trashItem(path: string): Promise<void> }
 }
 
 export interface StartOptions {
@@ -50,7 +51,7 @@ export interface StartOptions {
  * the window's IPC calls to git and opens the window.
  */
 export function startApp<Window extends WindowLike>(electron: ElectronLike<Window>, options: StartOptions): void {
-  const { app, BrowserWindow, Menu, dialog, ipcMain } = electron
+  const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = electron
   const mode = runModeOf(app.isPackaged, options.env, app.getPath('appData'))
 
   if (mode.userDataFolder !== null) app.setPath('userData', mode.userDataFolder)
@@ -61,7 +62,8 @@ export function startApp<Window extends WindowLike>(electron: ElectronLike<Windo
   void app.whenReady().then(() => {
     const repositories = new RepositoryStore(join(app.getPath('userData'), REPOSITORIES_FILE))
     const pickers = nativePickers(dialog, () => BrowserWindow.getAllWindows()[0])
-    const source = new GitCliDataSource(repositories, pickers.chooseFolder, pickers.chooseFile)
+    const trashItem = shell?.trashItem.bind(shell)
+    const source = new GitCliDataSource(repositories, pickers.chooseFolder, pickers.chooseFile, undefined, trashItem)
     const tellWindowsUpdateIsReady = (version: string) => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IpcEvent.UpdateReady, version)
     }

@@ -15,10 +15,13 @@ import type {
   Hunk,
   LocalBranch,
   OperationResult,
+  PullOptions,
   Repository,
+  StashEntry,
+  StashMode,
   UnfinishedOperation,
 } from '@/types/git'
-import { destinationOf, remotesToCheckOut } from '@/lib/checkout'
+import { blockedElsewhereMessage, destinationOf, remotesToCheckOut } from '@/lib/checkout'
 import { CLONE_CANCELLED, cloneProgressLabel, isCloneCancelled } from '@/lib/clone'
 import { NOTHING_CHANGED } from '@/lib/commit'
 import { errorMessage } from '@/lib/errorMessage'
@@ -28,6 +31,7 @@ import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/li
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
+import { stashRefName } from '@/lib/stash'
 import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
 import { isWorkingTreeChange } from '@/lib/workingTree'
 import type { CommitDrafts } from './commitDrafts'
@@ -38,6 +42,7 @@ import { useMergeFlow } from './mergeFlow'
 import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
 import { type RowChoice, useStagingFlow } from './stagingFlow'
+import { useStashFlow } from './stashFlow'
 
 export type DiffMode = 'git' | 'simple'
 
@@ -99,6 +104,24 @@ export interface PendingCheckout {
   commitsLeft: number
 }
 
+/** A checkout or pull waiting for the user to decide whether to stash uncommitted changes that are in the way. */
+export type PendingBlockedChanges =
+  | {
+      kind: 'checkout'
+      target: CheckoutTarget
+      branch: string
+      destination: string
+      leaveCommits: boolean
+      files: string[]
+      untracked: boolean
+    }
+  | {
+      kind: 'pull'
+      branch: string
+      files: string[]
+      untracked: boolean
+    }
+
 /** A checkout the user asked for: what to switch to, the branch as they clicked it, and how. */
 interface CheckoutRequest {
   target: CheckoutTarget
@@ -126,13 +149,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const selectedCommitIndex = ref(0)
   /** The history's Uncommitted changes row is selected, rather than the commit at `selectedCommitIndex`. */
   const uncommittedSelected = ref(false)
+  /** A stash in the sidebar is selected (identified by its commit hash), rather than a commit or uncommitted changes. */
+  const selectedStashHash = ref<string | null>(null)
   const selectedFileIndex = ref(0)
   const chosenDiffMode = ref<DiffMode>('git')
 
   // Each area loads separately when its selection changes; see latestLoad.
   const branchesLoad = latestLoad<Branches>(NO_BRANCHES)
   const historyLoad = latestLoad<HistoryPage>(NO_HISTORY)
-  /** The selected commit's files, or the uncommitted changes (`WorkingTreeChange`s) while their row is selected. */
+  const stashesLoad = latestLoad<StashEntry[]>([])
+  /** The selected commit's files, a stash's files, or the uncommitted changes (`WorkingTreeChange`s) while their row is selected. */
   const filesLoad = latestLoad<FileChange[]>([])
   const detailsLoad = latestLoad<CommitDetails | null>(null)
   const diffLoad = latestLoad<FileDiff>(NO_DIFF)
@@ -153,6 +179,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const runningOperation = ref<RepositoryOperation | null>(null)
   const operationRunning = computed(() => runningOperation.value !== null)
   const pendingCheckout = ref<PendingCheckout | null>(null)
+  const pendingBlockedChanges = ref<PendingBlockedChanges | null>(null)
 
   const cloneDialogOpen = ref(false)
   /** The folder clones go into, once the user has picked one. */
@@ -190,10 +217,14 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const remoteBranchNames = computed(() => branches.value.remote.map((branch) => branch.name))
   const commits = computed<Commit[]>(() => historyLoad.value.value.commits)
   const historyHasMore = computed(() => historyLoad.value.value.hasMore)
+  const stashes = computed<StashEntry[]>(() => stashesLoad.value.value)
+  const selectedStash = computed<StashEntry | null>(() =>
+    selectedStashHash.value === null ? null : (stashes.value.find((entry) => entry.hash === selectedStashHash.value) ?? null),
+  )
 
-  /** The selected commit; undefined while the Uncommitted changes row is selected, or there are no commits. */
+  /** The selected commit; undefined while the Uncommitted changes row or a stash is selected, or there are no commits. */
   const commit = computed<Commit | undefined>(() => {
-    if (uncommittedSelected.value) return undefined
+    if (uncommittedSelected.value || selectedStash.value !== null) return undefined
     const list = commits.value
     return list[Math.min(selectedCommitIndex.value, list.length - 1)]
   })
@@ -214,6 +245,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** The uncommitted changes, each path once, while their row is selected; empty otherwise. */
   const workingTreeChanges = computed(() => (uncommittedSelected.value ? filesLoad.value.value.filter(isWorkingTreeChange) : []))
+  /** True unless the uncommitted changes are loaded on screen and contain no untracked files or folders. */
+  const hasUntracked = computed(() => !uncommittedSelected.value || workingTreeChanges.value.some((change) => change.untracked))
 
   /** The uncommitted changes as their list shows them, staged rows first; empty unless their row is selected. */
   const uncommittedRows = computed<StagingRow[]>(() => stagingRows(workingTreeChanges.value))
@@ -349,26 +382,30 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     return repo ? { repository: repo.name } : {}
   }
 
-  /** Loads branches and history, then opens the newest commit. */
+  /** Loads branches, stashes and history, then opens the newest commit. */
   async function openRepository(repo: Repository, restMs = AT_ONCE): Promise<void> {
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
     pendingCheckout.value = null
+    pendingBlockedChanges.value = null
     deleting.resetDelete()
     resetNewBranchDialog()
     merging.resetMerge()
     staging.resetStaging()
+    stashing.resetStash()
     historyLimit.value = HISTORY_LIMIT
     parents.resetParentSearch()
     // A repository with uncommitted changes (or in amend mode) opens on them. They don't need the history, so they
     // are read beside it, and stay readable when it fails; a commit's files wait for it.
     resetCommitView(0, hasUncommitted.value)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
-    const [, historyLoaded] = await Promise.all([
+    const [, historyLoaded, , stashesLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
       start(historyLoad, restMs, () => source.getHistory(repo.id, historyLimit.value), reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
+      start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes')),
     ])
+    if (stashesLoaded) agreeOnStashCount(repo.id, stashes.value.length)
     if (!historyLoaded) return readingUncommitted
     // A branch picked while the history was loading had no commits to jump to yet: jump now.
     if (selectedBranch.value !== repo.currentBranch) resetCommitView(tipIndexOf(selectedBranch.value))
@@ -436,15 +473,20 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     else await openFile()
   }
 
-  /** Reads the files of what is selected: the uncommitted changes, or the commit's; null when there is neither. */
+  /** Reads the files of what is selected: the uncommitted changes, a stash, or the commit; null when there is none. */
   function filesReader(repo: Repository): (() => Promise<FileChange[]>) | null {
     if (uncommittedSelected.value) return () => source.getWorkingTreeFiles(repo.id)
+    if (selectedStash.value) {
+      const stash = selectedStash.value
+      return () => source.getStashFiles(repo.id, { index: stash.index, hash: stash.hash })
+    }
     const target = commit.value
     return target ? () => source.getCommitFiles(repo.id, target.hash) : null
   }
 
   function filesArea(): string {
-    return uncommittedSelected.value ? 'uncommitted changes' : 'changed files'
+    if (uncommittedSelected.value) return 'uncommitted changes'
+    return selectedStash.value ? 'stashed files' : 'changed files'
   }
 
   /**
@@ -464,18 +506,33 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     )
   }
 
+  /** The repository list says as many stashes as the open repository lists, whichever was read last. */
+  function agreeOnStashCount(repoId: string, count: number): void {
+    repositories.value = repositories.value.map((listed) =>
+      listed.id === repoId && listed.stashCount !== count ? { ...listed, stashCount: count } : listed,
+    )
+  }
+
   async function openFile(restMs = AT_ONCE): Promise<void> {
     const repo = repository.value
     const changed = file.value
-    const shown = uncommittedSelected.value ? UNCOMMITTED : commit.value
+    const shown = uncommittedSelected.value ? UNCOMMITTED : (selectedStash.value ?? commit.value)
     if (!repo || !changed || !shown) return
     diffShownWhole.value = false
     await start(diffLoad, restMs, diffReader(repo, shown, changed), reportDiffFailure)
   }
 
-  /** Reads one file's diff: the half of an uncommitted change its row is in, or a commit's file's against its parent. */
-  function diffReader(repo: Repository, shown: Commit | typeof UNCOMMITTED, changed: FileChange): () => Promise<FileDiff> {
+  /** Reads one file's diff: the half of an uncommitted change its row is in, a stash's file, or a commit's file against its parent. */
+  function diffReader(
+    repo: Repository,
+    shown: Commit | StashEntry | typeof UNCOMMITTED,
+    changed: FileChange,
+  ): () => Promise<FileDiff> {
     if (shown === UNCOMMITTED) return () => source.getWorkingTreeDiff(repo.id, changed.path, (changed as StagingRow).group)
+    if ('index' in shown) {
+      const target = { index: shown.index, hash: shown.hash }
+      return async () => ({ kind: 'hunks', hunks: await source.getStashFileDiff(repo.id, target, changed.path) })
+    }
     return async () => ({ kind: 'hunks', hunks: await source.getFileDiff(repo.id, shown.hash, changed.path) })
   }
 
@@ -499,6 +556,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** Selects a commit by its index, or the Uncommitted changes row (`uncommitted`), at its first file. */
   function resetCommitView(commitIndex = 0, uncommitted = false): void {
     uncommittedSelected.value = uncommitted
+    selectedStashHash.value = null
     selectedCommitIndex.value = commitIndex
     selectedFileIndex.value = 0
     compareOpen.value = false
@@ -578,6 +636,28 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     resetCommitView(0, true)
     report.info('Viewing uncommitted changes')
     await openUncommitted(restMs)
+  }
+
+  /** A stash was clicked: it is selected, and its files and first diff read at once. */
+  async function selectStash(index: number): Promise<void> {
+    await showStash(index, AT_ONCE)
+  }
+
+  /** The arrow keys moved to a stash: selected at once, its files read when the keys stop. */
+  async function moveToStash(index: number): Promise<void> {
+    await showStash(index, KEYS_REST_MS)
+  }
+
+  async function showStash(index: number, restMs: number): Promise<void> {
+    const target = stashes.value[index]
+    if (!target) return
+    uncommittedSelected.value = false
+    selectedStashHash.value = target.hash
+    selectedFileIndex.value = 0
+    compareOpen.value = false
+    detailsLoad.clear()
+    report.info(`Viewing ${stashRefName(target.index)}: ${target.message}`)
+    await openFiles(restMs)
   }
 
   /** A changed file was clicked: it is selected and its diff read at once. */
@@ -747,7 +827,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   function closeCompare(): void {
     compareOpen.value = false
     compareFailureReported = false
-    if (commit.value) report.info(`Viewing commit ${shortHash(commit.value.hash)}`)
+    if (selectedStash.value) report.info(`Viewing ${stashRefName(selectedStash.value.index)}: ${selectedStash.value.message}`)
+    else if (commit.value) report.info(`Viewing commit ${shortHash(commit.value.hash)}`)
   }
 
   async function setLeftPath(path: string): Promise<void> {
@@ -797,20 +878,37 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /**
    * Asks the source to switch, then reloads what the switch changed. The source decides
-   * whether it needs the user's agreement first (pendingCheckout). A refresh already running
-   * finishes first, so what it read before the switch can't land after it.
+   * whether it needs the user's agreement first (`pendingCheckout` for a detached HEAD, or
+   * `pendingBlockedChanges` when uncommitted changes would be overwritten). A refresh already
+   * running finishes first, so what it read before the switch can't land after it.
    */
   async function switchBranch(repo: Repository, request: CheckoutRequest): Promise<void> {
     pendingCheckout.value = null
+    pendingBlockedChanges.value = null
     await refreshInFlight
     const result = await source.checkout(repo.id, request.target, request.options)
     if (result.kind === 'confirm') {
       askToLeaveCommits(request, result.commitsLeft)
       return
     }
+    if (result.kind === 'blocked') {
+      const destination = destinationOf(request.target, branches.value.remotes)
+      pendingBlockedChanges.value = {
+        kind: 'checkout',
+        target: request.target,
+        branch: request.branch,
+        destination,
+        leaveCommits: Boolean(request.options.leaveCommits),
+        files: result.files,
+        untracked: result.untracked,
+      }
+      report.info(`Uncommitted changes are in the way of switching to ${destination}`)
+      return
+    }
     repo.currentBranch = result.branch
     selectedBranch.value = result.branch
-    report.info(result.message)
+    if (result.stashConflicts && result.stashConflicts.length > 0) report.warn(result.message, about(repo))
+    else report.info(result.message)
     await reload()
   }
 
@@ -818,6 +916,26 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     pendingCheckout.value = { target, branch, destination: destinationOf(target, branches.value.remotes), commitsLeft }
     // The dialog that opens asks the question; this is its line in the commentary.
     report.info(`Switching to ${branch} would leave ${pluralize(commitsLeft, 'commit', 'commits')} on no branch`)
+  }
+
+  /** Goes ahead with a blocked checkout or pull by stashing uncommitted changes first (`carry` or `keep`). */
+  async function confirmBlockedChanges(mode: StashMode): Promise<void> {
+    const pending = pendingBlockedChanges.value
+    if (!pending) return
+    pendingBlockedChanges.value = null
+    if (pending.kind === 'checkout') {
+      const options: CheckoutOptions = pending.leaveCommits ? { leaveCommits: true, stash: mode } : { stash: mode }
+      await runCheckout({ target: pending.target, branch: pending.branch, options })
+      return
+    }
+    await pull({ stash: mode })
+  }
+
+  function cancelBlockedChanges(): void {
+    const pending = pendingBlockedChanges.value
+    if (!pending) return
+    pendingBlockedChanges.value = null
+    report.info(pending.kind === 'checkout' ? 'Checkout cancelled; nothing changed' : 'Pull cancelled; nothing changed')
   }
 
   // ---- creating a branch ----
@@ -888,14 +1006,32 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /**
    * Brings the checked-out branch level with its upstream (fast-forward only). When both have new
    * commits the source says which upstream could be merged instead, and the Merge dialog offers it.
+   * When uncommitted changes are in the way, offers to stash them first.
    */
-  async function pull(): Promise<void> {
-    const found: { diverged?: DivergedPull } = {}
+  async function pull(pullOptions?: PullOptions): Promise<void> {
+    const found: {
+      diverged?: DivergedPull
+      blocked?: { repo: Repository; branch: string; files: string[]; untracked: boolean; message: string }
+    } = {}
     await runRemoteOperation('pull', 'Pulling…', async (repo) => {
-      const result = await source.pull(repo.id, checkedOutBranch(repo))
+      const branch = checkedOutBranch(repo)
+      const result = pullOptions === undefined ? await source.pull(repo.id, branch) : await source.pull(repo.id, branch, pullOptions)
       if (result.mergeable) found.diverged = { repo, upstream: result.mergeable, message: result.message }
+      if (result.blocked) found.blocked = { repo, branch, message: result.message, ...result.blocked }
       return result
     })
+    if (found.blocked) {
+      if (repository.value?.id === found.blocked.repo.id) {
+        pendingBlockedChanges.value = {
+          kind: 'pull',
+          branch: found.blocked.branch,
+          files: found.blocked.files,
+          untracked: found.blocked.untracked,
+        }
+      } else {
+        report.notice(blockedElsewhereMessage(found.blocked.repo.name, found.blocked.message), about(found.blocked.repo))
+      }
+    }
     if (found.diverged && options.canMerge !== false) await offerMergeAfterPull(found.diverged)
   }
 
@@ -943,7 +1079,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     operation: (repo: Repository) => Promise<OperationResult>,
   ): Promise<void> {
     await refreshInFlight
-    report.info((await operation(repo)).message)
+    const result = await operation(repo)
+    if (result.stashConflicts && result.stashConflicts.length > 0) report.warn(result.message, about(repo))
+    else report.info(result.message)
   }
 
   /** Runs one repository operation, unless one is running already; `runningOperation` names it until `work` ends. */
@@ -1134,12 +1272,20 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await openFirstRepositoryOrClose()
       return
     }
-    await Promise.all([
+    const [, , stashesLoaded] = await Promise.all([
       branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches')),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
+      stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes')),
       reloadHistoryKeepingSelection(open.id),
       rereadComparedFiles(),
     ])
+    if (stashesLoaded) {
+      agreeOnStashCount(open.id, stashes.value.length)
+      if (selectedStashHash.value !== null) {
+        if (selectedStash.value) await retryFailedFileLoads()
+        else await showNewestCommit()
+      }
+    }
     // A merge that was waiting may be able to continue now (its branch checked out again, say).
     await merging.resumeSavedMerge(open, { quietly: true })
   }
@@ -1164,6 +1310,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (!loaded) return false
     // Read only now: the user may have picked another commit or branch in the list on screen
     // while git was reading, and that choice is the one to keep.
+    if (selectedStashHash.value !== null) return true
     if (uncommittedSelected.value) {
       await rereadUncommitted(repoId)
       return true
@@ -1209,11 +1356,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   /**
-   * The selected commit has gone (amended or rebased away). Unlike picking a commit, this leaves
-   * compare open: a refresh happens just by coming back to the window, and mustn't close what the user is looking at.
+   * The selected commit (or stash) has gone. Unlike picking a commit, this leaves compare open: a refresh
+   * happens just by coming back to the window, and mustn't close what the user is looking at.
    */
   async function showNewestCommit(): Promise<void> {
     uncommittedSelected.value = false
+    selectedStashHash.value = null
     selectedCommitIndex.value = 0
     selectedFileIndex.value = 0
     await openCommit()
@@ -1270,12 +1418,14 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   function closeRepository(): void {
     selectedRepoId.value = null
     selectedBranch.value = null
+    pendingBlockedChanges.value = null
     resetCommitView()
     parents.resetParentSearch()
-    for (const area of [branchesLoad, historyLoad, filesLoad, detailsLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
+    for (const area of [branchesLoad, historyLoad, stashesLoad, filesLoad, detailsLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
     deleting.resetDelete()
     resetNewBranchDialog()
     merging.resetMerge()
+    stashing.resetStash()
   }
 
   // ---- merging (see mergeFlow.ts) ----
@@ -1312,6 +1462,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     source,
     report,
     repository,
+    changes: workingTreeChanges,
     rows: uncommittedRows,
     selectedRow: computed(() => (uncommittedSelected.value ? (file.value as StagingRow | undefined) : undefined)),
     hunks: fileHunks,
@@ -1338,6 +1489,20 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (uncommittedSelected.value && !hasUncommitted.value) await showNewestCommit()
   }
 
+  // ---- stashing (see stashFlow.ts) ----
+
+  const stashing = useStashFlow({
+    source,
+    report,
+    repository,
+    operationRunning,
+    runningOperation,
+    unfinished: unfinishedLoad.value,
+    runOperation,
+    refreshFinished: () => refreshInFlight,
+    reload,
+  })
+
   // ---- deleting branches (see deleteFlow.ts) ----
 
   const deleting = useDeleteFlow({
@@ -1357,6 +1522,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     ...merging,
     ...deleting,
     ...staging,
+    ...stashing,
     ...parents,
     toasts,
     dismissToast,
@@ -1390,6 +1556,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     runningOperation,
     operationRunning,
     pendingCheckout,
+    pendingBlockedChanges,
     filesLoading: filesLoad.loading,
     commitDetails: detailsLoad.value,
     detailsLoading: detailsLoad.loading,
@@ -1401,8 +1568,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     remoteBranchNames,
     commits,
     historyHasMore,
+    stashes,
+    selectedStash,
     commit,
     hasUncommitted,
+    hasUntracked,
     files,
     uncommittedRows,
     file,
@@ -1427,6 +1597,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     moveToCommit,
     selectUncommitted,
     moveToUncommitted,
+    selectStash,
+    moveToStash,
     selectFile,
     moveToFile,
     setDiffMode,
@@ -1440,6 +1612,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     checkoutRemoteBranch,
     confirmCheckout,
     cancelCheckout,
+    confirmBlockedChanges,
+    cancelBlockedChanges,
     fetchRemote,
     pull,
     push,

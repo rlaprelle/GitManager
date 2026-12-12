@@ -42,17 +42,46 @@ export interface SampleTexts {
   workingTree: string
 }
 
+/** One stash in a sample repository, with its files/diffs and optional working-tree entries to restore on apply/pop. */
+export interface SampleStash {
+  hash: string
+  message: string
+  branch: string | null
+  date: string
+  files: SampleFileChange[]
+  /** Working-tree changes restored when this stash is applied; derived from `files` when omitted. */
+  workingTree?: SampleWorkingTreeChange[]
+  /** Paths that conflict when bringing this stash back (for testing conflict handling in browser mode). */
+  conflictFiles?: string[]
+}
+
+/** Simulated uncommitted-file blockers for switching, pulling or merging in browser mode. */
+export interface SampleBlockedChanges {
+  files: string[]
+  untracked?: boolean
+  /** Files that conflict when bringing the auto-stash back (`carry`). */
+  conflictsOnReturn?: string[]
+}
+
 /**
  * Sample repositories are always readable, so they have no `problem`; the mock adds it. Their `changedFileCount`
- * is their working tree's length, which the mock counts.
+ * and `stashCount` are counted from their lists.
  */
-export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount'> {
+export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount'> {
   /** What differs from the last commit; empty when nothing does. */
   workingTree: SampleWorkingTreeChange[]
+  /** Stashes, newest first; absent or empty when none. */
+  stashes?: SampleStash[]
   localBranches: Branches['local']
   remoteBranches: Branches['remote']
   /** Newest first. */
   commits: SampleCommit[]
   /** The samples store no file contents, so a merge's conflicts are written out, by branch merged in. */
   mergeConflicts?: Record<string, ConflictFile[]>
+  /** Branches whose checkout is blocked by uncommitted changes while `workingTree` is non-empty. */
+  checkoutBlockedBy?: Record<string, SampleBlockedChanges>
+  /** Uncommitted files blocking a fast-forward pull while `workingTree` is non-empty. */
+  pullBlockedBy?: SampleBlockedChanges
+  /** Branches whose merge preview reports `blockedBy` while `workingTree` is non-empty. */
+  mergeBlockedBy?: Record<string, string[]>
 }

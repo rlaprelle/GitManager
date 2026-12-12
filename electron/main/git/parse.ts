@@ -227,12 +227,12 @@ function overwriteRefusal(stderr: string, command: string, doing: string): strin
 }
 
 /** The files git's refusal lists, and whether they're untracked files rather than uncommitted changes. */
-interface OverwrittenFiles {
+export interface OverwrittenFiles {
   files: string[]
   untracked: boolean
 }
 
-function overwrittenFiles(stderr: string, command: string): OverwrittenFiles | null {
+export function overwrittenFiles(stderr: string, command: string): OverwrittenFiles | null {
   const lines = stderr.split(/\r?\n/)
   const heading = lines.findIndex((line) => line.endsWith(`would be overwritten by ${command}:`))
   if (heading === -1) return null

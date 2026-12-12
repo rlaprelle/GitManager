@@ -12,8 +12,8 @@ const RETRY_MS = 100
  * Runs `work` while holding the machine's lock of this name, waiting for any other process holding it to let go
  * first (or to end). The lock is released however `work` ends.
  */
-export async function withMachineLock<T>(name: string, work: () => Promise<T>): Promise<T> {
-  const server = await acquire(lockAddress(name))
+export async function withMachineLock<T>(name: string, work: () => Promise<T>, addressOf = lockAddress): Promise<T> {
+  const server = await acquire(addressOf(name))
   try {
     return await work()
   } finally {

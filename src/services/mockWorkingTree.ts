@@ -1,6 +1,7 @@
 import type { SampleFileChange, SampleTexts, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import type { FileDiff, Hunk, RunRequest, StagingGroup } from '@/types/git'
 import { NOTHING_STAGED } from '@/lib/commit'
+import { cannotDiscardUntrackedRun, refusalToDiscard } from '@/lib/discard'
 import { changeWithRuns, directionFrom, partialHunk, runIn } from '@/lib/partialStaging'
 import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage, refusalToMove, stagedStateOf } from '@/lib/staging'
 import { applyPatchHunk, hunksBetween } from './mockFileTexts'
@@ -82,6 +83,54 @@ export function moveSampleRun(tree: SampleWorkingTreeChange[], request: RunReque
   const patch = partialHunk(hunks[hunkIndex]!, (index) => index >= start && index < end, direction)
   const moved = changeFromTexts(change.path, { ...texts, index: applyPatchHunk(texts.index, patch, direction) })
   return tree.map((candidate) => (candidate === change ? moved : candidate))
+}
+
+/** Discards every named path whole (both staged and unstaged changes), refusing submodules and unknown paths. */
+export function discardSample(tree: SampleWorkingTreeChange[], paths: string[]): SampleWorkingTreeChange[] {
+  if (paths.length === 0) throw new Error(NO_PATHS)
+  const drop = new Set(
+    paths.map((path) => {
+      const change = tree.find((candidate) => candidate.path === path)
+      const refusal = refusalToDiscard(change, path)
+      if (refusal !== null) throw new Error(refusal)
+      return change!
+    }),
+  )
+  return tree.filter((candidate) => !drop.has(candidate))
+}
+
+/**
+ * Discards one run of a tracked, non-conflicted file's unstaged changes, reverting those lines in the working tree
+ * back to the index (staged changes stay staged).
+ */
+export function discardSampleRun(tree: SampleWorkingTreeChange[], request: RunRequest): SampleWorkingTreeChange[] {
+  const change = changeWithRuns(tree, 'unstaged', request.path) as SampleWorkingTreeChange
+  if (change.untracked) throw new Error(cannotDiscardUntrackedRun(request.path))
+  const hunks = hunksOf(sampleDiffOf(change, 'unstaged'))
+  const { hunkIndex, whole } = runIn(hunks, request)
+  if (whole) return discardUnstagedWhole(tree, change)
+  const texts = textsOf(change)
+  const { start, end } = request.run
+  const patch = partialHunk(hunks[hunkIndex]!, (index) => index >= start && index < end, 'unstage')
+  const updated = changeFromTexts(change.path, { ...texts, workingTree: applyPatchHunk(texts.workingTree, patch, 'unstage') })
+  return tree.map((candidate) => (candidate === change ? updated : candidate))
+}
+
+/** Reverts a file's unstaged half back to the index: drops the file if nothing was staged, keeps only staged otherwise. */
+function discardUnstagedWhole(tree: SampleWorkingTreeChange[], change: SampleWorkingTreeChange): SampleWorkingTreeChange[] {
+  if (!change.stagedHalf) return tree.filter((candidate) => candidate !== change)
+  const kept: SampleWorkingTreeChange = change.texts
+    ? changeFromTexts(change.path, { ...change.texts, workingTree: change.texts.index })
+    : {
+        ...change,
+        status: change.stagedHalf.status,
+        staged: 'all',
+        unstagedHalf: null,
+        diff: change.stagedDiff ?? change.diff,
+        stagedDiff: undefined,
+        unstagedDiff: undefined,
+      }
+  return tree.map((candidate) => (candidate === change ? kept : candidate))
 }
 
 /** Only a sample with texts has more than one run. */

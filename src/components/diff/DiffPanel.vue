@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Commit, CommitDetails, FileChange, FileDiff, Hunk, LineRun } from '@/types/git'
+import type { Commit, CommitDetails, FileChange, FileDiff, Hunk, LineRun, StashEntry } from '@/types/git'
 import type { CommitDraft } from '@/composables/commitDrafts'
 import type { DiffMode } from '@/composables/useGitManager'
 import type { CommitButton } from '@/lib/commit'
 import type { ButtonState } from '@/lib/remoteButtons'
+import { canDiscard } from '@/lib/discard'
 import { countLabel, shortHash, splitPath } from '@/lib/format'
 import type { StagingRow } from '@/lib/staging'
+import { stashRefName } from '@/lib/stash'
 import { type DiffSize, largeDiffSummary, sizeLabel } from '@/lib/largeDiff'
 import { PANE_LIMITS } from '@/lib/paneLayout'
 import type { PatchDirection } from '@/lib/partialStaging'
@@ -19,6 +21,7 @@ import ComparePathInputs, { type CompareView } from './ComparePathInputs.vue'
 import DiffModeToggle from './DiffModeToggle.vue'
 import SideBySideDiff from './SideBySideDiff.vue'
 import StagingFileList from './StagingFileList.vue'
+import StashDetailsHeader from './StashDetailsHeader.vue'
 import SubmoduleChange from './SubmoduleChange.vue'
 import UnifiedDiff from './UnifiedDiff.vue'
 import UntrackedFolder from './UntrackedFolder.vue'
@@ -30,11 +33,13 @@ export interface UncommittedView {
   /** Why the last commit failed; null when it didn't. */
   failure: string | null
   committing: boolean
-  /** An operation is running: nothing can be staged, unstaged or committed until it ends. */
+  /** An operation is running: nothing can be staged, unstaged, stashed, discarded or committed until it ends. */
   busy: boolean
-  /** The host offers staging and committing (`operations`): without them the changes are only shown. */
+  /** The host offers staging, committing, discarding and stashing (`operations`): without them the changes are only shown. */
   canStage: boolean
   canCommit: boolean
+  canDiscard?: boolean
+  canStash?: boolean
   amend: AmendView
 }
 
@@ -46,13 +51,17 @@ const props = withDefaults(defineProps<{
    * Staged and Not staged (`files` are their rows), with the commit message over them, and no commit.
    */
   uncommitted?: UncommittedView | null
+  /** Set while a stash is selected in the sidebar. */
+  stash?: StashEntry | null
+  /** The host offers stashing and bringing stashes back (`operations` includes `'stash'`). */
+  canStash?: boolean
   /** The selected file's diff when it has no lines: an untracked folder's files, or a submodule's commits. */
   fileDiff?: FileDiff | null
   /** The commit's whole message, author, committer and parents; null while they load. */
   details?: CommitDetails | null
   /** Amend… in the commit's header: set for the checked-out branch's last commit only. */
   commitAmend?: ButtonState | null
-  /** An operation is running: the commit's Amend… waits for it. */
+  /** An operation is running: the commit's Amend… and stash buttons wait for it. */
   busy?: boolean
   /** What the commit's dates are told against ('Today 11:42'). */
   now?: Date
@@ -80,7 +89,20 @@ const props = withDefaults(defineProps<{
    * lines are on screen; null for none. Shown only when the host offers staging (`uncommitted.canStage`).
    */
   runAction?: PatchDirection | null
-}>(), { details: null, commitAmend: null, busy: false, now: () => new Date(), uncommitted: null, fileDiff: null, runAction: null })
+  /** Whether each run in the diff also offers Discard (a tracked, non-conflicted file's unstaged half). */
+  canDiscardRun?: boolean
+}>(), {
+  details: null,
+  commitAmend: null,
+  busy: false,
+  now: () => new Date(),
+  uncommitted: null,
+  stash: null,
+  canStash: false,
+  fileDiff: null,
+  runAction: null,
+  canDiscardRun: false,
+})
 
 const emit = defineEmits<{
   selectParent: [hash: string]
@@ -105,6 +127,15 @@ const emit = defineEmits<{
   toggleStaging: [index: number]
   /** A run's button: its lines go to the other group. */
   moveRun: [hunkIndex: number, run: LineRun]
+  /** A run's Discard button: asks to revert those unstaged lines. */
+  discardRun: [hunkIndex: number, run: LineRun]
+  /** Discards all uncommitted changes to the file at `index` in `files`. */
+  discardFile: [index: number]
+  discardAll: []
+  openStash: []
+  applyStash: [stash: StashEntry]
+  popStash: [stash: StashEntry]
+  dropStash: [stash: StashEntry]
   stageAll: []
   unstageAll: []
   commitDraft: [draft: CommitDraft]
@@ -117,9 +148,14 @@ const emit = defineEmits<{
 }>()
 
 const runButtons = computed(() => (props.uncommitted?.canStage ? props.runAction : null))
+const runDiscard = computed(() => Boolean(props.uncommitted?.canDiscard && props.canDiscardRun && !props.compareOpen))
 
 const file = computed<FileChange | undefined>(
   () => props.files[Math.min(props.selectedFileIndex, props.files.length - 1)],
+)
+
+const canDiscardSelectedFile = computed(() =>
+  Boolean(!props.compareOpen && props.uncommitted?.canDiscard && file.value && canDiscard(file.value as StagingRow)),
 )
 
 /**
@@ -133,6 +169,7 @@ const versions = computed(() => {
     const hash = shortHash(props.commit.hash)
     return { before: `@ ${hash}^`, after: `@ ${hash}` }
   }
+  if (props.stash) return { before: '@ base', after: '(stashed)' }
   const row = file.value as StagingRow | undefined
   if (row?.group === 'staged') return { before: '@ HEAD', after: '(staged)' }
   return { before: row?.staged === 'part' ? '(staged)' : '@ HEAD', after: '(working tree)' }
@@ -156,6 +193,7 @@ const entry = computed(() => (props.compareOpen || props.fileDiff?.kind === 'hun
 
 const backLabel = computed(() => {
   if (props.commit) return `Back to ${shortHash(props.commit.hash)}`
+  if (props.stash) return `Back to ${stashRefName(props.stash.index)}`
   return props.uncommitted ? 'Back to uncommitted changes' : 'Back'
 })
 
@@ -210,6 +248,17 @@ const toolbarButton =
           @copy-hash="emit('copyHash', $event)"
           @amend="emit('amendLastCommit')"
         />
+        <StashDetailsHeader
+          v-else-if="stash"
+          :stash="stash"
+          :file-count="files.length"
+          :now="now"
+          :can-stash="canStash"
+          :busy="busy"
+          @apply="emit('applyStash', $event)"
+          @pop="emit('popStash', $event)"
+          @drop="emit('dropStash', $event)"
+        />
         <button type="button" :class="toolbarButton" class="ml-auto flex-none" @click="emit('openCompare')">
           <GmIcon name="compare" :size="15" />
           Compare two files…
@@ -224,7 +273,7 @@ const toolbarButton =
       </template>
     </div>
 
-    <p v-if="!commit && !uncommitted && !compareOpen" class="m-0 flex flex-auto items-center justify-center text-gm-muted">
+    <p v-if="!commit && !uncommitted && !stash && !compareOpen" class="m-0 flex flex-auto items-center justify-center text-gm-muted">
       {{ emptyMessage }}
     </p>
     <div v-else class="flex min-h-0 flex-auto flex-wrap min-[860px]:min-h-[120px] min-[860px]:flex-[1_1_0]">
@@ -234,13 +283,18 @@ const toolbarButton =
         :loading="filesLoading"
         :busy="uncommitted.busy"
         :can-stage="uncommitted.canStage"
+        :can-discard="Boolean(uncommitted.canDiscard)"
+        :can-stash="Boolean(uncommitted.canStash)"
         :class="fileListSized && sizedFileList"
         :selected-index="selectedFileIndex"
         @select="emit('selectFile', $event)"
         @move="emit('moveToFile', $event)"
         @toggle="emit('toggleStaging', $event)"
+        @discard="emit('discardFile', $event)"
         @stage-all="emit('stageAll')"
         @unstage-all="emit('unstageAll')"
+        @discard-all="emit('discardAll')"
+        @stash="emit('openStash')"
       />
       <ChangedFileList
         v-else-if="!compareOpen"
@@ -276,6 +330,18 @@ const toolbarButton =
             @swap="emit('swap')"
           />
           <div class="ml-auto flex flex-wrap items-center gap-2.5">
+            <button
+              v-if="canDiscardSelectedFile && file"
+              type="button"
+              data-testid="discard-selected-file"
+              :aria-label="`Discard changes to ${file.path}`"
+              :disabled="uncommitted?.busy"
+              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-gm-line-strong bg-gm-raised px-2.5 text-[12px] text-gm-soft hover:bg-gm-hover hover:text-gm-warn disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-gm-raised"
+              @click="emit('discardFile', selectedFileIndex)"
+            >
+              <GmIcon name="undo" :size="13" />
+              Discard
+            </button>
             <span v-if="compareOpen" class="max-w-[220px] text-[11px] text-gm-muted">
               Git diff compares one file across revisions, so it isn’t available for two separate files.
             </span>
@@ -305,8 +371,10 @@ const toolbarButton =
             v-else-if="diffMode === 'git'"
             :hunks="hunks"
             :run-action="runButtons"
+            :can-discard-run="runDiscard"
             :busy="uncommitted?.busy"
             @move-run="(hunkIndex, run) => emit('moveRun', hunkIndex, run)"
+            @discard-run="(hunkIndex, run) => emit('discardRun', hunkIndex, run)"
           />
           <SideBySideDiff
             v-else
@@ -314,8 +382,10 @@ const toolbarButton =
             :left-label="leftLabel"
             :right-label="rightLabel"
             :run-action="runButtons"
+            :can-discard-run="runDiscard"
             :busy="uncommitted?.busy"
             @move-run="(hunkIndex, run) => emit('moveRun', hunkIndex, run)"
+            @discard-run="(hunkIndex, run) => emit('discardRun', hunkIndex, run)"
           />
         </div>
       </div>
