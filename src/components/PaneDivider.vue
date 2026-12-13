@@ -9,9 +9,10 @@ import {
 } from '@/lib/paneLayout'
 
 /**
- * The draggable line between two panes. It resizes one of its neighbours (`controls`) and measures the
- * layout itself, so it can keep that pane within `min` and leave the other one `reserve` px. It takes
- * no space of its own: it straddles the panes' shared border. Hidden on narrow screens, where panes stack.
+ * The draggable line between two panes. It resizes one of them (`controls`) and measures both itself, so it can
+ * keep that pane within `min` and leave the other one `reserve` px. What one gains the other gives: a pane further
+ * on keeps its size. It takes no space of its own: it straddles the panes' shared border. Hidden on narrow screens,
+ * where panes stack.
  */
 const props = defineProps<{
   orientation: DividerOrientation
@@ -32,36 +33,38 @@ const largest = ref<number | null>(null)
 
 interface Measure {
   paneSize: number
-  containerSize: number
+  /** What the two panes have between them. */
+  room: number
 }
 
-/** The pane this divider resizes and the parent holding them both; null when there is no pane on that side. */
-function measuredElements(): { pane: Element; container: Element } | null {
-  const element = divider.value
-  const pane = props.controls === 'previous' ? element?.previousElementSibling : element?.nextElementSibling
-  const container = element?.parentElement
-  return pane && container ? { pane, container } : null
+/** The pane this divider resizes and the one that gives or takes the space; null when either side has none. */
+function measuredElements(): { pane: Element; neighbour: Element } | null {
+  const before = divider.value?.previousElementSibling
+  const after = divider.value?.nextElementSibling
+  if (!before || !after) return null
+  return props.controls === 'previous' ? { pane: before, neighbour: after } : { pane: after, neighbour: before }
+}
+
+function lengthOf(element: Element): number {
+  const box = element.getBoundingClientRect()
+  return vertical.value ? box.width : box.height
 }
 
 function measure(): Measure | null {
   const elements = measuredElements()
   if (!elements) return null
-  const { pane, container } = elements
-  const box = pane.getBoundingClientRect()
-  return {
-    paneSize: vertical.value ? box.width : box.height,
-    containerSize: vertical.value ? container.clientWidth : container.clientHeight,
-  }
+  const paneSize = lengthOf(elements.pane)
+  return { paneSize, room: paneSize + lengthOf(elements.neighbour) }
 }
 
 function sizeAfter(start: Measure, movedBy: number): number {
-  return clampPaneSize(sizeAfterMove(start.paneSize, movedBy, props.controls), props.min, start.containerSize, props.reserve)
+  return clampPaneSize(sizeAfterMove(start.paneSize, movedBy, props.controls), props.min, start.room, props.reserve)
 }
 
 function updateAria() {
   const now = measure()
   size.value = now ? Math.round(now.paneSize) : null
-  largest.value = now ? Math.max(props.min, now.containerSize - props.reserve) : null
+  largest.value = now ? Math.max(props.min, Math.round(now.room - props.reserve)) : null
 }
 
 let drag: { pointerId: number; from: number; start: Measure } | null = null
@@ -109,7 +112,7 @@ onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !elements) return
   observer = new ResizeObserver(updateAria)
   observer.observe(elements.pane)
-  observer.observe(elements.container)
+  observer.observe(elements.neighbour)
 })
 
 onBeforeUnmount(() => observer?.disconnect())

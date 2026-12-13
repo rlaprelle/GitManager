@@ -41,7 +41,7 @@ const iconButton =
   <section
     v-if="stashes.length > 0"
     aria-label="Stashes"
-    class="flex max-h-[32%] min-h-[96px] flex-[0_1_auto] flex-col border-t border-gm-line pt-2.5 max-[860px]:max-h-[260px]"
+    class="flex max-h-[32%] min-h-[96px] flex-none flex-col border-t border-gm-line pt-2.5 max-[860px]:max-h-[260px] min-[860px]:min-h-[120px]"
   >
     <div class="flex flex-none items-center justify-between px-4 pb-1.5">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">

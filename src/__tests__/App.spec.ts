@@ -1053,22 +1053,29 @@ describe('App', () => {
     const divider = (wrapper: Awaited<ReturnType<typeof mountApp>>, label: string) =>
       wrapper.findAllComponents(PaneDivider).find((d) => d.props('label') === label)!
 
-    it('has a divider for each of the four pane boundaries', async () => {
-      const labels = (await mountApp()).findAllComponents(PaneDivider).map((d) => d.props('label'))
-      expect(labels).toEqual([
-        'Resize the repository list',
-        'Resize the sidebar',
-        'Resize the diff panel',
-        'Resize the file list',
-      ])
+    const openStorefront = async (wrapper: Awaited<ReturnType<typeof mountApp>>) => {
+      await wrapper.findAll('[aria-label="Repositories"] button').find((b) => b.text().startsWith('storefront-web'))!.trigger('click')
+      await flushPromises()
+    }
+
+    it('has a divider for each pane boundary, the one above Stashes only while there are stashes', async () => {
+      const wrapper = await mountApp()
+      const labels = () => wrapper.findAllComponents(PaneDivider).map((d) => d.props('label'))
+      const others = ['Resize the sidebar', 'Resize the diff panel', 'Resize the file list']
+      expect(labels()).toEqual(['Resize the repository list', ...others])
+
+      await openStorefront(wrapper)
+      expect(labels()).toEqual(['Resize the repository list', 'Resize the stashes', ...others])
     })
 
     it('sizes each pane from its divider, remembers it, and puts it back on reset', async () => {
       const wrapper = await mountApp()
+      await openStorefront(wrapper)
       const root = wrapper.get('div')
       const panes = [
         ['Resize the sidebar', '--gm-sidebar-size', wrapper.get('nav')],
         ['Resize the repository list', '--gm-repositories-size', wrapper.get('nav section')],
+        ['Resize the stashes', '--gm-stashes-size', wrapper.get('[aria-label="Stashes"]')],
         ['Resize the diff panel', '--gm-diff-size', wrapper.get('[aria-label="Diff viewer"]')],
         ['Resize the file list', '--gm-file-list-size', wrapper.get('[aria-label="Diff viewer"] .border-r')],
       ] as const
@@ -1082,6 +1089,7 @@ describe('App', () => {
       expect(JSON.parse(localStorage.getItem(PANE_SIZES_KEY)!)).toEqual({
         sidebar: 333,
         repositories: 333,
+        stashes: 333,
         diff: 333,
         fileList: 333,
       })

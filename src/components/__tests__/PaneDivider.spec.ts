@@ -12,28 +12,29 @@ interface Layout {
   controls?: DividerControls
   /** The controlled pane's current length along the divider's axis. */
   paneSize?: number
-  /** The parent's length along the axis. */
-  containerSize?: number
+  /** What the two panes beside the divider have between them, along the axis. */
+  room?: number
 }
 
 /**
- * jsdom has no layout, so the parent and the panes report the lengths a real layout would give:
- * a pane before the divider, the divider, and a pane after it, inside one parent.
+ * jsdom has no layout, so the panes report the lengths a real layout would give: a pane before the divider,
+ * the divider, a pane after it, and one further on that the divider has nothing to do with, inside one parent.
  */
-function mountDivider({ orientation = 'vertical', controls = 'previous', paneSize = 260, containerSize = 1200 }: Layout = {}) {
+function mountDivider({ orientation = 'vertical', controls = 'previous', paneSize = 260, room = 1200 }: Layout = {}) {
   const Host = defineComponent(() => () =>
     h('div', { class: 'parent' }, [
       h('div', { class: 'before' }),
       h(PaneDivider, { orientation, controls, min: 180, reserve: 720, label: 'Resize the sidebar' }),
       h('div', { class: 'after' }),
+      h('div', { class: 'further-on' }),
     ]),
   )
   const wrapper = mount(Host, { attachTo: document.body })
-  const vertical = orientation === 'vertical'
-  const parent = wrapper.get('.parent').element as HTMLElement
-  Object.defineProperty(parent, vertical ? 'clientWidth' : 'clientHeight', { value: containerSize })
-  const pane = wrapper.get(controls === 'previous' ? '.before' : '.after').element as HTMLElement
-  pane.getBoundingClientRect = () => ({ width: paneSize, height: paneSize }) as DOMRect
+  const [pane, neighbour] = controls === 'previous' ? ['.before', '.after'] : ['.after', '.before']
+  const sizes = { [pane!]: paneSize, [neighbour!]: room - paneSize, '.further-on': 500 }
+  for (const [name, size] of Object.entries(sizes)) {
+    wrapper.get(name).element.getBoundingClientRect = () => ({ width: size, height: size }) as DOMRect
+  }
   const divider = wrapper.findComponent(PaneDivider)
   return { wrapper, divider, separator: wrapper.get('[role="separator"]') }
 }
@@ -77,7 +78,7 @@ describe('PaneDivider', () => {
     expect(divider.emitted('resize')).toEqual([[350]])
   })
 
-  it('keeps the pane within its minimum and the space its neighbour keeps', async () => {
+  it('keeps the pane within its minimum and the space its neighbour keeps, taking none from a pane further on', async () => {
     const { divider, separator } = mountDivider()
     await pointer(separator, 'pointerdown', { button: 0, clientX: 500 })
     await pointer(separator, 'pointermove', { clientX: 100 })
@@ -116,10 +117,10 @@ describe('PaneDivider', () => {
 
   it('reports the pane’s size and its largest to assistive technology, and keeps them current as the layout changes', async () => {
     const observers = stubResizeObserver()
-    const { wrapper, separator } = mountDivider({ paneSize: 260.4, containerSize: 1200 })
+    const { wrapper, separator } = mountDivider({ paneSize: 260.4, room: 1200 })
     expect(observers).toHaveLength(1)
     const observer = observers[0]!
-    expect(observer.observed).toEqual([wrapper.get('.before').element, wrapper.get('.parent').element])
+    expect(observer.observed).toEqual([wrapper.get('.before').element, wrapper.get('.after').element])
 
     // mountDivider gives the panes their sizes after mounting, so they arrive as a resize does in a browser.
     observer.resize()
@@ -130,7 +131,7 @@ describe('PaneDivider', () => {
 
   it('never reports a largest size below the pane’s minimum, however small the window', async () => {
     const observers = stubResizeObserver()
-    const { separator } = mountDivider({ containerSize: 800 })
+    const { separator } = mountDivider({ room: 800 })
     observers[0]!.resize()
     await nextTick()
     expect(separator.attributes('aria-valuemax')).toBe('180')

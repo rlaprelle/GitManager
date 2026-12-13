@@ -1,33 +1,49 @@
 /** The panes a divider resizes. */
-export type Pane = 'sidebar' | 'repositories' | 'diff' | 'fileList'
+export type Pane = 'sidebar' | 'repositories' | 'stashes' | 'diff' | 'fileList'
 
 /** A dragged size per pane, in px; null keeps the pane's own default layout. */
 export type PaneSizes = Record<Pane, number | null>
 
-export const NO_PANE_SIZES: Readonly<PaneSizes> = { sidebar: null, repositories: null, diff: null, fileList: null }
+export const NO_PANE_SIZES: Readonly<PaneSizes> = {
+  sidebar: null,
+  repositories: null,
+  stashes: null,
+  diff: null,
+  fileList: null,
+}
 
 const PANES = Object.keys(NO_PANE_SIZES) as Pane[]
 
 /**
+ * The least height of Repositories, Branches and Stashes (px): a heading and one whole repository row (115), which
+ * in Branches is its heading, Local and one whole branch, a second line included (116).
+ */
+const SIDEBAR_LIST_MIN = 120
+
+/**
  * Each pane's smallest size, and the space its neighbour keeps however far the divider moves (px).
  * The reserves are what the neighbour needs not to break: the main area's file list and diff side by
- * side (720), the diff column beside the file list (480), History's own minimum (220), a few branches (140).
+ * side (720), the diff column beside the file list (480), History's own minimum (220), Branches' own.
  */
 export const PANE_LIMITS: Readonly<Record<Pane, { min: number; reserve: number }>> = {
   sidebar: { min: 180, reserve: 720 },
-  repositories: { min: 72, reserve: 140 },
+  repositories: { min: SIDEBAR_LIST_MIN, reserve: SIDEBAR_LIST_MIN },
+  stashes: { min: SIDEBAR_LIST_MIN, reserve: SIDEBAR_LIST_MIN },
   diff: { min: 240, reserve: 220 },
   fileList: { min: 160, reserve: 480 },
 }
 
-/** A pane's size kept within its minimum and what the neighbour keeps; the minimum wins if both can't fit. */
-export function clampPaneSize(size: number, min: number, containerSize: number, reserve: number): number {
-  return Math.round(Math.max(min, Math.min(size, containerSize - reserve)))
+/**
+ * A pane's size kept within its minimum and what its neighbour keeps of the `room` the two have between them; the
+ * minimum wins if both can't fit.
+ */
+export function clampPaneSize(size: number, min: number, room: number, reserve: number): number {
+  return Math.round(Math.max(min, Math.min(size, room - reserve)))
 }
 
 /**
  * Which pane a divider resizes: the one before it (sidebar, repositories, file list) grows as the
- * divider moves right or down; the one after it (the diff panel) shrinks.
+ * divider moves right or down; the one after it (the stashes, the diff panel) shrinks.
  */
 export type DividerControls = 'previous' | 'next'
 

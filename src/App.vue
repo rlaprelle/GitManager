@@ -320,10 +320,14 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * A dragged size applies at desktop width only (narrow screens stack the panes) and overrides the pane's
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
+ *
+ * Repositories, Branches and Stashes share one minimum (120px, written in each list's own classes too). Stashes
+ * keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
+ * it alone. Where all three still can't have what they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
-const sizedRepositories =
-  'min-[860px]:flex-[0_0_var(--gm-repositories-size)]! min-[860px]:max-h-[calc(100%_-_140px)]!'
+const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_240px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the
@@ -448,7 +452,18 @@ onUnmounted(() => {
             @delete="deleteBranch"
             @delete-refused="deleteRefused"
           />
+          <PaneDivider
+            v-if="stashes.length > 0"
+            orientation="horizontal"
+            controls="next"
+            :min="PANE_LIMITS.stashes.min"
+            :reserve="PANE_LIMITS.stashes.reserve"
+            label="Resize the stashes"
+            @resize="setPaneSize('stashes', $event)"
+            @reset="resetPaneSize('stashes')"
+          />
           <StashList
+            :class="paneSizes.stashes !== null && sizedStashes"
             :stashes="stashes"
             :selected-hash="selectedStash?.hash ?? null"
             :now="now"
