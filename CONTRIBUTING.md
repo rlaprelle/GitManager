@@ -49,6 +49,7 @@ Use one branch per feature or fix, named for what it does (`feature/delete-branc
 - **The code's rules** are in full in [CLAUDE.md](CLAUDE.md), which is written for coding agents (its "Git workflow" is theirs; yours is this file). The ones you'll meet first:
   - Components only display: state and actions live in `useGitManager`, and components never call git.
   - Git is reached only through `GitDataSource`; the sample data and real git pass the same contract tests.
+  - No action may ever write conflict markers (`<<<<<<<`) into the user's files, whatever git would do by itself.
   - Colours come from the `gm-*` tokens in `src/style.css`, never raw hex.
   - Messages to the user go through the Reporter (`src/composables/reporter.ts`), at the level that matches what they mean.
 
