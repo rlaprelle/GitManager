@@ -5,27 +5,35 @@ import { mergeSummary } from '@/lib/merge'
 import type { MergePreview } from '@/types/git'
 import GmIcon from './GmIcon.vue'
 
-const props = defineProps<{
-  /** The dialog's state; null when it's closed. */
-  state: MergeDialogState | null
-  /** The checked-out branch, which is always what gets merged into. */
-  into: string
-  branches: string[]
-  /** The picked name is a local branch's and a remote one's at once: which is merged, and how to merge the other. */
-  sharedNameNote: string | null
-  preview: MergePreview | null
-  checking: boolean
-  /** Why the previewed merge can't go ahead. */
-  blocked: string | null
-  /** The merge is running. */
-  merging: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** The dialog's state; null when it's closed. */
+    state: MergeDialogState | null
+    /** The checked-out branch, which is always what gets merged into. */
+    into: string
+    branches: string[]
+    /** The picked name is a local branch's and a remote one's at once: which is merged, and how to merge the other. */
+    sharedNameNote: string | null
+    preview: MergePreview | null
+    checking: boolean
+    /** Why the previewed merge can't go ahead. */
+    blocked: string | null
+    /** The merge is running. */
+    merging: boolean
+    /** Offers a Stash changes button when only uncommitted files are blocking the merge. */
+    canStash?: boolean
+    /** Stashing uncommitted changes before re-previewing the merge. */
+    stashing?: boolean
+  }>(),
+  { canStash: false, stashing: false },
+)
 
-const emit = defineEmits<{ choose: [branch: string]; merge: []; close: [] }>()
+const emit = defineEmits<{ choose: [branch: string]; merge: []; stash: []; close: [] }>()
 
+const busy = computed(() => props.merging || props.stashing)
 const summary = computed(() => (props.preview && !props.blocked ? mergeSummary(props.preview) : null))
 const title = computed(() => (props.state?.fromPull && props.state.branch ? `Merge ${props.state.branch} into ${props.into}?` : `Merge into ${props.into}`))
-const canMerge = computed(() => props.preview !== null && props.blocked === null && !props.checking && !props.merging)
+const canMerge = computed(() => props.preview !== null && props.blocked === null && !props.checking && !busy.value)
 const mergeLabel = computed(() => {
   if (props.merging) return 'Merging…'
   return props.preview && props.preview.conflicts.length > 0 ? 'Resolve conflicts…' : 'Merge'
@@ -95,7 +103,7 @@ function onChoose(event: Event): void {
           <select
             class="box-border h-9 min-w-0 rounded-lg border border-gm-line-input bg-gm-code px-3 font-mono text-[12px] text-gm-text"
             :value="state.branch ?? ''"
-            :disabled="merging"
+            :disabled="busy"
             @change="onChoose"
           >
             <option value="" disabled>Choose a branch…</option>
@@ -152,10 +160,21 @@ function onChoose(event: Event): void {
           type="button"
           autofocus
           class="inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled"
-          :disabled="merging"
+          :disabled="busy"
           @click="emit('close')"
         >
           Cancel
+        </button>
+        <button
+          v-if="canStash"
+          type="button"
+          data-testid="merge-stash"
+          class="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled"
+          :disabled="busy || checking"
+          @click="emit('stash')"
+        >
+          <GmIcon name="stash" :size="14" />
+          {{ stashing ? 'Stashing…' : 'Stash changes' }}
         </button>
         <button
           type="submit"

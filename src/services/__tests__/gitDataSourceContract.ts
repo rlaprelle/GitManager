@@ -14,7 +14,35 @@ import {
 import { divergedPushRefusal } from '@/lib/remoteButtons'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
-import type { CloneProgress, Commit, CompareSide, Hunk, Repository, RunRequest, StagingGroup, WorkingTreeChange } from '@/types/git'
+import { NO_PATHS } from '@/lib/staging'
+import {
+  cannotDiscardSubmodule,
+  cannotDiscardUntrackedRun,
+  discardWouldOverwrite,
+  discardedMessage,
+  runDiscardedMessage,
+} from '@/lib/discard'
+import {
+  NOTHING_TO_STASH,
+  ONLY_UNTRACKED_TO_STASH,
+  STASH_LIST_CHANGED,
+  stashAppliedMessage,
+  stashCreatedMessage,
+  stashDroppedMessage,
+  stashPoppedMessage,
+} from '@/lib/stash'
+import type {
+  CloneProgress,
+  Commit,
+  CompareSide,
+  Hunk,
+  OperationResult,
+  Repository,
+  RunRequest,
+  StagingGroup,
+  StashMode,
+  WorkingTreeChange,
+} from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 
 /**
@@ -87,6 +115,28 @@ export interface StagingSubject {
   pushed(): Promise<string>
 }
 
+/** What keeps a switch or a pull from going ahead, and what bringing it back afterwards does. */
+export type InTheWay =
+  /** An edit that fits the other side's version of the file. */
+  | 'edit'
+  /** An edit of the very lines the other side changed. */
+  | 'conflictingEdit'
+  /** A file git doesn't know, where the other side has one of its own. */
+  | 'untrackedFile'
+
+/**
+ * A repository for the rules about uncommitted changes in the way: a fresh one per call, with no stash. `file` is in
+ * the way both of switching to `other` and of pulling into `branch`, which is checked out and one commit behind what
+ * it tracks.
+ */
+export interface InTheWaySubject {
+  source: GitDataSource
+  repoId: string
+  branch: string
+  other: string
+  file: string
+}
+
 export interface StagingOptions {
   /** Whether git knows the name and email to commit with. */
   identity: boolean
@@ -95,6 +145,8 @@ export interface StagingOptions {
    * changes inside it (a source may have one without being asked).
    */
   submodule?: boolean
+  /** The changes include a staged move, moved.txt, and a new file, home.txt, where the moved one was. */
+  movedAndReplaced?: boolean
 }
 
 /** Enough to cover every sample commit while keeping real-git runs quick. */
@@ -108,6 +160,7 @@ export interface ContractSubjects {
   clone: () => Promise<CloneSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
+  inTheWay: (what: InTheWay) => Promise<InTheWaySubject>
 }
 
 const GROUPS: StagingGroup[] = ['staged', 'unstaged']
@@ -409,6 +462,249 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
   describeAmendingRules(name, createStagingSubject)
 }
 
+const workingChangesOf = ({ source, repoId }: StagingSubject) => source.getWorkingTreeFiles(repoId)
+const workingChangeAt = async (subject: StagingSubject, path: string) =>
+  (await workingChangesOf(subject)).find((change) => change.path === path)
+const workingCountOf = async ({ source, repoId }: StagingSubject) =>
+  (await source.listRepositories()).find((repo) => repo.id === repoId)!.changedFileCount
+const firstMatching = (changes: WorkingTreeChange[], wanted: (change: WorkingTreeChange) => boolean, what: string) => {
+  const found = changes.find(wanted)
+  if (!found) throw new Error(`The staging subject has no ${what}`)
+  return found
+}
+const onlyUnstagedTracked = (change: WorkingTreeChange) =>
+  change.kind === 'file' && !change.untracked && !change.conflicted && change.staged === 'none'
+const stagingHunksOf = async ({ source, repoId }: StagingSubject, path: string, group: StagingGroup) => {
+  const diff = await source.getWorkingTreeDiff(repoId, path, group)
+  return diff.kind === 'hunks' ? diff.hunks : []
+}
+const firstStagingRun = async (subject: StagingSubject, path: string, group: StagingGroup): Promise<RunRequest> => {
+  const hunk = (await stagingHunksOf(subject, path, group)).find((candidate) => changeRuns(candidate).length > 0)!
+  return { path, hunk, run: changeRuns(hunk)[0]! }
+}
+async function multiRunUnstagedFile(subject: StagingSubject) {
+  for (const change of await workingChangesOf(subject)) {
+    if (!change.unstagedHalf || change.kind !== 'file' || change.untracked) continue
+    const hunks = await stagingHunksOf(subject, change.path, 'unstaged')
+    const hunk = hunks.find((candidate) => changeRuns(candidate).length > 1)
+    if (hunk && runCount(hunks) > 2) return { change, hunk }
+  }
+  throw new Error('The staging subject has no file with a hunk of several runs')
+}
+
+function describeDiscardingRules(name: string, createStagingSubject: (options: StagingOptions) => Promise<StagingSubject>): void {
+  describe(`${name} follows the GitDataSource contract for discarding changes`, () => {
+    it('discards tracked, partly staged, staged-only, untracked files and folders, deduplicating paths', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const before = await workingChangesOf(subject)
+
+      const tracked = firstMatching(before, onlyUnstagedTracked, 'tracked file changed and not staged')
+      expect(await source.discard(repoId, [tracked.path, tracked.path])).toEqual({ message: discardedMessage([tracked.path]) })
+      expect(await workingChangeAt(subject, tracked.path)).toBeUndefined()
+
+      const partly = firstMatching(before, (c) => c.staged === 'part', 'partly staged file')
+      const stagedOnly = firstMatching(before, (c) => c.staged === 'all', 'staged-only file')
+      const untrackedFile = firstMatching(before, (c) => c.untracked && c.kind === 'file', 'untracked file')
+      const untrackedFolder = firstMatching(before, (c) => c.kind === 'folder', 'untracked folder')
+      const batch = [partly.path, stagedOnly.path, untrackedFile.path, untrackedFolder.path]
+      expect(await source.discard(repoId, batch)).toEqual({ message: discardedMessage(batch) })
+
+      const after = await workingChangesOf(subject)
+      for (const path of batch) expect(after.some((change) => change.path === path)).toBe(false)
+      expect(await workingCountOf(subject)).toBe(after.length)
+    })
+
+    it('discards a single unstaged block without touching staged changes, or a sole unstaged block whole', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId } = subject
+      const { change } = await multiRunUnstagedFile(subject)
+
+      // Ensure at least one staged change exists on the multi-run file, with >= 2 unstaged runs remaining.
+      await source.stageRun(repoId, await firstStagingRun(subject, change.path, 'unstaged'))
+      const stagedBefore = await stagingHunksOf(subject, change.path, 'staged')
+      const unstagedCountBefore = runCount(await stagingHunksOf(subject, change.path, 'unstaged'))
+      expect(unstagedCountBefore).toBeGreaterThanOrEqual(2)
+
+      expect(await source.discardRun(repoId, await firstStagingRun(subject, change.path, 'unstaged'))).toEqual({
+        message: runDiscardedMessage(change.path),
+      })
+      expect(runCount(await stagingHunksOf(subject, change.path, 'unstaged'))).toBe(unstagedCountBefore - 1)
+      expect(await stagingHunksOf(subject, change.path, 'staged')).toEqual(stagedBefore)
+
+      while ((await workingChangeAt(subject, change.path))?.unstagedHalf) {
+        await source.discardRun(repoId, await firstStagingRun(subject, change.path, 'unstaged'))
+      }
+      expect(await workingChangeAt(subject, change.path)).toMatchObject({ staged: 'all', unstagedHalf: null })
+      expect(await stagingHunksOf(subject, change.path, 'staged')).toEqual(stagedBefore)
+
+      // Discarding the sole unstaged run of a modified unstaged-only file restores it completely.
+      const single = firstMatching(await workingChangesOf(subject), onlyUnstagedTracked, 'tracked file changed and not staged')
+      const soleRun = await firstStagingRun(subject, single.path, 'unstaged')
+      expect(await source.discardRun(repoId, soleRun)).toEqual({ message: runDiscardedMessage(single.path) })
+      expect(await workingChangeAt(subject, single.path)).toBeUndefined()
+    })
+
+    it('refuses, discarding nothing, to put a moved file back over a new one, unless that one is discarded too', async () => {
+      const subject = await createStagingSubject({ identity: true, movedAndReplaced: true })
+      const { source, repoId } = subject
+      const before = await workingChangesOf(subject)
+      expect(await workingChangeAt(subject, 'moved.txt')).toMatchObject({ status: 'R', oldPath: 'home.txt' })
+      await expect(source.discard(repoId, ['moved.txt'])).rejects.toThrow(discardWouldOverwrite('moved.txt', 'home.txt'))
+      expect(await workingChangesOf(subject)).toEqual(before)
+
+      await source.discard(repoId, ['moved.txt', 'home.txt'])
+      expect(await workingChangeAt(subject, 'moved.txt')).toBeUndefined()
+      expect(await workingChangeAt(subject, 'home.txt')).toBeUndefined()
+    })
+
+    it('refuses invalid paths, submodules, untracked or stale runs, non-run slices, and unknown repositories cleanly', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const before = await workingChangesOf(subject)
+
+      const tracked = firstMatching(before, onlyUnstagedTracked, 'tracked file changed and not staged')
+      const submodule = firstMatching(before, (c) => c.kind === 'submodule', 'submodule')
+      const untracked = firstMatching(before, (c) => c.untracked && c.kind === 'file', 'untracked file')
+      const stagedOnly = firstMatching(before, (c) => c.staged === 'all', 'staged-only file')
+      const { change: runsFile, hunk: runsHunk } = await multiRunUnstagedFile(subject)
+      const validRun = changeRuns(runsHunk)[0]!
+      const request = { path: runsFile.path, hunk: runsHunk, run: validRun }
+      const untrackedHunk = (await stagingHunksOf(subject, untracked.path, 'unstaged'))[0]!
+
+      await expect(source.discard(repoId, [])).rejects.toThrow(NO_PATHS)
+      await expect(source.discard(repoId, [tracked.path, 'no/such/file.txt'])).rejects.toThrow(noUncommittedChanges('no/such/file.txt'))
+      await expect(source.discard(repoId, ['--all'])).rejects.toThrow(noUncommittedChanges('--all'))
+      await expect(source.discard(repoId, [tracked.path, submodule.path])).rejects.toThrow(cannotDiscardSubmodule(submodule.path))
+
+      await expect(
+        source.discardRun(repoId, { path: untracked.path, hunk: untrackedHunk, run: changeRuns(untrackedHunk)[0]! }),
+      ).rejects.toThrow(cannotDiscardUntrackedRun(untracked.path))
+      await expect(source.discardRun(repoId, { ...request, hunk: { ...runsHunk, oldStart: runsHunk.oldStart + 1 } })).rejects.toThrow(
+        runChanged(runsFile.path),
+      )
+      await expect(source.discardRun(repoId, { ...request, run: { start: validRun.start, end: validRun.end + 1 } })).rejects.toThrow(
+        notARun(runsFile.path),
+      )
+      await expect(source.discardRun(repoId, { ...request, path: stagedOnly.path })).rejects.toThrow(nothingToStage(stagedOnly.path))
+
+      await expect(source.discard('no-such-repo', [tracked.path])).rejects.toThrow('Unknown repository')
+      await expect(source.discardRun('no-such-repo', request)).rejects.toThrow('Unknown repository')
+      expect(await workingChangesOf(subject)).toEqual(before)
+    })
+  })
+}
+
+function describeStashingRules(name: string, createStagingSubject: (options: StagingOptions) => Promise<StagingSubject>): void {
+  describe(`${name} follows the GitDataSource contract for stashing`, () => {
+    const stashCountOf = async ({ source, repoId }: StagingSubject) =>
+      (await source.listRepositories()).find((repo) => repo.id === repoId)!.stashCount
+
+    it('creates, inspects, applies cleanly and atomically refuses untracked overwrites, pops, and drops stashes', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      const beforeChanges = await workingChangesOf(subject)
+      const beforeStashes = await source.getStashes(repoId)
+
+      const tracked = firstMatching(beforeChanges, onlyUnstagedTracked, 'tracked file changed and not staged')
+      const untrackedFile = firstMatching(beforeChanges, (c) => c.untracked && c.kind === 'file', 'untracked file')
+      const untrackedFolder = firstMatching(beforeChanges, (c) => c.kind === 'folder', 'untracked folder')
+      const folderListing = await source.getWorkingTreeDiff(repoId, untrackedFolder.path, 'unstaged')
+      if (folderListing.kind !== 'folder') throw new Error(`${untrackedFolder.path} has no files listed`)
+
+      expect(await source.createStash(repoId, { message: 'Pause for contract', includeUntracked: true })).toEqual({
+        message: stashCreatedMessage('Pause for contract', branch),
+      })
+      const afterCreate = await source.getStashes(repoId)
+      expect(afterCreate).toHaveLength(beforeStashes.length + 1)
+      const top = afterCreate[0]!
+      expect(top).toMatchObject({ index: 0, branch, message: 'Pause for contract' })
+      expect(isIsoTimestamp(top.date)).toBe(true)
+      expect(await stashCountOf(subject)).toBe(beforeStashes.length + 1)
+      expect((await workingChangesOf(subject)).every((c) => c.kind === 'submodule')).toBe(true)
+
+      const topRef = { index: top.index, hash: top.hash }
+      const stashFiles = await source.getStashFiles(repoId, topRef)
+      const stashPaths = stashFiles.map((file) => file.path)
+      expect(stashPaths).toContain(tracked.path)
+      expect(stashPaths).toContain(untrackedFile.path)
+      for (const inner of folderListing.files) expect(stashPaths).toContain(inner)
+      expect(stashPaths).not.toContain(untrackedFolder.path)
+
+      const trackedDiff = await source.getStashFileDiff(repoId, topRef, tracked.path)
+      expect(trackedDiff.length).toBeGreaterThan(0)
+      const untrackedDiff = await source.getStashFileDiff(repoId, topRef, untrackedFile.path)
+      expect(untrackedDiff.length).toBeGreaterThan(0)
+      expectDiffMatchesStatus(untrackedDiff, 'A', `${untrackedFile.path} in stash`)
+      await expect(source.getStashFileDiff(repoId, topRef, 'no/such/file.txt')).rejects.toThrow('no/such/file.txt is not in stash@{0}')
+
+      // Apply keeps the stash and restores tracked + untracked changes.
+      expect(await source.applyStash(repoId, topRef)).toEqual({ message: stashAppliedMessage(top) })
+      expect(await stashCountOf(subject)).toBe(beforeStashes.length + 1)
+      const afterApplyPaths = new Set((await workingChangesOf(subject)).map((c) => c.path))
+      expect(afterApplyPaths.has(tracked.path)).toBe(true)
+      expect(afterApplyPaths.has(untrackedFile.path)).toBe(true)
+
+      // Discard only non-untracked changes: applying again must refuse atomically without writing tracked edits!
+      const nonUntracked = (await workingChangesOf(subject)).filter((c) => !c.untracked && c.kind !== 'submodule').map((c) => c.path)
+      await source.discard(repoId, nonUntracked)
+      await expect(source.applyStash(repoId, topRef)).rejects.toThrow(/untracked .*would be overwritten/)
+      expect(await workingChangeAt(subject, tracked.path)).toBeUndefined()
+
+      // Clear remaining untracked files and pop: restores changes and removes the stash.
+      const remaining = (await workingChangesOf(subject)).filter((c) => c.kind !== 'submodule').map((c) => c.path)
+      await source.discard(repoId, remaining)
+      expect(await source.popStash(repoId, topRef)).toEqual({ message: stashPoppedMessage(top) })
+      expect(await source.getStashes(repoId)).toEqual(beforeStashes)
+      expect(await stashCountOf(subject)).toBe(beforeStashes.length)
+
+      // Stash tracked only with blank message leaves untracked files in working tree; stashing again without includeUntracked refuses.
+      expect(await source.createStash(repoId, { message: '   ', includeUntracked: false })).toEqual({
+        message: stashCreatedMessage('', branch),
+      })
+      const [trackedOnly] = await source.getStashes(repoId)
+      expect(trackedOnly!.branch).toBe(branch)
+      expect(trackedOnly!.message.length).toBeGreaterThan(0)
+      expect(await workingChangeAt(subject, untrackedFile.path)).toBeDefined()
+      const trackedOnlyRef = { index: trackedOnly!.index, hash: trackedOnly!.hash }
+      expect((await source.getStashFiles(repoId, trackedOnlyRef)).map((f) => f.path)).not.toContain(untrackedFile.path)
+      await expect(source.createStash(repoId, { message: '', includeUntracked: false })).rejects.toThrow(ONLY_UNTRACKED_TO_STASH)
+
+      // Dropping removes the entry and makes stale refs fail cleanly across all stash operations.
+      expect(await source.dropStash(repoId, trackedOnlyRef)).toEqual({ message: stashDroppedMessage(trackedOnly!) })
+      expect(await source.getStashes(repoId)).toEqual(beforeStashes)
+      await expect(source.getStashFiles(repoId, trackedOnlyRef)).rejects.toThrow(STASH_LIST_CHANGED)
+      await expect(source.applyStash(repoId, trackedOnlyRef)).rejects.toThrow(STASH_LIST_CHANGED)
+      await expect(source.popStash(repoId, trackedOnlyRef)).rejects.toThrow(STASH_LIST_CHANGED)
+      await expect(source.dropStash(repoId, trackedOnlyRef)).rejects.toThrow(STASH_LIST_CHANGED)
+    })
+
+    it('leaves submodules out of stashes, refuses submodule-only stashes, and rejects unknown repositories', async () => {
+      const subject = await createStagingSubject({ identity: true, submodule: true })
+      const { source, repoId } = subject
+      const submodule = firstMatching(await workingChangesOf(subject), (c) => c.kind === 'submodule', 'submodule')
+
+      await source.createStash(repoId, { message: 'Keep sub out', includeUntracked: true })
+      const [created] = await source.getStashes(repoId)
+      expect(await workingChangeAt(subject, submodule.path)).toEqual(submodule)
+      expect((await source.getStashFiles(repoId, { index: 0, hash: created!.hash })).map((f) => f.path)).not.toContain(submodule.path)
+
+      const countBefore = (await source.getStashes(repoId)).length
+      await expect(source.createStash(repoId, { message: 'Only sub left', includeUntracked: true })).rejects.toThrow(NOTHING_TO_STASH)
+      expect(await source.getStashes(repoId)).toHaveLength(countBefore)
+
+      const badRef = { index: 0, hash: '0'.repeat(40) }
+      await expect(source.getStashes('no-such-repo')).rejects.toThrow('Unknown repository')
+      await expect(source.getStashFiles('no-such-repo', badRef)).rejects.toThrow('Unknown repository')
+      await expect(source.getStashFileDiff('no-such-repo', badRef, 'a.txt')).rejects.toThrow('Unknown repository')
+      await expect(source.createStash('no-such-repo', { message: '', includeUntracked: true })).rejects.toThrow('Unknown repository')
+      await expect(source.applyStash('no-such-repo', badRef)).rejects.toThrow('Unknown repository')
+      await expect(source.popStash('no-such-repo', badRef)).rejects.toThrow('Unknown repository')
+      await expect(source.dropStash('no-such-repo', badRef)).rejects.toThrow('Unknown repository')
+    })
+  })
+}
+
 function describeAmendingRules(name: string, createStagingSubject: (options: StagingOptions) => Promise<StagingSubject>): void {
   describe(`${name} follows the GitDataSource contract for amending the last commit`, () => {
     const changesOf = ({ source, repoId }: StagingSubject) => source.getWorkingTreeFiles(repoId)
@@ -675,6 +971,85 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
     it('does nothing when asked to cancel with no clone running', async () => {
       const { source } = await createCloneSubject()
       await expect(source.cancelClone()).resolves.toBeUndefined()
+    })
+  })
+}
+
+function describeChangesInTheWayRules(name: string, createSubject: (what: InTheWay) => Promise<InTheWaySubject>): void {
+  /** The two things that would overwrite uncommitted changes: each one's call, and what it says once done. */
+  const moves = [
+    {
+      move: 'switch',
+      done: ({ other }: InTheWaySubject) => `Switched to ${other}`,
+      attempt: async ({ source, repoId, other }: InTheWaySubject, stash?: StashMode) => {
+        const result = await source.checkout(repoId, { local: other }, stash && { stash })
+        if (result.kind === 'blocked') return { blocked: { files: result.files, untracked: result.untracked } }
+        if (result.kind === 'confirm') throw new Error('Nothing is left behind by this switch')
+        return { message: result.message, stashKept: result.stashKept }
+      },
+    },
+    {
+      move: 'pull',
+      done: ({ branch }: InTheWaySubject) => `Pulled 1 commit from origin/${branch}`,
+      attempt: ({ source, repoId, branch }: InTheWaySubject, stash?: StashMode) => source.pull(repoId, branch, stash && { stash }),
+    },
+  ]
+
+  describe.each(moves)(`${name} follows the GitDataSource contract for uncommitted changes in the way of a $move`, ({ done, attempt }) => {
+    /** Where the repository is: the branch checked out, how far behind it is, its changes and its stashes. */
+    const stateOf = async ({ source, repoId, branch }: InTheWaySubject) => ({
+      current: (await source.listRepositories()).find((repo) => repo.id === repoId)!.currentBranch,
+      behind: (await source.getBranches(repoId)).local.find((candidate) => candidate.name === branch)!.behind,
+      changes: await source.getWorkingTreeFiles(repoId),
+      stashes: (await source.getStashes(repoId)).length,
+    })
+
+    it('names the files in the way, and whether git knows them, changing nothing', async () => {
+      for (const [what, untracked] of [['edit', false], ['untrackedFile', true]] as const) {
+        const subject = await createSubject(what)
+        const before = await stateOf(subject)
+        expect(await attempt(subject)).toMatchObject({ blocked: { files: [subject.file], untracked } })
+        expect(await stateOf(subject)).toEqual(before)
+      }
+    })
+
+    it('goes ahead and leaves the changes in a stash when asked to', async () => {
+      const subject = await createSubject('edit')
+      const before = await stateOf(subject)
+      const { message, stashKept } = (await attempt(subject, 'keep')) as OperationResult
+      expect(message).toBe(`${done(subject)}; your changes were left in a stash`)
+      // What was asked for: nothing to warn about.
+      expect(stashKept).toBeUndefined()
+      const after = await stateOf(subject)
+      expect([after.current, after.behind]).not.toEqual([before.current, before.behind])
+      expect(after).toMatchObject({ changes: [], stashes: 1 })
+    })
+
+    it('goes ahead and brings the changes back', async () => {
+      const subject = await createSubject('edit')
+      const before = await stateOf(subject)
+      const { message, stashKept } = (await attempt(subject, 'carry')) as OperationResult
+      expect(message).toBe(`${done(subject)} and brought your stashed changes back`)
+      expect(stashKept).toBeUndefined()
+      expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
+    })
+
+    it('goes ahead and keeps the stash when the changes conflict on the way back', async () => {
+      const subject = await createSubject('conflictingEdit')
+      expect(await attempt(subject, 'carry')).toMatchObject({
+        message: `${done(subject)}, but bringing your stashed changes back had conflicts in ${subject.file}. The stash was kept.`,
+        stashKept: true,
+      })
+      expect(await stateOf(subject)).toMatchObject({ changes: [{ path: subject.file, conflicted: true }], stashes: 1 })
+    })
+
+    it('goes ahead and keeps the stash when an untracked file can’t come back, rather than say it failed', async () => {
+      const subject = await createSubject('untrackedFile')
+      expect(await attempt(subject, 'carry')).toMatchObject({
+        message: `${done(subject)}, but your changes are still in a stash: bringing them back would overwrite ${subject.file}`,
+        stashKept: true,
+      })
+      expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
     })
   })
 }
@@ -1324,9 +1699,12 @@ export const CONTRACT_GROUPS = {
   checkout: (name: string, subjects: ContractSubjects) => describeCheckoutRules(name, subjects.checkout),
   creatingBranch: (name: string, subjects: ContractSubjects) => describeCreatingBranchRules(name, subjects.checkout),
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
+  changesInTheWay: (name: string, subjects: ContractSubjects) => describeChangesInTheWayRules(name, subjects.inTheWay),
   remotes: (name: string, subjects: ContractSubjects) => describeRemotesRules(name, subjects.checkout),
   reading: (name: string, subjects: ContractSubjects) => describeReadingRules(name, subjects.repositories),
   staging: (name: string, subjects: ContractSubjects) => describeStagingRules(name, subjects.staging),
+  discarding: (name: string, subjects: ContractSubjects) => describeDiscardingRules(name, subjects.staging),
+  stashing: (name: string, subjects: ContractSubjects) => describeStashingRules(name, subjects.staging),
 } as const
 
 export type ContractGroup = keyof typeof CONTRACT_GROUPS

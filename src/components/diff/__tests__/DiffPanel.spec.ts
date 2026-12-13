@@ -451,13 +451,14 @@ describe('DiffPanel showing uncommitted changes', () => {
   function mountUncommitted(
     selectedFileIndex: number,
     fileDiff: FileDiff,
-    more: { diffMode?: DiffMode; compareOpen?: boolean; view?: Partial<UncommittedView>; runAction?: PatchDirection | null } = {},
+    more: { diffMode?: DiffMode; compareOpen?: boolean; view?: Partial<UncommittedView>; runAction?: PatchDirection | null; canDiscardRun?: boolean } = {},
   ) {
     return mount(DiffPanel, {
       props: {
         commit: undefined,
         uncommitted: { ...VIEW, ...more.view },
         runAction: more.runAction ?? null,
+        canDiscardRun: more.canDiscardRun ?? false,
         fileDiff,
         files: ROWS,
         filesLoading: false,
@@ -617,6 +618,62 @@ describe('DiffPanel showing uncommitted changes', () => {
       expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }))).toEqual([])
       expect(toggles(mountUncommitted(1, { kind: 'hunks', hunks: RUNS }, { diffMode: 'simple' }))).toEqual([])
     })
+  })
+
+  it('emits discard, discardAll, openStash, and discardRun from both diff views', async () => {
+    const runs = [{ oldStart: 3, newStart: 3, context: 'fn()', lines: [' a', '-old', '+new', ' b'] }]
+    const git = mountUncommitted(
+      1,
+      { kind: 'hunks', hunks: runs },
+      { runAction: 'stage', canDiscardRun: true, view: { canDiscard: true, canStash: true } },
+    )
+    await git.get('[data-testid="stash-button"]').trigger('click')
+    await git.get('[data-testid="discard-all"]').trigger('click')
+    await git.get('[data-testid="discard-selected-file"]').trigger('click')
+    await git.findAll('[data-testid="discard-file"]')[1]!.trigger('click')
+    await git.get('[data-testid="run-discard"]').trigger('click')
+    expect(git.emitted('openStash')).toEqual([[]])
+    expect(git.emitted('discardAll')).toEqual([[]])
+    expect(git.emitted('discardFile')).toEqual([[1], [1]])
+    expect(git.emitted('discardRun')).toEqual([[0, { start: 1, end: 3 }]])
+
+    const simple = mountUncommitted(
+      1,
+      { kind: 'hunks', hunks: runs },
+      { runAction: 'stage', canDiscardRun: true, diffMode: 'simple', view: { canDiscard: true, canStash: true } },
+    )
+    await simple.get('[data-testid="run-discard"]').trigger('click')
+    expect(simple.emitted('discardRun')).toEqual([[0, { start: 1, end: 3 }]])
+  })
+
+  it('shows StashDetailsHeader, stash simple-diff labels, stash compare back label, and forwards stash actions', async () => {
+    const stash = {
+      index: 0,
+      hash: 'aaaa1111',
+      message: 'WIP promo code',
+      branch: 'develop',
+      date: '2026-04-12T10:00:00Z',
+    }
+    const wrapper = mountUncommitted(0, { kind: 'hunks', hunks: HUNKS }, { diffMode: 'simple' })
+    await wrapper.setProps({
+      uncommitted: null,
+      stash,
+      canStash: true,
+      files: [{ path: 'src/a.ts', status: 'M' }],
+    })
+    expect(wrapper.get('[data-testid="stash-details"]').text()).toContain('WIP promo code')
+    expect(wrapper.text()).toContain('a.ts @ base')
+    expect(wrapper.text()).toContain('a.ts (stashed)')
+
+    await wrapper.get('[data-testid="stash-apply"]').trigger('click')
+    await wrapper.get('[data-testid="stash-pop"]').trigger('click')
+    await wrapper.get('[data-testid="stash-drop"]').trigger('click')
+    expect(wrapper.emitted('applyStash')).toEqual([[stash]])
+    expect(wrapper.emitted('popStash')).toEqual([[stash]])
+    expect(wrapper.emitted('dropStash')).toEqual([[stash]])
+
+    await wrapper.setProps({ compareOpen: true })
+    expect(wrapper.findAll('button').some((button) => button.text().includes('Back to stash@{0}'))).toBe(true)
   })
 
   it('says just Back when neither a commit nor the changes are selected', () => {

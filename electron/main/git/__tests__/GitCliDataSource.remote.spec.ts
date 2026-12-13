@@ -187,15 +187,26 @@ describe('GitCliDataSource talking to a remote', () => {
     expect(await tipOf(folder, 'main')).toBe(before)
   })
 
-  it('refuses to pull, naming the file, when it would overwrite uncommitted changes', async () => {
+  it('names the files in the way of a pull, in words that follow “Failed: ”', async () => {
     const { source, folder, colleague } = await withColleague()
     await commitInFixture(fixtures, colleague, 'README.md', '# Changed upstream\n', 'Edit the readme')
     await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
     await writeFile(join(folder, 'README.md'), 'edited here, not committed\n')
 
-    await expect(source.pull('repo', 'main')).rejects.toThrow(
-      'your changes to README.md would be overwritten by pulling origin/main. Commit or stash them first.',
-    )
+    expect(await source.pull('repo', 'main')).toEqual({
+      message: 'your changes to README.md would be overwritten by pulling origin/main. Commit or stash them first.',
+      blocked: { files: ['README.md'], untracked: false },
+    })
+  })
+
+  it('gives git’s own words for a pull that failed for another reason, offering no stash', async () => {
+    const { source, folder, colleague } = await withColleague()
+    await commitInFixture(fixtures, colleague, 'README.md', '# Changed upstream\n', 'Edit the readme')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
+    const before = await tipOf(folder, 'main')
+    await writeFile(join(folder, '.git', 'index.lock'), '')
+    await expect(source.pull('repo', 'main')).rejects.toThrow('index.lock')
+    expect(await tipOf(folder, 'main')).toBe(before)
   })
 
   it('pulls only into a branch that is checked out, never onto a detached HEAD', async () => {

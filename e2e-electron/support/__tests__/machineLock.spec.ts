@@ -77,8 +77,9 @@ describe('withMachineLock', () => {
 
   it('takes a lock whose holder ended without letting go', async () => {
     const name = freshName()
-    const holderScript = "require('node:net').createServer().listen(process.argv[1], () => console.log('held'))"
-    const holder = spawn(process.execPath, ['-e', holderScript, lockAddress(name)])
+    // JSON-encoded so an abstract socket's leading NUL on Linux isn't passed raw in argv (POSIX refuses NUL in args).
+    const holderScript = "require('node:net').createServer().listen(JSON.parse(process.argv[1]), () => console.log('held'))"
+    const holder = spawn(process.execPath, ['-e', holderScript, JSON.stringify(lockAddress(name))])
     try {
       const [output] = (await once(holder.stdout, 'data')) as [Buffer]
       expect(output.toString().trim()).toBe('held')
@@ -109,7 +110,9 @@ describe('withMachineLock', () => {
 
   it('fails, rather than waiting for ever, when the lock can’t be made at all', async () => {
     let ran = false
-    await expect(withMachineLock('x'.repeat(1_000), async () => void (ran = true))).rejects.toThrow()
+    // A path inside a folder that doesn't exist fails on Linux too (libuv truncates overlong abstract socket names).
+    const impossible = process.platform === 'win32' ? undefined : () => '/no-such-folder-for-git-manager-lock/lock'
+    await expect(withMachineLock('x'.repeat(1_000), async () => void (ran = true), impossible)).rejects.toThrow()
     expect(ran).toBe(false)
   })
 })

@@ -29,9 +29,14 @@ import type {
   MergeResolution,
   OperationResult,
   PickedFile,
+  PullOptions,
   Repository,
   RunRequest,
   StagingGroup,
+  StashApplyResult,
+  StashEntry,
+  StashRef,
+  StashRequest,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
@@ -96,6 +101,42 @@ export class IpcGitDataSource implements GitDataSource {
 
   unstageRun(repoId: string, request: RunRequest): Promise<OperationResult> {
     return this.git.unstageRun(repoId, plainRun(request))
+  }
+
+  discard(repoId: string, paths: string[]): Promise<OperationResult> {
+    return this.git.discard(repoId, [...paths])
+  }
+
+  discardRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return this.git.discardRun(repoId, plainRun(request))
+  }
+
+  getStashes(repoId: string): Promise<StashEntry[]> {
+    return this.git.getStashes(repoId)
+  }
+
+  getStashFiles(repoId: string, { index, hash }: StashRef): Promise<FileChange[]> {
+    return this.git.getStashFiles(repoId, { index, hash })
+  }
+
+  getStashFileDiff(repoId: string, { index, hash }: StashRef, path: string): Promise<Hunk[]> {
+    return this.git.getStashFileDiff(repoId, { index, hash }, path)
+  }
+
+  createStash(repoId: string, { message, includeUntracked }: StashRequest): Promise<OperationResult> {
+    return this.git.createStash(repoId, { message, includeUntracked })
+  }
+
+  applyStash(repoId: string, { index, hash }: StashRef): Promise<StashApplyResult> {
+    return this.git.applyStash(repoId, { index, hash })
+  }
+
+  popStash(repoId: string, { index, hash }: StashRef): Promise<StashApplyResult> {
+    return this.git.popStash(repoId, { index, hash })
+  }
+
+  dropStash(repoId: string, { index, hash }: StashRef): Promise<OperationResult> {
+    return this.git.dropStash(repoId, { index, hash })
   }
 
   getCommitIdentity(repoId: string): Promise<IdentityCheck> {
@@ -163,7 +204,10 @@ export class IpcGitDataSource implements GitDataSource {
    */
   checkout(repoId: string, target: CheckoutTarget, options: CheckoutOptions = {}): Promise<CheckoutResult> {
     const plainTarget: CheckoutTarget = 'local' in target ? { local: target.local } : { remote: target.remote }
-    const plainOptions: CheckoutOptions = options.leaveCommits === undefined ? {} : { leaveCommits: options.leaveCommits }
+    const plainOptions: CheckoutOptions = {
+      ...(options.leaveCommits === undefined ? {} : { leaveCommits: options.leaveCommits }),
+      ...(options.stash === undefined ? {} : { stash: options.stash }),
+    }
     return this.git.checkout(repoId, plainTarget, plainOptions)
   }
 
@@ -185,8 +229,9 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.fetch(repoId)
   }
 
-  pull(repoId: string, branch: string): Promise<OperationResult> {
-    return this.git.pull(repoId, branch)
+  pull(repoId: string, branch: string, options?: PullOptions): Promise<OperationResult> {
+    if (options?.stash === undefined) return this.git.pull(repoId, branch)
+    return this.git.pull(repoId, branch, { stash: options.stash })
   }
 
   push(repoId: string, branch: string): Promise<OperationResult> {

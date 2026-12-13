@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // The entry itself: Electron and the updater are replaced, and startApp only records what it is handed.
 const mocks = vi.hoisted(() => {
-  const electron = { app: {}, BrowserWindow: class {}, Menu: {}, dialog: {}, ipcMain: {} }
+  const electron = { app: {}, BrowserWindow: class {}, Menu: {}, dialog: {}, ipcMain: {}, shell: {} }
   const updater = { made: 0 }
   return {
     electron,

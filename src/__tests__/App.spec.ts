@@ -1201,4 +1201,160 @@ describe('App showing a commit’s details', () => {
     expect(statusText(wrapper)).toBe('Didn’t look further back for c249')
     expect(selectedCommit(wrapper)).toContain('Commit 250')
   })
+
+  describe('discarding, stashing, and blocked changes', () => {
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+        this.open = true
+      })
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.open = false
+      })
+    })
+
+    type Wrapper = Awaited<ReturnType<typeof mountApp>>
+
+    async function onStorefront(props: { operations?: RepositoryOperation[]; source?: GitDataSource } = {}) {
+      const source = new MockGitDataSource(undefined, 0)
+      const wrapper = mount(App, { props: { source, comparePaths: SAMPLE_COMPARE_PATHS, ...props } })
+      await flushPromises()
+      await wrapper.findAll('button[aria-pressed]').find((b) => b.text().includes('storefront-web'))!.trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+    const openDialog = (wrapper: Wrapper) => wrapper.findAll('dialog').find((dialog) => (dialog.element as HTMLDialogElement).open)
+    const press = async (wrapper: Wrapper, testId: string) => {
+      await wrapper.get(`[data-testid="${testId}"]`).trigger('click')
+      await flushPromises()
+    }
+    const answer = async (wrapper: Wrapper, label: string) => {
+      await openDialog(wrapper)!.findAll('button').find((button) => button.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    const unstagedRow = (wrapper: Wrapper, path: string) =>
+      wrapper.get('[aria-label="Files not staged"]').findAll('[role="option"]').find((row) => row.text().includes(path))
+    const stashRows = (wrapper: Wrapper) => wrapper.findAll('[data-testid="stash-row"]')
+
+    it('asks before discarding the selected file, naming it and saying what happens to it', async () => {
+      const wrapper = await onStorefront()
+      await unstagedRow(wrapper, 'theme.css')!.trigger('click')
+      await press(wrapper, 'discard-selected-file')
+      expect(openDialog(wrapper)!.get('h2').text()).toBe('Discard src/styles/theme.css?')
+      expect(openDialog(wrapper)!.get('p').text()).toBe('The file goes back to how it was in the last commit. This can’t be undone.')
+      expect(openDialog(wrapper)!.findAll('li').map((item) => item.text())).toEqual(['src/styles/theme.css'])
+
+      await answer(wrapper, 'Cancel')
+      expect(openDialog(wrapper)).toBeUndefined()
+      expect(unstagedRow(wrapper, 'theme.css')).toBeDefined()
+
+      await press(wrapper, 'discard-selected-file')
+      await answer(wrapper, 'Discard')
+      expect(statusText(wrapper)).toBe('Discarded src/styles/theme.css')
+      expect(unstagedRow(wrapper, 'theme.css')).toBeUndefined()
+    })
+
+    it('asks before discarding one block', async () => {
+      const wrapper = await onStorefront()
+      await unstagedRow(wrapper, 'CartDrawer.tsx')!.trigger('click')
+      await flushPromises()
+      await press(wrapper, 'run-discard')
+      expect(openDialog(wrapper)!.get('h2').text()).toMatch(/^Discard block at line \d+\?$/)
+      await answer(wrapper, 'Discard block')
+      expect(statusText(wrapper)).toBe('Discarded a block of src/cart/CartDrawer.tsx')
+    })
+
+    it('asks before discarding everything, says what happens to each kind of file, and counts those it doesn’t name', async () => {
+      const wrapper = await onStorefront()
+      await press(wrapper, 'discard-all')
+      const dialog = openDialog(wrapper)!
+      expect(dialog.get('h2').text()).toBe('Discard all 6 changed files?')
+      expect(dialog.findAll('p').map((effect) => effect.text())).toEqual([
+        '3 files go back to how they were in the last commit, their staged changes included. This can’t be undone.',
+        '1 renamed file goes back to its old name, as it was in the last commit. The one now at the new name will be moved to the Recycle Bin.',
+        '1 new file and 1 new folder will be moved to the Recycle Bin.',
+      ])
+      expect(dialog.findAll('li').at(-1)!.text()).toBe('and 1 more')
+      await answer(wrapper, 'Discard all')
+      expect(statusText(wrapper)).toBe('Discarded 6 files')
+    })
+
+    it('stashes the changes in the way of a checkout, and brings them along', async () => {
+      const wrapper = await onStorefront()
+      await branchRow(wrapper, 'release/1.8').trigger('click')
+      await buttonByText(wrapper, 'Checkout').trigger('click')
+      await flushPromises()
+      expect(openDialog(wrapper)!.text()).toContain('Stash changes before switching to release/1.8?')
+      await press(wrapper, 'blocked-stash-carry')
+      expect(openDialog(wrapper)).toBeUndefined()
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('release/1.8')
+      expect(stashRows(wrapper)).toHaveLength(1)
+    })
+
+    it('stashes the changes in the way of a merge from its dialog, which then lets it go ahead', async () => {
+      const repositories = structuredClone(sampleRepositories)
+      // develop, which the sample's changes are in the way of merging, is checked out: start from the branch behind it.
+      repositories.find((repo) => repo.id === 'storefront')!.currentBranch = 'release/1.8'
+      const wrapper = await onStorefront({ source: new MockGitDataSource(repositories, 0) })
+      await buttonByText(wrapper, 'Merge').trigger('click')
+      await flushPromises()
+      await openDialog(wrapper)!.get('select').setValue('develop')
+      await flushPromises()
+      await press(wrapper, 'merge-stash')
+      expect(openDialog(wrapper)!.find('[data-testid="merge-stash"]').exists()).toBe(false)
+      expect(stashRows(wrapper)).toHaveLength(2)
+    })
+
+    it('makes a stash from the button beside the Stashes heading', async () => {
+      const wrapper = await onStorefront()
+      await wrapper.get('button[aria-label="Stash changes…"]').trigger('click')
+      await flushPromises()
+      await openDialog(wrapper)!.get('input[aria-label="Stash message"]').setValue('From App spec')
+      await openDialog(wrapper)!.get('form').trigger('submit')
+      await flushPromises()
+      expect(stashRows(wrapper)[0]!.text()).toContain('From App spec')
+    })
+
+    it('shows a stash in place of a commit, and applies it', async () => {
+      const wrapper = await onStorefront()
+      await stashRows(wrapper)[0]!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="stash-details"] h2').text()).toBe('Checkout promo code input')
+      const history = wrapper.get('section[aria-label="Commit graph"]')
+      expect(history.findAll('[role="option"][aria-selected="true"]')).toEqual([])
+      expect(history.findAll('[role="option"][tabindex="0"]')).toHaveLength(1)
+      await press(wrapper, 'stash-apply')
+      expect(statusText(wrapper)).toBe('Applied stash@{0} (stash kept): Checkout promo code input')
+    })
+
+    it('asks before deleting a stash', async () => {
+      const wrapper = await onStorefront()
+      await stashRows(wrapper)[0]!.trigger('click')
+      await flushPromises()
+      await press(wrapper, 'stash-drop')
+      expect(openDialog(wrapper)!.text()).toContain('Delete stash@{0}?')
+      await answer(wrapper, 'Cancel')
+      expect(stashRows(wrapper)).toHaveLength(1)
+      await press(wrapper, 'stash-drop')
+      await answer(wrapper, 'Delete stash')
+      expect(stashRows(wrapper)).toHaveLength(0)
+    })
+
+    it('offers discarding and stashing only where its host does, and still shows the stashes', async () => {
+      const offered = async (operations: RepositoryOperation[]) => {
+        const wrapper = await onStorefront({ operations })
+        await unstagedRow(wrapper, 'CartDrawer.tsx')!.trigger('click')
+        await flushPromises()
+        const onChanges = ['discard-selected-file', 'discard-all', 'run-discard', 'stash-button']
+        const before = onChanges.filter((id) => wrapper.find(`[data-testid="${id}"]`).exists())
+        const beside = wrapper.find('button[aria-label="Stash changes…"]').exists() ? ['+'] : []
+        await stashRows(wrapper)[0]!.trigger('click')
+        await flushPromises()
+        const onStash = ['stash-apply', 'stash-pop', 'stash-drop'].filter((id) => wrapper.find(`[data-testid="${id}"]`).exists())
+        return [...before, ...beside, ...onStash]
+      }
+      expect(await offered(['stage'])).toEqual([])
+      expect(await offered(['stage', 'discard'])).toEqual(['discard-selected-file', 'discard-all', 'run-discard'])
+      expect(await offered(['stage', 'stash'])).toEqual(['stash-button', '+', 'stash-apply', 'stash-pop', 'stash-drop'])
+    })
+  })
 })

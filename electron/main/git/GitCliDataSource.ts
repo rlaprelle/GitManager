@@ -1,6 +1,11 @@
 import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
-import { localNameOf, switchedMessage, withHookFailure } from '../../../src/lib/checkout'
+import {
+  autoStashMessage,
+  localNameOf,
+  switchedMessage,
+  withHookFailure,
+} from '../../../src/lib/checkout'
 import { pluralize } from '../../../src/lib/format'
 import { DIFF_TOO_LARGE, MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
 import { branchNameProblem, createdBranchMessage } from '../../../src/lib/newBranch'
@@ -25,10 +30,12 @@ import {
   recreatedMessage,
   remoteChanges,
 } from '../../../src/lib/remoteOperations'
+import { keptDespiteAsking, withStashedChanges } from '../../../src/lib/stash'
 import { untrackedOn, usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
   AddRepositoryResult,
+  BlockedChanges,
   BranchStart,
   BranchLists,
   Branches,
@@ -58,9 +65,14 @@ import type {
   MergeResolution,
   OperationResult,
   PickedFile,
+  PullOptions,
   Repository,
   RunRequest,
   StagingGroup,
+  StashApplyResult,
+  StashEntry,
+  StashRef,
+  StashRequest,
   UnfinishedOperation,
   FileDiff,
   WorkingTreeChange,
@@ -68,12 +80,23 @@ import type {
 import { cloneInto, planClone } from './cloneInto'
 import { commitIdentity, commitStaged, previewAmend, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
+import { type TrashItem, discardFileRun, discardPaths } from './discard'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
 import { applyRun } from './partialStaging'
 import { stagePaths, unstagePaths } from './staging'
+import {
+  applyStashEntry,
+  createStash,
+  dropStashEntry,
+  readStashCount,
+  readStashFileDiff,
+  readStashFiles,
+  readStashes,
+  withChangesStashed,
+} from './stash'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
 import {
   BRANCH_FORMAT,
@@ -89,6 +112,7 @@ import {
   branchNamedBy,
   checkoutRefusal,
   localBranchRef,
+  overwrittenFiles,
   parseBranches,
   parseCommitDetails,
   parseCommitLog,
@@ -160,6 +184,8 @@ export class GitCliDataSource implements GitDataSource {
   constructor(
     private readonly repositories: RepositoryCatalog,
     private readonly chooseFolder: ChooseFolder,
+    /** Where a discard puts the files git has no copy of. */
+    private readonly trashItem: TrashItem,
     private readonly chooseFile: ChooseFile = async () => null,
     /** The most a diff may be before it is too large to show; tests give a small one rather than make git write 64 MB. */
     private readonly maxDiffBytes: number = MAX_GIT_OUTPUT_BYTES,
@@ -358,6 +384,45 @@ export class GitCliDataSource implements GitDataSource {
     return applyRun(await this.folderOf(repoId), request, 'staged', this.maxDiffBytes).catch(sayingDiffTooLarge)
   }
 
+  /** See `discard.ts`: tracked files return to HEAD; files git has no copy of go to the Recycle Bin. */
+  async discard(repoId: string, paths: string[]): Promise<OperationResult> {
+    return discardPaths(await this.folderOf(repoId), paths, this.trashItem)
+  }
+
+  /** See `discard.ts`: reverses one block of a tracked file's unstaged changes in the working tree. */
+  async discardRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    return discardFileRun(await this.folderOf(repoId), request, this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  /** See `stash.ts`: reads git's stash stack, newest first. */
+  async getStashes(repoId: string): Promise<StashEntry[]> {
+    return readStashes(await this.folderOf(repoId))
+  }
+
+  async getStashFiles(repoId: string, stash: StashRef): Promise<FileChange[]> {
+    return readStashFiles(await this.folderOf(repoId), stash)
+  }
+
+  async getStashFileDiff(repoId: string, stash: StashRef, path: string): Promise<Hunk[]> {
+    return readStashFileDiff(await this.folderOf(repoId), stash, checkedPath(path), this.maxDiffBytes).catch(sayingDiffTooLarge)
+  }
+
+  async createStash(repoId: string, request: StashRequest): Promise<OperationResult> {
+    return createStash(await this.folderOf(repoId), request)
+  }
+
+  async applyStash(repoId: string, stash: StashRef): Promise<StashApplyResult> {
+    return applyStashEntry(await this.folderOf(repoId), stash, false)
+  }
+
+  async popStash(repoId: string, stash: StashRef): Promise<StashApplyResult> {
+    return applyStashEntry(await this.folderOf(repoId), stash, true)
+  }
+
+  async dropStash(repoId: string, stash: StashRef): Promise<OperationResult> {
+    return dropStashEntry(await this.folderOf(repoId), stash)
+  }
+
   async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
     return commitIdentity(await this.folderOf(repoId))
   }
@@ -396,7 +461,8 @@ export class GitCliDataSource implements GitDataSource {
   /**
    * `git switch`, after checking the target is one of the repository's branches: the name never
    * reaches git unless git listed it, so it can't be read as an option. Uncommitted changes come
-   * along as git allows; when git refuses, the error names the files.
+   * along as git allows; when git refuses because they would be overwritten, returns `blocked`
+   * unless `options.stash` says to stash them first (`carry` pops them back; `keep` leaves them stashed).
    */
   async checkout(repoId: string, target: CheckoutTarget, options: CheckoutOptions = {}): Promise<CheckoutResult> {
     const folder = await this.folderOf(repoId)
@@ -405,10 +471,22 @@ export class GitCliDataSource implements GitDataSource {
       const commitsLeft = await commitsOnlyOnDetachedHead(folder)
       if (commitsLeft > 0) return { kind: 'confirm', commitsLeft }
     }
-    const hookComplaint = await switchTo(folder, plan.args, plan.branch)
-    const changes = (await readWorkingTree(folder)).length
-    const message = withHookFailure(switchedMessage(plan.branch, changes, plan.tracking), hookComplaint)
-    return { kind: 'switched', branch: plan.branch, message }
+    const switched = (done: string, hookComplaint: string | null) => ({
+      kind: 'switched' as const,
+      branch: plan.branch,
+      message: withHookFailure(done, hookComplaint),
+    })
+    const withChangesAlong = async () => switchedMessage(plan.branch, (await readWorkingTree(folder)).length, plan.tracking)
+    if (!options.stash) {
+      const outcome = await switchTo(folder, plan.args, plan.branch, true)
+      return outcome.kind === 'blocked' ? outcome : switched(await withChangesAlong(), outcome.hookComplaint)
+    }
+    const { moved, stashed } = await withChangesStashed(folder, autoStashMessage('switching', plan.branch), options.stash, () =>
+      switchTo(folder, plan.args, plan.branch),
+    )
+    if (stashed === null) return switched(await withChangesAlong(), moved.hookComplaint)
+    const done = withStashedChanges(switchedMessage(plan.branch, 0, plan.tracking), stashed)
+    return { ...switched(done, moved.hookComplaint), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**
@@ -429,7 +507,7 @@ export class GitCliDataSource implements GitDataSource {
     }
     const commitsLeft = await commitsOnlyOnDetachedHead(folder, start)
     if (commitsLeft > 0) throw new GitError(leavesCommitsRefusal(request.name, commitsLeft))
-    const hookComplaint = await switchTo(folder, ['--no-track', '-c', request.name, start], request.name)
+    const { hookComplaint } = await switchTo(folder, ['--no-track', '-c', request.name, start], request.name)
     const changes = (await readWorkingTree(folder)).length
     return { message: withHookFailure(createdBranchMessage(request.name, request.start, true, changes), hookComplaint) }
   }
@@ -472,9 +550,10 @@ export class GitCliDataSource implements GitDataSource {
    * Fast-forwards the checked-out branch to its upstream, after fetching the upstream's remote.
    * Never merges or rebases: when both sides have new commits it refuses, changing nothing but
    * the fetched remote branches. Done as fetch + `merge --ff-only` rather than `git pull`, so
-   * the user's pull.rebase setting can't change what happens.
+   * the user's pull.rebase setting can't change what happens. When uncommitted changes are in
+   * the way, returns `blocked` unless `options.stash` says to stash them first.
    */
-  async pull(repoId: string, branch: string): Promise<OperationResult> {
+  async pull(repoId: string, branch: string, options: PullOptions = {}): Promise<OperationResult> {
     const folder = await this.folderOf(repoId)
     await assertCheckedOut(folder, branch)
     const upstream = await this.fetchedUpstreamOf(folder, branch)
@@ -485,8 +564,17 @@ export class GitCliDataSource implements GitDataSource {
       // Not a failure: the app offers to merge the upstream instead.
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
-    await fastForward(folder, upstream)
-    return { message: pulledMessage(behind, upstream.name) }
+    if (!options.stash) {
+      const blocked = await fastForward(folder, upstream, true)
+      if (blocked) return { message: blocked.message, blocked: blocked.blocked }
+      return { message: pulledMessage(behind, upstream.name) }
+    }
+    const { stashed } = await withChangesStashed(folder, autoStashMessage('pulling', upstream.name), options.stash, () =>
+      fastForward(folder, upstream),
+    )
+    const pulled = pulledMessage(behind, upstream.name)
+    if (stashed === null) return { message: pulled }
+    return { message: withStashedChanges(pulled, stashed), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**
@@ -599,16 +687,17 @@ export class GitCliDataSource implements GitDataSource {
 
 async function readSummary({ id, path }: StoredRepository): Promise<Repository> {
   if (!(await isFolder(path))) throw new GitError(FOLDER_NOT_FOUND)
-  const [currentBranch, changes, lastFetch] = await Promise.all([
+  const [currentBranch, changes, stashCount, lastFetch] = await Promise.all([
     checkedOutBranch(path),
     readWorkingTree(path),
+    readStashCount(path),
     lastFetchTime(path),
   ])
-  return { id, name: basename(path), path, currentBranch, changedFileCount: changes.length, lastFetch, problem: null }
+  return { id, name: basename(path), path, currentBranch, changedFileCount: changes.length, stashCount, lastFetch, problem: null }
 }
 
 function unreadableRepository({ id, path }: StoredRepository, problem: string): Repository {
-  return { id, name: basename(path), path, currentBranch: null, changedFileCount: 0, lastFetch: null, problem }
+  return { id, name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, lastFetch: null, problem }
 }
 
 async function isFolder(path: string): Promise<boolean> {
@@ -835,9 +924,21 @@ async function divergenceFrom(folder: string, ref: string): Promise<{ behind: nu
   return { behind, ahead }
 }
 
-async function fastForward(folder: string, upstream: Upstream): Promise<void> {
-  await git(folder, ['merge', '--ff-only', '--quiet', upstream.ref]).catch(
-    explainRefusal((error) => pullRefusal(error.stderr, upstream.name)),
+async function fastForward(
+  folder: string,
+  upstream: Upstream,
+  offerStash = false,
+): Promise<{ message: string; blocked: BlockedChanges } | null> {
+  return git(folder, ['merge', '--ff-only', '--quiet', upstream.ref]).then(
+    () => null,
+    whenGitFails((error) => {
+      const refusal = pullRefusal(error.stderr, upstream.name)
+      if (offerStash && refusal) {
+        const blocked = overwrittenFiles(error.stderr, 'merge')
+        if (blocked) return { message: refusal, blocked }
+      }
+      throw refusal === null ? error : new GitError(refusal, error.stderr, error.stdout)
+    }),
   )
 }
 
@@ -860,18 +961,32 @@ function whenGitFails<Outcome>(handle: (error: GitError) => Outcome): (error: un
   }
 }
 
+type SwitchAttempt = { kind: 'switched'; hookComplaint: string | null } | { kind: 'blocked'; files: string[]; untracked: boolean }
+
 /**
  * `git switch`, answering what the repository's post-checkout hook complained of, or null when nothing
  * failed. Git exits with that hook's status, so a switch that "fails" with HEAD on `branch` was made and
- * only the hook failed: rejecting then would report a switch that happened as one that didn't. Any other
- * failure is a refusal, worded as git explains it.
+ * only the hook failed: rejecting then would report a switch that happened as one that didn't. When
+ * `offerStash` is true, uncommitted changes that would be overwritten return `{ kind: 'blocked' }` so
+ * the UI can offer to stash them first. Any other failure is a refusal, worded as git explains it.
  */
-async function switchTo(folder: string, args: string[], branch: string): Promise<string | null> {
+async function switchTo(folder: string, args: string[], branch: string, offerStash: true): Promise<SwitchAttempt>
+async function switchTo(
+  folder: string,
+  args: string[],
+  branch: string,
+  offerStash?: false,
+): Promise<Extract<SwitchAttempt, { kind: 'switched' }>>
+async function switchTo(folder: string, args: string[], branch: string, offerStash = false): Promise<SwitchAttempt> {
   return git(folder, ['switch', '--quiet', ...args]).then(
-    () => null,
+    () => ({ kind: 'switched', hookComplaint: null }),
     whenGitFails(async (error) => {
-      if ((await checkedOutBranch(folder)) !== branch) return explainRefusal((refused) => checkoutRefusal(refused.stderr, branch))(error)
-      return gitMessage(error.stderr)
+      if ((await checkedOutBranch(folder)) === branch) return { kind: 'switched', hookComplaint: gitMessage(error.stderr) }
+      if (offerStash) {
+        const blocked = overwrittenFiles(error.stderr, 'checkout')
+        if (blocked) return { kind: 'blocked', ...blocked }
+      }
+      return explainRefusal((refused) => checkoutRefusal(refused.stderr, branch))(error)
     }),
   )
 }

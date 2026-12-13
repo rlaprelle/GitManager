@@ -27,9 +27,14 @@ import type {
   MergeResolution,
   OperationResult,
   PickedFile,
+  PullOptions,
   Repository,
   RunRequest,
   StagingGroup,
+  StashApplyResult,
+  StashEntry,
+  StashRef,
+  StashRequest,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
@@ -46,6 +51,8 @@ export type RepositoryOperation =
   | 'merge'
   | 'stage'
   | 'commit'
+  | 'discard'
+  | 'stash'
 
 export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
   'checkout',
@@ -58,6 +65,8 @@ export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
   'merge',
   'stage',
   'commit',
+  'discard',
+  'stash',
 ]
 
 /**
@@ -111,6 +120,41 @@ export interface GitDataSource {
   stageRun(repoId: string, request: RunRequest): Promise<OperationResult>
   /** Unstages one run of a file's staged changes, as `stageRun` stages one: the working tree is left as it is. */
   unstageRun(repoId: string, request: RunRequest): Promise<OperationResult>
+  /**
+   * Discards uncommitted changes for each path: tracked files return to HEAD (unstaging staged changes too), and
+   * untracked or newly staged files are removed (to the Recycle Bin on desktop). Refuses, changing nothing, while a
+   * merge, rebase, cherry-pick or revert is unfinished, or if any path isn't listed or is a submodule.
+   */
+  discard(repoId: string, paths: string[]): Promise<OperationResult>
+  /**
+   * Discards one run of a tracked, non-conflicted file's unstaged changes, reverting those lines in the working tree
+   * back to the index (staged changes stay staged). Refuses what `stageRun` refuses, an untracked file, and while a
+   * merge, rebase, cherry-pick or revert is unfinished.
+   */
+  discardRun(repoId: string, request: RunRequest): Promise<OperationResult>
+  /** A repository's stashes, newest first (`index` 0 is `stash@{0}`). */
+  getStashes(repoId: string): Promise<StashEntry[]>
+  /** Every file changed or added (including untracked files) in one stash. Refuses if the stash stack shifted. */
+  getStashFiles(repoId: string, stash: StashRef): Promise<FileChange[]>
+  /** The diff of one file held in a stash. Refuses if the stash stack shifted or the file isn't in it. */
+  getStashFileDiff(repoId: string, stash: StashRef, path: string): Promise<Hunk[]>
+  /**
+   * Puts uncommitted changes aside on the stash stack, with an optional message and choosing whether to include
+   * untracked files. Refuses when there is nothing to stash, no commits yet, or an unfinished operation.
+   */
+  createStash(repoId: string, request: StashRequest): Promise<OperationResult>
+  /**
+   * Brings a stash's changes back into the working tree and keeps the stash. If bringing it back conflicts,
+   * the stash stays and `conflicts` lists the conflicted files.
+   */
+  applyStash(repoId: string, stash: StashRef): Promise<StashApplyResult>
+  /**
+   * Brings a stash's changes back and removes it from the stack when clean. If bringing it back conflicts,
+   * the stash stays and `conflicts` lists the conflicted files.
+   */
+  popStash(repoId: string, stash: StashRef): Promise<StashApplyResult>
+  /** Permanently deletes one stash from the stack. Refuses if the stash stack shifted since it was listed. */
+  dropStash(repoId: string, stash: StashRef): Promise<OperationResult>
   /** Whether git knows the name and email to commit with, and what its config has for them. */
   getCommitIdentity(repoId: string): Promise<IdentityCheck>
   /** Saves the name and email in git's global config, for every repository. Rejects what `identityProblem` refuses. */
@@ -194,8 +238,10 @@ export interface GitDataSource {
   /**
    * Fast-forwards the checked-out `branch` to its upstream. When both have new commits it changes
    * nothing but the fetched remote branches, and answers with `mergeable` naming the upstream.
+   * When uncommitted changes would be overwritten, it changes nothing and answers with `blocked`,
+   * unless `options.stash` says to stash them first.
    */
-  pull(repoId: string, branch: string): Promise<OperationResult>
+  pull(repoId: string, branch: string, options?: PullOptions): Promise<OperationResult>
   push(repoId: string, branch: string): Promise<OperationResult>
   /** A merge, rebase or the like someone left unfinished in this repository; null when there's none. */
   getUnfinishedOperation(repoId: string): Promise<UnfinishedOperation | null>

@@ -62,7 +62,7 @@ function press(row: number): void {
  */
 const { onKeydown, scroller, tabindexOf } = useListKeys({
   count: () => props.commits.length + offset.value,
-  selected: () => (props.uncommittedSelected && props.uncommitted ? 0 : props.selectedIndex + offset.value),
+  selected: () => (props.uncommittedSelected && props.uncommitted ? 0 : props.selectedIndex < 0 ? -1 : props.selectedIndex + offset.value),
   move: moveTo,
   press,
 })

@@ -1,4 +1,5 @@
 import { type ComputedRef, computed, ref, shallowRef } from 'vue'
+import { autoStashMessage } from '@/lib/checkout'
 import { errorMessage } from '@/lib/errorMessage'
 import { pluralize } from '@/lib/format'
 import { MERGE_NOT_SAVED, MOVED_SINCE, mergeRefusal, sharedNameNote } from '@/lib/merge'
@@ -166,6 +167,17 @@ export function useMergeFlow(host: MergeFlowHost) {
   const mergeChecking = previewLoad.loading
   /** Why the previewed merge can't go ahead, or null. */
   const mergeBlocked = computed(() => (mergePreview.value ? mergeRefusal(mergePreview.value) : null))
+  /** True when the only thing blocking the previewed merge is uncommitted changes in the working tree. */
+  const mergeCanStash = computed(() => {
+    const preview = mergePreview.value
+    return Boolean(
+      preview &&
+        preview.blockedBy.length > 0 &&
+        preview.outcome !== 'up-to-date' &&
+        preview.outcome !== 'fast-forward-only' &&
+        preview.unresolvable.length === 0,
+    )
+  })
 
   const mergeFile = computed(() => {
     const session = mergeSession.value
@@ -226,6 +238,27 @@ export function useMergeFlow(host: MergeFlowHost) {
       () => source.previewMerge(repo.id, branch),
       (error) => setDialogProblem(errorMessage(error)),
     )
+  }
+
+  /** Stashes uncommitted changes that are blocking the previewed merge, then re-previews it in place. */
+  async function stashForMerge(): Promise<void> {
+    const branch = mergeDialog.value?.branch
+    if (!branch || !mergeCanStash.value) return
+    await host.runOperation('stash', 'Stashing changes…', async (repo) => {
+      try {
+        await host.refreshFinished()
+        const { message } = await source.createStash(repo.id, {
+          message: autoStashMessage('merging', branch),
+          includeUntracked: true,
+        })
+        report.info(message)
+      } catch (error) {
+        reportFailedMerge(repo, errorMessage(error))
+        return
+      }
+      await host.reload()
+      if (mergeDialog.value?.branch === branch) await chooseMergeBranch(branch)
+    })
   }
 
   function setDialogProblem(problem: string): void {
@@ -513,6 +546,7 @@ export function useMergeFlow(host: MergeFlowHost) {
     mergePreview,
     mergeChecking,
     mergeBlocked,
+    mergeCanStash,
     mergeSession,
     mergeFile,
     mergeConflictsLeft,
@@ -522,6 +556,7 @@ export function useMergeFlow(host: MergeFlowHost) {
     offerMerge,
     closeMergeDialog,
     chooseMergeBranch,
+    stashForMerge,
     startMerge,
     confirmReplaceMerge,
     cancelReplaceMerge,
