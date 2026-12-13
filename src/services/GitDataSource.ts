@@ -143,14 +143,11 @@ export interface GitDataSource {
    */
   createStash(repoId: string, request: StashRequest): Promise<OperationResult>
   /**
-   * Brings a stash's changes back into the working tree and keeps the stash. If bringing it back conflicts,
-   * the stash stays and `conflicts` lists the conflicted files.
+   * Brings a stash's changes back into the working tree and keeps the stash. Rejects, changing nothing, when they would
+   * conflict with the files as they are now, or overwrite changes or untracked files; the message names the files.
    */
   applyStash(repoId: string, stash: StashRef): Promise<OperationResult>
-  /**
-   * Brings a stash's changes back and removes it from the stack when clean. If bringing it back conflicts,
-   * the stash stays and `conflicts` lists the conflicted files.
-   */
+  /** Brings a stash's changes back as `applyStash` does, then removes the stash; one that is refused stays. */
   popStash(repoId: string, stash: StashRef): Promise<OperationResult>
   /** Permanently deletes one stash from the stack. Refuses if the stash stack shifted since it was listed. */
   dropStash(repoId: string, stash: StashRef): Promise<OperationResult>

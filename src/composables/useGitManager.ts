@@ -898,7 +898,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         branch: request.branch,
         destination,
         leaveCommits: Boolean(request.options.leaveCommits),
-        files: result.files,
+        changed: result.changed,
         untracked: result.untracked,
         conflictsOnReturn: result.conflictsOnReturn,
       }
@@ -1025,7 +1025,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         pendingBlockedChanges.value = {
           kind: 'pull',
           branch: found.blocked.branch,
-          files: found.blocked.files,
+          changed: found.blocked.changed,
           untracked: found.blocked.untracked,
           conflictsOnReturn: found.blocked.conflictsOnReturn,
         }

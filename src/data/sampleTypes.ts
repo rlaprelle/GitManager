@@ -57,8 +57,10 @@ export interface SampleStash {
 
 /** Simulated uncommitted-file blockers for switching, pulling or merging in browser mode. */
 export interface SampleBlockedChanges {
-  files: string[]
-  untracked?: boolean
+  /** Files with uncommitted changes in the way. */
+  changed?: string[]
+  /** Untracked files in the way, which can't come back afterwards. */
+  untracked?: string[]
   /** Files that would conflict when bringing the auto-stash back (`carry`), so that it stays stashed. */
   conflictsOnReturn?: string[]
 }

@@ -392,9 +392,9 @@ export class MockGitDataSource implements GitDataSource {
     const existingPaths = new Set(repo.workingTree.map((change) => change.path))
     const overlappingChanges = incoming.filter((change) => existingPaths.has(change.path))
     if (overlappingChanges.length > 0) {
-      const overlapping = overlappingChanges.map((change) => change.path)
-      const untracked = overlappingChanges.every((change) => change.untracked)
-      throw new Error(overwriteRefusal({ files: overlapping, untracked }, BRINGING_STASH_BACK))
+      const overlapping = (untracked: boolean) =>
+        overlappingChanges.filter((change) => change.untracked === untracked).map((change) => change.path)
+      throw new Error(overwriteRefusal({ changed: overlapping(false), untracked: overlapping(true) }, BRINGING_STASH_BACK))
     }
     repo.workingTree.push(...incoming)
     if (dropAfter) {
@@ -425,7 +425,7 @@ export class MockGitDataSource implements GitDataSource {
     if (blocker?.conflictsOnReturn) stash.conflictFiles = [...blocker.conflictsOnReturn]
     move()
     if (mode === 'keep') return { kind: 'left' }
-    if (blocker?.untracked) return { kind: 'stuck', reason: bringingBackWouldOverwrite(blocker.files) }
+    if (blocker?.untracked) return { kind: 'stuck', reason: bringingBackWouldOverwrite(blocker.untracked) }
     if (blocker?.conflictsOnReturn) return { kind: 'stuck', reason: bringingBackWouldConflict(blocker.conflictsOnReturn) }
     await this.popStash(repoId, { index: 0, hash: stash.hash })
     return { kind: 'back' }
@@ -591,7 +591,7 @@ export class MockGitDataSource implements GitDataSource {
       remoteToTrack = remote
     }
     const candidate = repo.checkoutBlockedBy?.[branch]
-    const blocker = candidate && hasAnyPath(repo.workingTree, candidate.files) ? candidate : undefined
+    const blocker = candidate && isInTheWay(repo.workingTree, candidate) ? candidate : undefined
     if (blocker && !options.stash) {
       return { kind: 'blocked', ...blockedChangesOf(blocker) }
     }
@@ -685,7 +685,7 @@ export class MockGitDataSource implements GitDataSource {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
     const candidate = local.behind > 0 ? repo.pullBlockedBy : undefined
-    const blocker = candidate && hasAnyPath(repo.workingTree, candidate.files) ? candidate : undefined
+    const blocker = candidate && isInTheWay(repo.workingTree, candidate) ? candidate : undefined
     if (blocker && !options.stash) {
       const blocked = blockedChangesOf(blocker)
       return {
@@ -836,8 +836,13 @@ function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFe
 }
 
 /** What a blocked switch or pull answers with, as real git's source does. */
-function blockedChangesOf({ files, untracked, conflictsOnReturn }: SampleBlockedChanges): BlockedChanges {
-  return { files: [...files], untracked: Boolean(untracked), conflictsOnReturn: conflictsOnReturn ? [...conflictsOnReturn] : null }
+function blockedChangesOf({ changed = [], untracked = [], conflictsOnReturn }: SampleBlockedChanges): BlockedChanges {
+  return { changed: [...changed], untracked: [...untracked], conflictsOnReturn: conflictsOnReturn ? [...conflictsOnReturn] : null }
+}
+
+/** Whether any of what `blocker` names is still uncommitted, and so in the way. */
+function isInTheWay(tree: SampleWorkingTreeChange[], { changed = [], untracked = [] }: SampleBlockedChanges): boolean {
+  return hasAnyPath(tree, [...changed, ...untracked])
 }
 
 function hasAnyPath(tree: SampleWorkingTreeChange[], paths: string[]): boolean {

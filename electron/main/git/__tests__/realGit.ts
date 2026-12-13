@@ -188,7 +188,7 @@ export const realGitSubjects: ContractSubjects = {
   },
   inTheWay: async (what) => {
     const folder = await repositoryWithChangesInTheWay(what)
-    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', other: 'other', file: 'shared.txt' }
+    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', other: 'other', file: 'shared.txt', newFile: 'new.txt' }
   },
 }
 
@@ -196,25 +196,31 @@ let blockedRepositories = 0
 
 /**
  * A repository on main with an uncommitted shared.txt; origin/main, which main tracks, and the branch other are both
- * one commit further on, where shared.txt's first line is changed (or where the file is added, when it is untracked here).
+ * one commit further on, where shared.txt's first line is changed (or where the file is added, when it is untracked here),
+ * and new.txt added when there is one here too.
  */
 async function repositoryWithChangesInTheWay(what: InTheWay): Promise<string> {
   const folder = await createScratchRepository(fixtures, `in-the-way-${++blockedRepositories}`)
   const write = (...lines: string[]) => writeFile(join(folder, 'shared.txt'), lines.map((line) => `${line}\n`).join(''))
+  const writeNew = async (text: string) => {
+    if (what === 'editAndUntrackedFile') await writeFile(join(folder, 'new.txt'), text)
+  }
   const commit = (message: string) =>
-    gitInFixture(fixtures, folder, 'add', 'shared.txt').then(() => gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', message))
+    gitInFixture(fixtures, folder, 'add', '.').then(() => gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', message))
   if (what !== 'untrackedFile') {
     await write('1', '2', '3', '4', '5')
     await commit('Share a file')
   }
   const behind = (await gitInFixture(fixtures, folder, 'rev-parse', 'HEAD')).trim()
   await write('theirs', '2', '3', '4', '5')
+  await writeNew('theirs\n')
   await commit('Change the shared file')
   await gitInFixture(fixtures, folder, 'branch', 'other')
   await pushToNewOrigin(folder)
   await gitInFixture(fixtures, folder, 'reset', '--quiet', '--hard', behind)
-  if (what === 'edit') await write('1', '2', '3', '4', 'mine')
+  if (what === 'edit' || what === 'editAndUntrackedFile') await write('1', '2', '3', '4', 'mine')
   else await write('mine', '2', '3', '4', '5')
+  await writeNew('mine\n')
   return folder
 }
 

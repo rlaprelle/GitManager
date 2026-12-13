@@ -222,17 +222,25 @@ function overwriteRefusalIn(stderr: string, command: string, doing: string): str
   return overwritten && overwriteRefusal(overwritten, doing)
 }
 
-/** The files git's refusal lists, or null when its output is no such refusal. */
+/**
+ * The files git's refusal lists, or null when its output is no such refusal. Git gives each kind of file in the way a
+ * heading of its own, and one refusal may hold them all.
+ */
 export function overwrittenFiles(stderr: string, command: string): OverwrittenFiles | null {
   const lines = stderr.split(/\r?\n/)
-  const heading = lines.findIndex((line) => line.endsWith(`would be overwritten by ${command}:`))
-  if (heading === -1) return null
-  return { files: indentedLinesAfter(lines, heading), untracked: lines[heading]!.includes('untracked working tree files') }
+  const changed = indentedLinesAfter(lines, `local changes to the following files would be overwritten by ${command}:`)
+  const untracked = indentedLinesAfter(lines, `untracked working tree files would be overwritten by ${command}:`)
+  // Folders that are a file on the other side: git names the folder, not what is in it, and not the command.
+  const folders = indentedLinesAfter(lines, 'Updating the following directories would lose untracked files in them:')
+  if (changed.length + untracked.length + folders.length === 0) return null
+  return { changed, untracked: [...untracked, ...folders.map((folder) => `${folder}/`)] }
 }
 
-/** The tab-indented lines straight after `heading`, without the tab. */
-function indentedLinesAfter(lines: string[], heading: number): string[] {
-  const after = lines.slice(heading + 1)
+/** The tab-indented lines straight after the one that ends with `heading`, without the tab; none without that line. */
+function indentedLinesAfter(lines: string[], heading: string): string[] {
+  const at = lines.findIndex((line) => line.endsWith(heading))
+  if (at === -1) return []
+  const after = lines.slice(at + 1)
   const end = after.findIndex((line) => !line.startsWith(TAB))
   return after.slice(0, end === -1 ? after.length : end).map((line) => line.slice(TAB.length))
 }

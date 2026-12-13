@@ -191,7 +191,7 @@ async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean)
   const untracked = (await stashUntrackedFiles(folder, entry.hash)).map((file) => file.path)
   // Git writes the stash's tracked edits even when something is where an untracked file goes, so look first.
   const { inTheWay, newFolders } = await lookWhereFilesGo(folder, untracked)
-  if (inTheWay.length > 0) throw new StashWouldOverwrite({ files: inTheWay, untracked: true })
+  if (inTheWay.length > 0) throw new StashWouldOverwrite({ changed: [], untracked: inTheWay })
   const settled = await settleStash(folder, entry.hash)
   if (settled.kind === 'conflicts') throw new StashWouldConflict(entry, settled.files)
 
@@ -306,7 +306,7 @@ async function bringBack(folder: string, { hash }: StashRef): Promise<StashedCha
 }
 
 function whyNotBack(error: unknown): string {
-  if (error instanceof StashWouldOverwrite) return bringingBackWouldOverwrite(error.overwritten.files)
+  if (error instanceof StashWouldOverwrite) return bringingBackWouldOverwrite([...error.overwritten.changed, ...error.overwritten.untracked])
   if (error instanceof StashWouldConflict) return bringingBackWouldConflict(error.files)
   return errorMessage(error)
 }

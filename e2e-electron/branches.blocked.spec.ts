@@ -64,19 +64,23 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await expect(sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(1)
   })
 
-  test('offers only to leave an untracked file in a stash, since it can’t come back where the branch has one', async () => {
+  test('offers only to leave changes in a stash when an untracked file among them can’t come back where the branch has one', async () => {
     const repo = await createScratchRepository(fixtures, 'e2e-blocked-untracked')
-    await commitInFixture(fixtures, repo, 'README.md', 'hello\n', 'Base')
+    await commitInFixture(fixtures, repo, 'notes.txt', 'one\ntwo\nthree\nfour\n', 'Base')
     await gitInFixture(fixtures, repo, 'checkout', '-b', 'other')
     await commitInFixture(fixtures, repo, 'draft.txt', 'theirs\n', 'Add draft')
+    await commitInFixture(fixtures, repo, 'notes.txt', 'ONE\ntwo\nthree\nfour\n', 'Edit notes')
     await gitInFixture(fixtures, repo, 'checkout', 'main')
     await writeFile(join(repo, 'draft.txt'), 'mine\n')
+    // This edit alone could come back: git names it first, and the untracked file after it.
+    await writeFile(join(repo, 'notes.txt'), 'one\ntwo\nthree\nFOUR\n')
 
     await launch([{ id: 'untracked', path: repo }])
     await branchRow('other').click()
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     const dialog = window.getByRole('dialog', { name: 'Stash changes before switching to other?' })
-    await expect(dialog).toContainText('draft.txt')
+    await expect(dialog.getByTestId('blocked-files')).toContainText(['notes.txt', 'draft.txt'])
+    await expect(dialog).not.toContainText('can come back')
     await expect(dialog.getByTestId('blocked-stash-carry')).toHaveCount(0)
     await dialog.getByRole('button', { name: 'Stash and switch' }).click()
     await expect(dialog).toBeHidden()

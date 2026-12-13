@@ -373,8 +373,8 @@ const storefrontWeb: SampleRepository = {
     { name: 'origin/main', tipHash: '92d0f6c', isDefault: true },
   ],
   checkoutBlockedBy: {
-    'release/1.8': { files: ['src/cart/CartDrawer.tsx', 'src/styles/theme.css'] },
-    'feature/cart-redesign': { files: ['src/cart/CartDrawer.tsx'], conflictsOnReturn: ['src/cart/CartDrawer.tsx'] },
+    'release/1.8': { changed: ['src/cart/CartDrawer.tsx', 'src/styles/theme.css'] },
+    'feature/cart-redesign': { changed: ['src/cart/CartDrawer.tsx'], conflictsOnReturn: ['src/cart/CartDrawer.tsx'] },
   },
   mergeBlockedBy: {
     develop: ['src/cart/CartDrawer.tsx'],

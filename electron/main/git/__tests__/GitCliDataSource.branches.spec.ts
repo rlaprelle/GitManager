@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitCliDataSource } from '../GitCliDataSource'
 import { cloneOriginInFixture, commitInFixture, fixtureGit, gitInFixture, originOf } from './fixtures'
@@ -108,6 +108,21 @@ describe('GitCliDataSource checking out branches', () => {
       message: 'Switched to feature/local; the repository’s post-checkout hook failed: lint: command not found',
     })
     expect(await headOf(folder)).toBe('feature/local')
+  })
+
+  // Git doesn't name the file here, only the folder, under a heading of its own.
+  it('says an untracked file is in the way when the branch has a file where its folder is, and can stash it and switch', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', 'docs-file')
+    await commitInFixture(fixtures, folder, 'docs', 'a file now\n', 'Make docs a file')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+    await mkdir(join(folder, 'docs'))
+    await writeFile(join(folder, 'docs', 'draft.txt'), 'mine\n')
+
+    expect(await source.checkout('repo', { local: 'docs-file' })).toMatchObject({ kind: 'blocked', changed: [], untracked: ['docs/'] })
+    expect(await source.checkout('repo', { local: 'docs-file' }, { stash: 'keep' })).toMatchObject({ kind: 'switched' })
+    expect(await readFile(join(folder, 'docs'), 'utf8')).toBe('a file now\n')
+    expect(await fixtureGit(folder, 'show', 'stash@{0}^3:docs/draft.txt')).toBe('mine\n')
   })
 })
 

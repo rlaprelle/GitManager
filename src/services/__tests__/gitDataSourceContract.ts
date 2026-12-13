@@ -123,6 +123,8 @@ export type InTheWay =
   | 'conflictingEdit'
   /** A file git doesn't know, where the other side has one of its own. */
   | 'untrackedFile'
+  /** The edit that fits, and beside it a file git doesn't know (`newFile`). */
+  | 'editAndUntrackedFile'
 
 /**
  * A repository for the rules about uncommitted changes in the way: a fresh one per call, with no stash. `file` is in
@@ -135,6 +137,8 @@ export interface InTheWaySubject {
   branch: string
   other: string
   file: string
+  /** The other file in the way of both, for 'editAndUntrackedFile'. */
+  newFile: string
 }
 
 export interface StagingOptions {
@@ -984,8 +988,8 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       attempt: async ({ source, repoId, other }: InTheWaySubject, stash?: StashMode) => {
         const result = await source.checkout(repoId, { local: other }, stash && { stash })
         if (result.kind === 'blocked') {
-          const { files, untracked, conflictsOnReturn } = result
-          return { blocked: { files, untracked, conflictsOnReturn } }
+          const { changed, untracked, conflictsOnReturn } = result
+          return { blocked: { changed, untracked, conflictsOnReturn } }
         }
         if (result.kind === 'confirm') throw new Error('Nothing is left behind by this switch')
         return { message: result.message, stashKept: result.stashKept }
@@ -1007,11 +1011,16 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       stashes: (await source.getStashes(repoId)).length,
     })
 
-    it('names the files in the way, and whether git knows them, changing nothing', async () => {
-      for (const [what, untracked] of [['edit', false], ['untrackedFile', true]] as const) {
+    it('names the files in the way, those git doesn’t know apart, changing nothing', async () => {
+      const expected = {
+        edit: ({ file }: InTheWaySubject) => ({ changed: [file], untracked: [] }),
+        untrackedFile: ({ file }: InTheWaySubject) => ({ changed: [], untracked: [file] }),
+        editAndUntrackedFile: ({ file, newFile }: InTheWaySubject) => ({ changed: [file], untracked: [newFile] }),
+      }
+      for (const what of ['edit', 'untrackedFile', 'editAndUntrackedFile'] as const) {
         const subject = await createSubject(what)
         const before = await stateOf(subject)
-        expect(await attempt(subject)).toMatchObject({ blocked: { files: [subject.file], untracked, conflictsOnReturn: null } })
+        expect(await attempt(subject), what).toMatchObject({ blocked: { ...expected[what](subject), conflictsOnReturn: null } })
         expect(await stateOf(subject)).toEqual(before)
       }
     })
@@ -1020,7 +1029,7 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       const subject = await createSubject('conflictingEdit')
       const before = await stateOf(subject)
       expect(await attempt(subject)).toMatchObject({
-        blocked: { files: [subject.file], untracked: false, conflictsOnReturn: [subject.file] },
+        blocked: { changed: [subject.file], untracked: [], conflictsOnReturn: [subject.file] },
       })
       expect(await stateOf(subject)).toEqual(before)
     })
@@ -1056,12 +1065,14 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
     })
 
     it('goes ahead and keeps the stash when an untracked file can’t come back, rather than say it failed', async () => {
-      const subject = await createSubject('untrackedFile')
-      expect(await attempt(subject, 'carry')).toMatchObject({
-        message: `${done(subject)}, but your changes are still in a stash: bringing them back would overwrite ${subject.file}`,
-        stashKept: true,
-      })
-      expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
+      for (const [what, file] of [['untrackedFile', 'file'], ['editAndUntrackedFile', 'newFile']] as const) {
+        const subject = await createSubject(what)
+        expect(await attempt(subject, 'carry')).toMatchObject({
+          message: `${done(subject)}, but your changes are still in a stash: bringing them back would overwrite ${subject[file]}`,
+          stashKept: true,
+        })
+        expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
+      }
     })
   })
 }

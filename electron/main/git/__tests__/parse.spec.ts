@@ -6,6 +6,7 @@ import {
   checkoutRefusal,
   deletedTipIn,
   mergeOverwriteRefusal,
+  overwrittenFiles,
   parseBranches,
   parseCommitDetails,
   parseCommitLog,
@@ -230,6 +231,24 @@ describe('checkoutRefusal', () => {
     )
     expect(checkoutRefusal(untracked('a', 'b'), 'other')).toBe(
       'untracked files a and b would be overwritten by switching to other. Move or remove them first.',
+    )
+  })
+
+  // Where the branch has a file, the folder of that name would go, with what git doesn't know in it.
+  const folders = (...names: string[]) =>
+    ['error: Updating the following directories would lose untracked files in them:', ...names.map((name) => `\t${name}`), '', 'Aborting', ''].join('\n')
+
+  it('names a folder that would go with the untracked files in it', () => {
+    expect(checkoutRefusal(folders('docs'), 'other')).toBe(
+      'untracked files in docs/ would be overwritten by switching to other. Move or remove them first.',
+    )
+  })
+
+  it('names everything in the way when git lists changed files, untracked ones and folders', () => {
+    const refusal = changed('a.txt') + untracked('new.txt') + folders('docs')
+    expect(overwrittenFiles(refusal, 'checkout')).toEqual({ changed: ['a.txt'], untracked: ['new.txt', 'docs/'] })
+    expect(checkoutRefusal(refusal, 'other')).toBe(
+      'your changes to a.txt, and untracked files new.txt and docs/, would be overwritten by switching to other. Commit or stash them first.',
     )
   })
 

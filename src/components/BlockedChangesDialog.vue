@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PendingBlockedChanges } from '@/composables/useGitManager'
 import type { StashMode } from '@/types/git'
+import { severalFiles } from '@/lib/overwrite'
 import { bringingBackWouldConflict } from '@/lib/stash'
 import GmIcon from './GmIcon.vue'
 
@@ -48,15 +49,20 @@ const title = computed(() => {
 })
 
 const verb = computed(() => (props.pending?.kind === 'pull' ? 'pull' : 'switch'))
+/** What is in the way, the changes and the untracked files each under a line of their own. */
 const inTheWay = computed(() => {
-  if (!props.pending?.untracked) return 'uncommitted changes in'
-  return props.pending.files.length === 1 ? 'an untracked file' : 'untracked files'
+  if (!props.pending) return []
+  const { changed, untracked } = props.pending
+  return [
+    { what: 'uncommitted changes in', files: changed },
+    { what: severalFiles(untracked) ? 'untracked files' : 'an untracked file', files: untracked },
+  ].filter(({ files }) => files.length > 0)
 })
 
 /** Why the changes couldn't come back afterwards, which is then not offered; null when they can. */
 const whyNotBack = computed(() => {
   if (!props.pending) return null
-  if (props.pending.untracked) return 'an untracked file can’t come back where there is now another of its name'
+  if (props.pending.untracked.length > 0) return 'an untracked file can’t go back where there is now something else'
   return props.pending.conflictsOnReturn && bringingBackWouldConflict(props.pending.conflictsOnReturn)
 })
 
@@ -84,22 +90,20 @@ const MAIN_BUTTON =
             {{ title }}
           </h2>
           <template v-if="pending">
-            <p class="m-0 leading-[1.5] text-gm-soft">
-              <template v-if="pending.kind === 'checkout'">
-                Switching to <span class="font-mono text-gm-text">{{ pending.destination }}</span> would overwrite
-                {{ inTheWay }}:
-              </template>
-              <template v-else>
-                Pulling <span class="font-mono text-gm-text">{{ pending.branch }}</span> would overwrite
-                {{ inTheWay }}:
-              </template>
-            </p>
-            <ul class="m-0 list-disc pl-4 font-mono text-[12px] text-gm-text">
-              <li v-for="file in pending.files.slice(0, MAX_SHOWN)" :key="file" class="break-all">{{ file }}</li>
-              <li v-if="pending.files.length > MAX_SHOWN" class="font-sans text-gm-muted">
-                and {{ pending.files.length - MAX_SHOWN }} more
-              </li>
-            </ul>
+            <div v-for="({ what, files }, index) in inTheWay" :key="what" data-testid="blocked-files" class="flex flex-col gap-2">
+              <p class="m-0 leading-[1.5] text-gm-soft">
+                <template v-if="index > 0">It would also overwrite</template>
+                <template v-else-if="pending.kind === 'checkout'">
+                  Switching to <span class="font-mono text-gm-text">{{ pending.destination }}</span> would overwrite</template>
+                <template v-else>
+                  Pulling <span class="font-mono text-gm-text">{{ pending.branch }}</span> would overwrite</template>
+                {{ what }}:
+              </p>
+              <ul class="m-0 list-disc pl-4 font-mono text-[12px] text-gm-text">
+                <li v-for="file in files.slice(0, MAX_SHOWN)" :key="file" class="break-all">{{ file }}</li>
+                <li v-if="files.length > MAX_SHOWN" class="font-sans text-gm-muted">and {{ files.length - MAX_SHOWN }} more</li>
+              </ul>
+            </div>
             <p class="m-0 text-[12px] leading-[1.5] text-gm-muted">
               <template v-if="whyNotBack">Your changes will stay in the stash: {{ whyNotBack }}.</template>
               <template v-else>Your changes can come back afterwards without conflicts.</template>

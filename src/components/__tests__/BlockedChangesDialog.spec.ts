@@ -22,18 +22,19 @@ const CHECKOUT_PENDING: PendingBlockedChanges = {
   branch: 'release/1.8',
   destination: 'release/1.8',
   leaveCommits: false,
-  files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'],
-  untracked: false,
+  changed: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'],
+  untracked: [],
   conflictsOnReturn: null,
 }
 
 const PULL_PENDING: PendingBlockedChanges = {
   kind: 'pull',
   branch: 'main',
-  files: ['notes.txt'],
-  untracked: true,
+  changed: ['notes.txt'],
+  untracked: [],
   conflictsOnReturn: null,
 }
+const UNTRACKED = { changed: [], untracked: ['draft.txt'] }
 
 const open = (pending: PendingBlockedChanges | null, running = false) =>
   mount(BlockedChangesDialog, { props: { pending, running } })
@@ -61,23 +62,37 @@ describe('BlockedChangesDialog', () => {
   })
 
   it('speaks of pulling when a pull is what is blocked', () => {
-    const wrapper = open({ ...PULL_PENDING, untracked: false })
+    const wrapper = open(PULL_PENDING)
     expect(wrapper.get('h2').text()).toBe('Stash changes before pulling main?')
     expect(wrapper.text()).toContain('Pulling main would overwrite uncommitted changes in:')
     expect(buttons(wrapper)).toContain('Stash, pull, and bring back')
   })
 
   it('doesn’t offer to bring an untracked file back, which git couldn’t do, and says why', async () => {
-    const pull = open(PULL_PENDING)
+    const pull = open({ ...PULL_PENDING, ...UNTRACKED })
     expect(pull.text()).toContain('Pulling main would overwrite an untracked file:')
+    expect(pull.text()).not.toContain('uncommitted changes in')
     expect(buttons(pull)).toEqual(['Cancel', 'Stash and pull'])
-    expect(pull.text()).toContain('Your changes will stay in the stash: an untracked file can’t come back where there is now another of its name.')
+    expect(pull.text()).toContain('Your changes will stay in the stash: an untracked file can’t go back where there is now something else.')
     await pull.get('[data-testid="blocked-stash-keep"]').trigger('click')
     expect(pull.emitted('choose')).toEqual([['keep']])
 
-    const checkout = open({ ...CHECKOUT_PENDING, untracked: true })
+    const checkout = open({ ...CHECKOUT_PENDING, changed: [], untracked: ['draft.txt', 'ideas.txt'] })
     expect(checkout.text()).toContain('Switching to release/1.8 would overwrite untracked files:')
     expect(buttons(checkout)).toEqual(['Cancel', 'Stash and switch'])
+
+    // A folder there is more than one file.
+    expect(open({ ...PULL_PENDING, changed: [], untracked: ['docs/'] }).text()).toContain('Pulling main would overwrite untracked files:')
+  })
+
+  it('names changes and an untracked file apart when both are in the way, and doesn’t promise that they can come back', () => {
+    const wrapper = open({ ...CHECKOUT_PENDING, changed: ['a.ts'], untracked: ['draft.txt'] })
+    expect(wrapper.findAll('[data-testid="blocked-files"]').map((group) => group.text().replace(/\s+/g, ' '))).toEqual([
+      'Switching to release/1.8 would overwrite uncommitted changes in: a.ts',
+      'It would also overwrite an untracked file: draft.txt',
+    ])
+    expect(wrapper.text()).not.toContain('can come back afterwards')
+    expect(buttons(wrapper)).toEqual(['Cancel', 'Stash and switch'])
   })
 
   it('doesn’t offer to bring back changes that would conflict, and says in which files', async () => {
@@ -89,7 +104,7 @@ describe('BlockedChangesDialog', () => {
     expect(checkout.emitted('choose')).toEqual([['keep']])
 
     // Git can find a conflict it puts in no file.
-    const pull = open({ ...PULL_PENDING, untracked: false, conflictsOnReturn: [] })
+    const pull = open({ ...PULL_PENDING, conflictsOnReturn: [] })
     expect(buttons(pull)).toEqual(['Cancel', 'Stash and pull'])
     expect(pull.text()).toContain('bringing them back would conflict with the files there.')
   })

@@ -79,21 +79,24 @@ describeGitDataSourceContract('MockGitDataSource', {
   // storefront-web's develop with one change, in the way of main and of the commit origin/develop has.
   inTheWay: async (what) => {
     const file = 'src/cart/CartDrawer.tsx'
+    const newFile = 'src/cart/draft.ts'
     const repo = structuredClone(sampleRepositories.find((candidate) => candidate.id === 'storefront')!)
     const develop = repo.localBranches.find((branch) => branch.name === 'develop')!
     Object.assign(develop, { ahead: 0, behind: 1 })
     const change = repo.workingTree.find((candidate) => candidate.path === file)!
     const untracked = { status: 'A', untracked: true, staged: 'none', stagedHalf: null, unstagedHalf: { status: 'A' } } as const
     repo.workingTree = [what === 'untrackedFile' ? { ...change, ...untracked } : change]
+    if (what === 'editAndUntrackedFile') repo.workingTree.push({ ...change, ...untracked, path: newFile })
     repo.stashes = []
     const blocker = {
-      files: [file],
-      ...(what === 'untrackedFile' && { untracked: true }),
-      ...(what === 'conflictingEdit' && { conflictsOnReturn: [file] }),
-    }
+      untrackedFile: { untracked: [file] },
+      editAndUntrackedFile: { changed: [file], untracked: [newFile] },
+      edit: { changed: [file] },
+      conflictingEdit: { changed: [file], conflictsOnReturn: [file] },
+    }[what]
     repo.checkoutBlockedBy = { main: blocker }
     repo.pullBlockedBy = blocker
-    return { source: new MockGitDataSource([repo]), repoId: 'storefront', branch: 'develop', other: 'main', file }
+    return { source: new MockGitDataSource([repo]), repoId: 'storefront', branch: 'develop', other: 'main', file, newFile }
   },
 })
 

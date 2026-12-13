@@ -195,7 +195,7 @@ describe('GitCliDataSource talking to a remote', () => {
 
     expect(await source.pull('repo', 'main')).toEqual({
       message: 'your changes to README.md would be overwritten by pulling origin/main. Commit or stash them first.',
-      blocked: { files: ['README.md'], untracked: false, conflictsOnReturn: ['README.md'] },
+      blocked: { changed: ['README.md'], untracked: [], conflictsOnReturn: ['README.md'] },
     })
   })
 
@@ -206,7 +206,7 @@ describe('GitCliDataSource talking to a remote', () => {
     await gitInFixture(fixtures, folder, 'config', 'merge.autoStash', 'true')
     await writeFile(join(folder, 'README.md'), 'mine\n')
 
-    expect(await source.pull('repo', 'main')).toMatchObject({ blocked: { files: ['README.md'] } })
+    expect(await source.pull('repo', 'main')).toMatchObject({ blocked: { changed: ['README.md'] } })
     expect(await readFile(join(folder, 'README.md'), 'utf8')).toBe('mine\n')
     expect(await source.getStashes('repo')).toEqual([])
   })

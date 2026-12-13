@@ -17,6 +17,16 @@ export type SettledStash =
   /** The files it would conflict in; none when git finds a conflict that is in no one file. */
   { kind: 'conflicts'; files: string[] } | { kind: 'settled'; hash: string }
 
+/** A stash merged onto a commit's files, in memory. */
+interface StashMerge {
+  /** Those files, as a commit on the one the stash was made on. */
+  now: string
+  /** The merged files; they hold conflict markers when there are conflicts. */
+  tree: string
+  /** The files that conflict, none when git finds a conflict that is in no one file; null when nothing does. */
+  conflicts: string[] | null
+}
+
 /** Whoever the user is, or isn't yet: nobody sees these commits, and git can't make one without a name. */
 const IDENTITY = {
   GIT_AUTHOR_NAME: 'Git Manager',
@@ -27,7 +37,14 @@ const IDENTITY = {
 
 /** Works out bringing the stash `hash` back onto what is in the index now. Changes no file, branch or stash. */
 export async function settleStash(folder: string, hash: string): Promise<SettledStash> {
-  return settleOnto(folder, hash, (await runGit(folder, ['write-tree'])).trim())
+  const tree = (await runGit(folder, ['write-tree'])).trim()
+  const { now, tree: merged, conflicts } = await mergeOnto(folder, hash, tree)
+  if (conflicts !== null) return { kind: 'conflicts', files: conflicts }
+  const staged = await mergeTree(folder, now, `${hash}^2`)
+  // What was staged may conflict though the whole doesn't: it then comes back, not staged.
+  const index = await commitOf(folder, staged.clean ? staged.tree : tree, [now])
+  const untracked = await runGit(folder, ['rev-parse', '--quiet', '--verify', `${hash}^3^{commit}`], { okExitCodes: [1] })
+  return { kind: 'settled', hash: await commitOf(folder, merged, [now, index, ...untracked.split('\n').filter(Boolean)]) }
 }
 
 /**
@@ -39,21 +56,15 @@ export async function conflictsCarryingTo(folder: string, target: string): Promi
   // A stash of the changes as they are, on no list and with the changes left alone; empty when there are none.
   const stash = (await runGit(folder, ['stash', 'create']).catch(() => '')).trim()
   if (!stash) return null
-  const settled = await settleOnto(folder, stash, `${target}^{tree}`)
-  return settled.kind === 'conflicts' ? settled.files : null
+  return (await mergeOnto(folder, stash, `${target}^{tree}`)).conflicts
 }
 
-/** `tree` is the files to bring the stash back onto. */
-async function settleOnto(folder: string, hash: string, tree: string): Promise<SettledStash> {
+/** Merges the stash onto these files, in memory. */
+async function mergeOnto(folder: string, hash: string, tree: string): Promise<StashMerge> {
   // Made a child of the commit the stash was made on, so that git finds that as what the two sides started from.
   const now = await commitOf(folder, tree, [`${hash}^1`])
   const merged = await mergeTree(folder, now, hash)
-  if (!merged.clean) return { kind: 'conflicts', files: [...new Set(merged.stages.map((stage) => stage.path))] }
-  const staged = await mergeTree(folder, now, `${hash}^2`)
-  // What was staged may conflict though the whole doesn't: it then comes back, not staged.
-  const index = await commitOf(folder, staged.clean ? staged.tree : tree, [now])
-  const untracked = await runGit(folder, ['rev-parse', '--quiet', '--verify', `${hash}^3^{commit}`], { okExitCodes: [1] })
-  return { kind: 'settled', hash: await commitOf(folder, merged.tree, [now, index, ...untracked.split('\n').filter(Boolean)]) }
+  return { now, tree: merged.tree, conflicts: merged.clean ? null : [...new Set(merged.stages.map((stage) => stage.path))] }
 }
 
 /** A commit on no branch, which git clears away in time. */

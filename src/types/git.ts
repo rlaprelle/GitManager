@@ -209,10 +209,12 @@ export interface HistoryPage {
 /** Whether to bring auto-stashed changes back after switching/pulling (`carry`) or leave them stashed (`keep`). */
 export type StashMode = 'carry' | 'keep'
 
-/** Files whose uncommitted changes prevented a switch or pull from going ahead. */
+/** What prevented a switch or pull from going ahead. */
 export interface BlockedChanges {
-  files: string[]
-  untracked: boolean
+  /** Files with uncommitted changes that it would overwrite. */
+  changed: string[]
+  /** Untracked files that it would overwrite, so that they couldn't come back afterwards; a name ending in '/' is a folder with some in it. */
+  untracked: string[]
   /**
    * The files the changes would conflict in if they were stashed and brought back afterwards: null when they'd come
    * back cleanly, and none when git finds a conflict that is in no one file.
