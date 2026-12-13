@@ -1334,6 +1334,72 @@ describe('App showing a commit’s details', () => {
       expect(statusText(wrapper)).toBe('Applied stash@{0} (stash kept): Checkout promo code input')
     })
 
+    describe('whose changes conflict', () => {
+      const PROMO_INPUT = 'src/checkout/PromoCodeInput.tsx'
+
+      afterEach(() => localStorage.clear())
+
+      /** storefront-web with two stashes, each of which clashes in one line. */
+      async function withConflictingStashes() {
+        const repositories = structuredClone(sampleRepositories)
+        const storefront = repositories.find((repo) => repo.id === 'storefront')!
+        const [stash] = storefront.stashes!
+        stash!.onReturn = { conflicts: [{ path: PROMO_INPUT, base: 'a\nb\nc\n', ours: 'a\nours\nc\n', theirs: 'a\ntheirs\nc\n' }] }
+        storefront.stashes!.push({ ...structuredClone(stash!), hash: '9'.repeat(40), message: 'Older' })
+        return { storefront, wrapper: await onStorefront({ source: new MockGitDataSource(repositories, 0) }) }
+      }
+
+      async function resolvePop(wrapper: Wrapper, index = 0) {
+        await stashRows(wrapper)[index]!.trigger('click')
+        await flushPromises()
+        await press(wrapper, 'stash-pop')
+        await openDialog(wrapper)!.get('form').trigger('submit')
+        await flushPromises()
+      }
+
+      it('asks, resolves them where a merge’s are, and brings them back', async () => {
+        const { wrapper } = await withConflictingStashes()
+        await resolvePop(wrapper)
+        const resolver = wrapper.get('[data-testid="merge-resolver"]')
+        expect(resolver.get('h2').text()).toBe('Bringing back Checkout promo code input onto develop')
+        await resolver.get('[aria-label="Bring in theirs for conflict 1"]').trigger('click')
+        await buttonByText(wrapper, 'Pop stash').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="merge-resolver"]').exists()).toBe(false)
+        expect(statusText(wrapper)).toBe('Applied and removed stash@{0}: Checkout promo code input')
+        expect(stashRows(wrapper)).toHaveLength(1)
+      })
+
+      it('can be left stashed, after asking in words about the stash', async () => {
+        const { wrapper } = await withConflictingStashes()
+        await resolvePop(wrapper)
+        await wrapper.get('[aria-label="Bring in theirs for conflict 1"]').trigger('click')
+        await buttonByText(wrapper, 'Leave stashed').trigger('click')
+        expect(openDialog(wrapper)!.get('h2').text()).toBe('Leave these changes stashed?')
+        expect(openDialog(wrapper)!.text()).toContain('Your files haven’t changed, and the stash is still there.')
+        await answer(wrapper, 'Drop my choices')
+        expect(wrapper.find('[data-testid="merge-resolver"]').exists()).toBe(false)
+        expect(stashRows(wrapper)).toHaveLength(2)
+      })
+
+      it('asks before another stash’s choices are replaced', async () => {
+        const { storefront, wrapper } = await withConflictingStashes()
+        await resolvePop(wrapper)
+        // Another branch is checked out in a terminal, so those choices wait.
+        wrapper.unmount()
+        storefront.currentBranch = 'main'
+        const repositories = [storefront, ...structuredClone(sampleRepositories).filter((repo) => repo.id !== 'storefront')]
+        const again = await onStorefront({ source: new MockGitDataSource(repositories, 0) })
+        await resolvePop(again, 1)
+        const question = again.findAll('dialog').find((dialog) => dialog.text().includes('Replace your saved choices?'))!
+        expect((question.element as HTMLDialogElement).open).toBe(true)
+        expect(question.text()).toContain('The choices you made for the stash “Checkout promo code input” will be dropped. The stash itself is kept.')
+        await question.findAll('button').find((button) => button.text() === 'Replace it')!.trigger('click')
+        await flushPromises()
+        expect(again.get('[data-testid="merge-resolver"] h2').text()).toBe('Bringing back Older onto main')
+      })
+    })
+
     it('asks before deleting a stash', async () => {
       const wrapper = await onStorefront()
       await stashRows(wrapper)[0]!.trigger('click')

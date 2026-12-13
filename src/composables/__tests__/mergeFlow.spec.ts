@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
-import { MERGE_NOT_SAVED, MOVED_SINCE } from '@/lib/merge'
+import { MOVED_SINCE } from '@/lib/merge'
 import { conflictsIn, resultText } from '@/lib/mergeChunks'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -28,6 +28,12 @@ async function loaded(source: GitDataSource = new MockGitDataSource()) {
 }
 
 type Manager = Awaited<ReturnType<typeof loaded>>
+
+/** The merge in the resolver; null when there is none, or a stash is in it. */
+function mergeOnScreen(gm: Manager) {
+  const session = gm.mergeSession.value
+  return session?.kind === 'merge' ? session : null
+}
 
 /** What has been raised for the user to dismiss, without the ids. */
 const raised = (gm: Manager) => gm.toasts.value.map(({ kind, message, context }) => ({ kind, message, context }))
@@ -491,7 +497,7 @@ describe('a merge left unfinished', () => {
     before.selectMergeFile('pom.xml')
 
     const after = await loaded(source())
-    expect(after.mergeSession.value?.request.branch).toBe('main')
+    expect(mergeOnScreen(after)?.request.branch).toBe('main')
     expect(after.mergeFile.value?.path).toBe('pom.xml')
     expect(after.mergeConflictsLeft.value).toBe(2)
     expect(after.status.value).toBe('Continuing your merge of main into feature/stock-reservations · Nothing on disk has changed yet')
@@ -546,7 +552,7 @@ describe('a merge left unfinished', () => {
     yml.theirs = yml.theirs.replace('include: health,info', 'include: health,prometheus')
 
     const after = await loaded(source())
-    expect(after.mergeSession.value?.request.theirs).toBe('bb00001')
+    expect(mergeOnScreen(after)?.request.theirs).toBe('bb00001')
     expect(after.status.value).toContain('1 file needs another look')
     expect(raised(after)).toEqual([{ kind: 'notice', message: after.status.value, ...HERE }])
     expect(after.mergeConflictsLeft.value).toBe(2)
@@ -625,7 +631,7 @@ describe('a merge left unfinished', () => {
     expect(storage.has(KEY)).toBe(true)
 
     await after.checkoutBranch('feature/stock-reservations')
-    expect(after.mergeSession.value?.request.branch).toBe('main')
+    expect(mergeOnScreen(after)?.request.branch).toBe('main')
     expect(after.mergeConflictsLeft.value).toBe(2)
     // It is no longer waiting, so that is no longer said.
     expect(after.toasts.value).toEqual([])
@@ -818,7 +824,7 @@ describe('a merge left unfinished', () => {
     expect(merged).toBe(false)
     expect(gm.status.value).toBe(elsewhere)
     expect(raised(gm)).toEqual([{ kind: 'warning', message: elsewhere, ...HERE }])
-    expect(gm.mergeSession.value?.request.into).toBe('feature/stock-reservations')
+    expect(mergeOnScreen(gm)?.request.into).toBe('feature/stock-reservations')
     expect(gm.mergeConflictsLeft.value).toBe(0)
     expect(storage.has(KEY)).toBe(true)
   })
@@ -853,7 +859,7 @@ describe('a merge left unfinished', () => {
     inventory.commits.unshift({ hash: 'bb00002', message: 'More', author: 'A', date: new Date().toISOString(), refs: [], parents: [main.tipHash], files: [] })
     main.tipHash = 'bb00002'
     await gm.completeMerge()
-    expect(gm.mergeSession.value?.request.theirs).toBe('bb00002')
+    expect(mergeOnScreen(gm)?.request.theirs).toBe('bb00002')
     expect(gm.mergeConflictsLeft.value).toBe(0)
     expect(gm.status.value).toContain('0 files need another look')
   })
@@ -861,7 +867,7 @@ describe('a merge left unfinished', () => {
 
 describe('starting a merge while another is saved and waiting', () => {
   const KEY = mergeDraftKey('inventory')
-  const WAITING = { branch: 'main', into: 'feature/stock-reservations' }
+  const WAITING = { kind: 'merge', branch: 'main', into: 'feature/stock-reservations' }
 
   /**
    * A merge of main into the feature branch, half resolved. Then main is checked out outside the
@@ -894,11 +900,11 @@ describe('starting a merge while another is saved and waiting', () => {
     const { gm, saved } = await withMergeWaiting()
     await picked(gm, 'feature/stock-reservations')
     await gm.startMerge()
-    expect(gm.mergeReplacePending.value).toBe(true)
+    expect(gm.replacePending.value).toEqual(WAITING)
     expect(gm.mergeSession.value).toBeNull()
 
     gm.cancelReplaceMerge()
-    expect(gm.mergeReplacePending.value).toBe(false)
+    expect(gm.replacePending.value).toBeNull()
     expect(gm.mergeDialog.value).toMatchObject({ branch: 'feature/stock-reservations', waiting: WAITING })
     expect(gm.mergeSession.value).toBeNull()
     expect(storage.get(KEY)).toBe(saved)
@@ -909,9 +915,9 @@ describe('starting a merge while another is saved and waiting', () => {
     await picked(gm, 'feature/stock-reservations')
     await gm.startMerge()
     await gm.confirmReplaceMerge()
-    expect(gm.mergeReplacePending.value).toBe(false)
+    expect(gm.replacePending.value).toBeNull()
     expect(gm.mergeDialog.value).toBeNull()
-    expect(gm.mergeSession.value?.request).toMatchObject({ branch: 'feature/stock-reservations', into: 'main' })
+    expect(mergeOnScreen(gm)?.request).toMatchObject({ branch: 'feature/stock-reservations', into: 'main' })
     expect(JSON.parse(storage.get(KEY)!).request.branch).toBe('feature/stock-reservations')
   })
 
@@ -920,7 +926,7 @@ describe('starting a merge while another is saved and waiting', () => {
     await picked(gm, 'origin/feature/stock-reservations')
     expect(gm.mergePreview.value).toMatchObject({ outcome: 'merge-commit', conflicts: [] })
     await gm.startMerge()
-    expect(gm.mergeReplacePending.value).toBe(false)
+    expect(gm.replacePending.value).toBeNull()
     expect(gm.mergeDialog.value).toBeNull()
     expect(gm.status.value).toBe('Merged origin/feature/stock-reservations into main (1 commit)')
     expect(storage.get(KEY)).toBe(saved)
@@ -964,12 +970,13 @@ describe('starting a merge while another is saved and waiting', () => {
     held.letThrough('previewMerge')
     gm.closeMergeDialog()
     await settle()
-    expect(gm.mergeSession.value?.request.branch).toBe('main')
+    expect(mergeOnScreen(gm)?.request.branch).toBe('main')
   })
 })
 
 describe('a merge that can’t be saved', () => {
   const KEY = mergeDraftKey('inventory')
+  const MERGE_NOT_SAVED = 'This merge couldn’t be saved, so closing the app would lose it. Complete or discard it before you close.'
 
   /** The tests' storage, but taking only the first `room` saves: the rest are refused, as when its quota is full. */
   function fillingStorage(room: number): DraftStorage {
@@ -1135,7 +1142,7 @@ describe('a Pull that can’t fast-forward', () => {
     failing = false
     await gm.pull()
 
-    expect(gm.mergeSession.value?.request.branch).toBe('main')
+    expect(mergeOnScreen(gm)?.request.branch).toBe('main')
     expect(gm.mergeDialog.value).toBeNull()
   })
 

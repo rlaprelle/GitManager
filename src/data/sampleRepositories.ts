@@ -1,6 +1,6 @@
 import type { ConflictFile, TrackedBranch } from '@/types/git'
 import type { SampleCommit, SampleFileChange, SampleRepository } from './sampleTypes'
-import { storefrontWorkingTree } from './sampleWorkingTree'
+import { CART_DRAWER_ON_REDESIGN, storefrontWorkingTree } from './sampleWorkingTree'
 import {
   checkoutServiceDiff,
   ciCacheDiff,
@@ -380,7 +380,7 @@ const storefrontWeb: SampleRepository = {
   ],
   checkoutBlockedBy: {
     'release/1.8': { changed: ['src/cart/CartDrawer.tsx', 'src/styles/theme.css'] },
-    'feature/cart-redesign': { changed: ['src/cart/CartDrawer.tsx'], conflictsOnReturn: ['src/cart/CartDrawer.tsx'] },
+    'feature/cart-redesign': { changed: ['src/cart/CartDrawer.tsx'], onReturn: { conflicts: [CART_DRAWER_ON_REDESIGN] } },
   },
   mergeBlockedBy: {
     develop: ['src/cart/CartDrawer.tsx'],

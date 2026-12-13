@@ -74,4 +74,33 @@ test.describe('stashing changes and bringing them back', () => {
     await expect(status(page)).toContainText('Applied and removed stash@{0}: Checkout promo code input')
     await expect(sidebar(page).getByRole('listbox', { name: 'Stashes' })).toHaveCount(0)
   })
+
+  test('applies a stash that conflicts once its conflicts are resolved, and keeps it', async ({ page }) => {
+    // Set the changes aside on develop, then go where they clash.
+    await sidebar(page).getByRole('button', { name: /^feature\/cart-redesign\b/ }).click()
+    await sidebar(page).getByRole('button', { name: 'Checkout', exact: true }).click()
+    await page.getByTestId('blocked-stash-keep').click()
+    const stashes = sidebar(page).getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')
+    await stashes.first().click()
+    await page.getByTestId('stash-apply').click()
+
+    const question = page.getByRole('dialog', { name: 'Apply stash@{0}?' })
+    await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await expect(question.getByTestId('stash-outcome')).toHaveText('The changes come back uncommitted, and the stash is kept.')
+    await page.keyboard.press('Escape')
+    await expect(question).toBeHidden()
+    await expect(page.getByTestId('merge-resolver')).toHaveCount(0)
+
+    await page.getByTestId('stash-apply').click()
+    await question.getByRole('button', { name: 'Resolve conflicts…' }).click()
+    const resolver = page.getByTestId('merge-resolver')
+    await expect(resolver.getByTestId('merge-label-ours')).toContainText('feature/cart-redesign, as your files are now')
+    await expect(resolver.getByTestId('merge-label-theirs')).toContainText('your stashed changes')
+    await resolver.getByRole('button', { name: 'Bring in theirs for conflict 1' }).click()
+    await resolver.getByRole('button', { name: 'Bring in theirs for conflict 2' }).click()
+    await page.getByRole('button', { name: 'Apply stash' }).click()
+    await expect(resolver).toBeHidden()
+    await expect(status(page)).toContainText('Applied stash@{0} (stash kept)')
+    await expect(stashes).toHaveCount(2)
+  })
 })

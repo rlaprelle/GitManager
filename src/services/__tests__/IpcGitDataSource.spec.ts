@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { reactive } from 'vue'
 import type { GitBridge } from '@/types/bridge'
-import type { CloneProgress, StagingGroup } from '@/types/git'
+import type { CloneProgress, StagingGroup, StashRef } from '@/types/git'
 import { IpcGitDataSource } from '../IpcGitDataSource'
 import { MockGitDataSource } from '../MockGitDataSource'
 
@@ -30,6 +30,8 @@ function recordingBridge() {
     getStashFiles: (...args) => (calls.push(['getStashFiles', ...args]), mock.getStashFiles(...args)),
     getStashFileDiff: (...args) => (calls.push(['getStashFileDiff', ...args]), mock.getStashFileDiff(...args)),
     createStash: (...args) => (calls.push(['createStash', ...args]), mock.createStash(...args)),
+    previewStash: (...args) => (calls.push(['previewStash', ...args]), mock.previewStash(...args)),
+    getStashConflicts: (...args) => (calls.push(['getStashConflicts', ...args]), mock.getStashConflicts(...args)),
     applyStash: (...args) => (calls.push(['applyStash', ...args]), mock.applyStash(...args)),
     popStash: (...args) => (calls.push(['popStash', ...args]), mock.popStash(...args)),
     dropStash: (...args) => (calls.push(['dropStash', ...args]), mock.dropStash(...args)),
@@ -192,6 +194,29 @@ describe('IpcGitDataSource staging and committing', () => {
     await source.applyStash('storefront', newest)
     await source.dropStash('storefront', newest)
     await source.popStash('storefront', reactive({ index: 0, hash: before[0]!.hash }))
+    expect(() => structuredClone(calls)).not.toThrow()
+  })
+
+  it('previews a stash that conflicts, reads its files, and sends what they were resolved to as plain copies', async () => {
+    const { bridge, calls } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    // Its changes to the cart drawer clash with what this branch did to it.
+    await source.checkout('storefront', { local: 'feature/cart-redesign' }, { stash: 'keep' })
+    const { index, hash } = (await source.getStashes('storefront'))[0]!
+    const stash = reactive({ index, hash })
+    const { onto, conflicts } = await source.previewStash('storefront', stash)
+    const files = await source.getStashConflicts('storefront', stash, onto)
+    expect(files.map((file) => file.path)).toEqual(conflicts)
+    const resolved = { onto, files: [{ path: conflicts[0]!, text: 'settled\n' }] }
+    await source.applyStash('storefront', stash, reactive(structuredClone(resolved)))
+    await source.discard('storefront', (await source.getWorkingTreeFiles('storefront')).filter((change) => change.kind !== 'submodule').map((change) => change.path))
+    await source.popStash('storefront', stash, reactive(structuredClone(resolved)))
+    expect(calls.filter(([name]) => /Stash(Conflicts)?$/.test(name as string))).toEqual([
+      ['previewStash', 'storefront', { index, hash }],
+      ['getStashConflicts', 'storefront', { index, hash }, onto],
+      ['applyStash', 'storefront', { index, hash }, resolved],
+      ['popStash', 'storefront', { index, hash }, resolved],
+    ])
     expect(() => structuredClone(calls)).not.toThrow()
   })
 })

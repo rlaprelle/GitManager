@@ -7,7 +7,7 @@ const props = defineProps<{
   chunk: ConflictChunk
   /** Its number in the file, from 1. */
   number: number
-  /** The checked-out branch and the branch being merged in. */
+  /** What each side is called: the checked-out branch and the branch merged in, or the stash. */
   oursName: string
   theirsName: string
   /** The edit box is open. */
@@ -166,7 +166,7 @@ function onInput(): void {
 
     <div class="flex flex-col gap-[3px]" data-testid="merge-base">
       <template v-if="chunk.base.length === 0">
-        <span class="text-[11px] text-gm-muted">Before either branch changed it: nothing. Both added lines here.</span>
+        <span class="text-[11px] text-gm-muted">Before either side changed it: nothing. Both added lines here.</span>
       </template>
       <button
         v-else-if="baseFolded"
@@ -177,7 +177,7 @@ function onInput(): void {
         Show what it was before ({{ chunk.base.length }} lines)
       </button>
       <template v-else>
-        <span class="text-[11px] text-gm-muted">Before either branch changed it</span>
+        <span class="text-[11px] text-gm-muted">Before either side changed it</span>
         <code class="flex flex-col rounded bg-gm-code px-1.5 py-px font-mono text-[12px] leading-5 text-gm-code-text">
           <span v-for="(line, index) in chunk.base" :key="index" class="min-h-5 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ lineText(line) }}</span>
         </code>

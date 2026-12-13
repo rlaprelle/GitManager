@@ -195,7 +195,7 @@ describe('GitCliDataSource talking to a remote', () => {
 
     expect(await source.pull('repo', 'main')).toEqual({
       message: 'your changes to README.md would be overwritten by pulling origin/main. Commit or stash them first.',
-      blocked: { changed: ['README.md'], untracked: [], conflictsOnReturn: ['README.md'] },
+      blocked: { changed: ['README.md'], untracked: [], onReturn: { conflicts: ['README.md'], unresolvable: [], unsurePlaces: [] } },
     })
   })
 

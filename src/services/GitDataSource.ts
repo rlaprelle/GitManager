@@ -32,8 +32,10 @@ import type {
   RunRequest,
   StagingGroup,
   StashEntry,
+  StashPreview,
   StashRef,
   StashRequest,
+  StashResolutions,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
@@ -143,12 +145,25 @@ export interface GitDataSource {
    */
   createStash(repoId: string, request: StashRequest): Promise<OperationResult>
   /**
-   * Brings a stash's changes back into the working tree and keeps the stash. Rejects, changing nothing, when they would
-   * conflict with the files as they are now, or overwrite changes or untracked files; the message names the files.
+   * What bringing a stash back onto the files as they are now would do: the conflicts, where files whose folder has
+   * moved would go, and what is in the way. Changes nothing. Refuses while an operation is unfinished, or if the stash
+   * stack shifted.
    */
-  applyStash(repoId: string, stash: StashRef): Promise<OperationResult>
+  previewStash(repoId: string, stash: StashRef): Promise<StashPreview>
+  /**
+   * The three versions of each file in `previewStash`'s `conflicts`: `ours` is the file as it is now, `theirs` the
+   * stash's. Rejects when the files have changed since the preview (`onto`).
+   */
+  getStashConflicts(repoId: string, stash: StashRef, onto: string): Promise<ConflictFile[]>
+  /**
+   * Brings a stash's changes back into the working tree, uncommitted, and keeps the stash. When they conflict with the
+   * files as they are now, `resolved` has the text for each conflicted file, which comes back not staged. Rejects,
+   * changing nothing, a conflict left unresolved or the app can't resolve, files that have changed since `resolved` was
+   * worked out, and changes or untracked files it would overwrite; the message names the files.
+   */
+  applyStash(repoId: string, stash: StashRef, resolved?: StashResolutions): Promise<OperationResult>
   /** Brings a stash's changes back as `applyStash` does, then removes the stash; one that is refused stays. */
-  popStash(repoId: string, stash: StashRef): Promise<OperationResult>
+  popStash(repoId: string, stash: StashRef, resolved?: StashResolutions): Promise<OperationResult>
   /** Permanently deletes one stash from the stack. Refuses if the stash stack shifted since it was listed. */
   dropStash(repoId: string, stash: StashRef): Promise<OperationResult>
   /** Whether git knows the name and email to commit with, and what its config has for them. */

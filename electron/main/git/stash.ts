@@ -1,4 +1,5 @@
-import { lstat, rm, rmdir } from 'node:fs/promises'
+import { lstat, readdir, rm, rmdir } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { type OverwrittenFiles, overwriteRefusal } from '../../../src/lib/overwrite'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
@@ -8,6 +9,7 @@ import {
   NO_COMMIT_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
+  STASH_MOVED_SINCE,
   type StashedChanges,
   bringingBackWouldConflict,
   bringingBackWouldOverwrite,
@@ -19,15 +21,27 @@ import {
   stashDroppedMessage,
   stashPoppedMessage,
   stashRefName,
+  stashRefusal,
   stashWouldConflict,
   unfinishedStashReason,
 } from '../../../src/lib/stash'
-import type { FileChange, Hunk, OperationResult, StashEntry, StashMode, StashRef, StashRequest } from '../../../src/types/git'
+import type {
+  ConflictFile,
+  FileChange,
+  Hunk,
+  OperationResult,
+  StashEntry,
+  StashMode,
+  StashPreview,
+  StashRef,
+  StashRequest,
+  StashResolutions,
+} from '../../../src/types/git'
 import { insideRepoPath } from './discard'
-import { checkedOutBranch, unfinishedOperation } from './merge'
+import { checkedOutBranch, parseTreeChanges, unfinishedOperation } from './merge'
 import { overwrittenFiles, parseNameStatus } from './parse'
 import { GitError, runGit } from './runGit'
-import { settleStash } from './settledStash'
+import { type StashPlan, planStash, settleStash, stashConflictFiles } from './settledStash'
 import { readWorkingTree } from './workingTree'
 
 // Stashing uncommitted changes and bringing them back, using git's own stash stack (`refs/stash`).
@@ -166,37 +180,102 @@ export class StashWouldOverwrite extends GitError {
   }
 }
 
-/** Bringing a stash back would conflict in these files. Nothing was changed. */
+/** Bringing a stash back would conflict, and the conflicts weren't resolved. Nothing was changed. */
 class StashWouldConflict extends GitError {
   constructor(
-    entry: StashEntry,
-    readonly files: string[],
+    readonly entry: StashEntry,
+    readonly preview: StashPreview,
   ) {
-    super(stashWouldConflict(entry, files))
+    super(stashRefusal(entry, preview) ?? stashWouldConflict(entry, preview.conflicts))
   }
 }
 
-/**
- * Brings a stash back into the working tree, what was staged as staged when that fits; drops it afterwards only when
- * `dropAfter` is true. A refusal changes nothing, and a stash that would conflict is refused: no conflict marker is
- * ever written into a file.
- */
-export async function applyStashEntry(folder: string, ref: StashRef, dropAfter: boolean): Promise<OperationResult> {
-  return applyEntry(folder, await verifiedStash(folder, ref), dropAfter)
+/** Everything a preview of a stash and bringing it back both need, worked out the same way for each. */
+interface StashReturnPlan {
+  plan: StashPlan
+  preview: StashPreview
+  /** The stash's untracked files, and the folders git will make for them, each before those inside it. */
+  untracked: string[]
+  newFolders: string[]
 }
 
-async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean): Promise<OperationResult> {
+/** What bringing the stash back would do. Changes nothing. */
+export async function previewStash(folder: string, ref: StashRef): Promise<StashPreview> {
+  return (await planReturn(folder, await verifiedStash(folder, ref))).preview
+}
+
+/** The three versions of each file the user can resolve, refused if the files have changed since the preview. */
+export async function stashConflicts(folder: string, ref: StashRef, onto: string): Promise<ConflictFile[]> {
+  const { plan } = await planReturn(folder, await verifiedStash(folder, ref))
+  if (plan.onto !== onto) throw new GitError(STASH_MOVED_SINCE)
+  return stashConflictFiles(folder, plan)
+}
+
+async function planReturn(folder: string, entry: StashEntry): Promise<StashReturnPlan> {
   const unfinished = await unfinishedOperation(folder)
   if (unfinished !== null) throw new GitError(unfinishedStashReason(unfinished))
   const untracked = (await stashUntrackedFiles(folder, entry.hash)).map((file) => file.path)
   // Git writes the stash's tracked edits even when something is where an untracked file goes, so look first.
-  const { inTheWay, newFolders } = await lookWhereFilesGo(folder, untracked)
-  if (inTheWay.length > 0) throw new StashWouldOverwrite({ changed: [], untracked: inTheWay })
-  const settled = await settleStash(folder, entry.hash)
-  if (settled.kind === 'conflicts') throw new StashWouldConflict(entry, settled.files)
+  const [{ inTheWay, newFolders }, plan] = await Promise.all([lookWhereFilesGo(folder, untracked), planStash(folder, entry.hash)])
+  const tracked = await trackedFilesInTheWay(folder, plan)
+  const blockedBy = { changed: tracked.changed, untracked: [...tracked.untracked, ...inTheWay] }
+  return { plan, preview: { ...plan.comesTo, onto: plan.onto, blockedBy }, untracked, newFolders }
+}
+
+/**
+ * What the stash's tracked files would overwrite: files with changes not staged (one deleted but not staged is simply
+ * put back), and files git has no copy of where it adds one, ignored ones included, which git would overwrite without
+ * a word. Known beforehand, so that nobody resolves conflicts only to be refused. Git looks again when the stash is
+ * applied, and what else it finds (a folder where a file goes) is its to say.
+ */
+async function trackedFilesInTheWay(folder: string, { onto, merged }: StashPlan): Promise<OverwrittenFiles> {
+  const [diff, working] = await Promise.all([
+    runGit(folder, ['diff-tree', '-r', '-z', '--no-renames', onto, merged.tree]),
+    readWorkingTree(folder),
+  ])
+  const changes = parseTreeChanges(diff).filter((change) => !change.submodule)
+  const paths = new Set(changes.map((change) => change.path))
+  const changed = working.filter(({ path, untracked, unstagedHalf }) => paths.has(path) && !untracked && unstagedHalf && unstagedHalf.status !== 'D')
+  const added = changes.filter((change) => change.added).map((change) => change.path)
+  const onDisk = await Promise.all(added.map((path) => isOnDisk(folder, path)))
+  return { changed: changed.map((change) => change.path), untracked: added.filter((_, index) => onDisk[index]) }
+}
+
+/**
+ * Whether a file is there under exactly this name. On Windows and macOS a file is found by its name in any capitals:
+ * when the stash changed only those, what is there is the file itself, and not in its way.
+ */
+async function isOnDisk(folder: string, path: string): Promise<boolean> {
+  const place = insideRepoPath(folder, path)
+  const entries = await readdir(dirname(place), { withFileTypes: true }).catch(() => [])
+  return entries.some((entry) => entry.name === basename(place) && !entry.isDirectory())
+}
+
+/**
+ * Brings a stash back into the working tree, what was staged as staged when that fits; drops it afterwards only when
+ * `dropAfter` is true. A stash that conflicts needs the user's text for each file (`resolved`), and is refused without,
+ * or when the files have changed since that text was chosen. A refusal changes nothing, and no conflict marker is ever
+ * written into a file.
+ */
+export async function applyStashEntry(
+  folder: string,
+  ref: StashRef,
+  dropAfter: boolean,
+  resolved?: StashResolutions,
+): Promise<OperationResult> {
+  return applyEntry(folder, await verifiedStash(folder, ref), dropAfter, resolved)
+}
+
+async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean, resolved?: StashResolutions): Promise<OperationResult> {
+  const { plan, preview, untracked, newFolders } = await planReturn(folder, entry)
+  if (resolved && resolved.onto !== plan.onto) throw new GitError(STASH_MOVED_SINCE)
+  const { blockedBy } = preview
+  if (blockedBy.changed.length > 0 || blockedBy.untracked.length > 0) throw new StashWouldOverwrite(blockedBy)
+  if (preview.unresolvable.length > 0 || (preview.conflicts.length > 0 && !resolved)) throw new StashWouldConflict(entry, preview)
+  const settled = await settleStash(folder, entry.hash, plan, resolved?.files ?? [])
 
   try {
-    await applyKeepingStaged(folder, settled.hash)
+    await applyKeepingStaged(folder, settled)
   } catch (error) {
     // Git writes the stash's untracked files even when it refuses the tracked ones. None was there before (see above).
     for (const path of untracked) await rm(insideRepoPath(folder, path), { force: true })
@@ -301,12 +380,17 @@ async function bringBack(folder: string, { hash }: StashRef): Promise<StashedCha
     await applyEntry(folder, entry, true)
     return { kind: 'back' }
   } catch (error) {
-    return { kind: 'stuck', reason: whyNotBack(error) }
+    return stillStashed(error)
   }
 }
 
-function whyNotBack(error: unknown): string {
-  if (error instanceof StashWouldOverwrite) return bringingBackWouldOverwrite([...error.overwritten.changed, ...error.overwritten.untracked])
-  if (error instanceof StashWouldConflict) return bringingBackWouldConflict(error.files)
-  return errorMessage(error)
+/** Why the changes are still in their stash, and whether resolving its conflicts is all it takes to bring them back. */
+function stillStashed(error: unknown): StashedChanges {
+  if (error instanceof StashWouldOverwrite) {
+    return { kind: 'stuck', reason: bringingBackWouldOverwrite([...error.overwritten.changed, ...error.overwritten.untracked]) }
+  }
+  if (!(error instanceof StashWouldConflict)) return { kind: 'stuck', reason: errorMessage(error) }
+  const { entry, preview } = error
+  const reason = bringingBackWouldConflict(preview)
+  return preview.unresolvable.length > 0 ? { kind: 'stuck', reason } : { kind: 'stuck', reason, toResolve: { index: entry.index, hash: entry.hash } }
 }

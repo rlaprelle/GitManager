@@ -10,6 +10,7 @@ import {
   mergedMessage,
   movedForwardMessage,
   placeNotes,
+  resolutionsProblem,
   sharedNameNote,
   unfinishedMessage,
 } from '../merge'
@@ -128,6 +129,18 @@ describe('placeNotes', () => {
     expect(placeNotes([stays('utils/money.ts'), stays('docs/tax.md')])).toEqual([
       'Git couldn’t tell where utils/money.ts and docs/tax.md belong, now that the files around them have moved. They will stay where they are.',
     ])
+  })
+})
+
+describe('resolutionsProblem', () => {
+  const text = (path: string) => ({ path, text: 'settled' })
+
+  it('wants exactly one text for each conflicted file', () => {
+    expect(resolutionsProblem([], [])).toBeNull()
+    expect(resolutionsProblem(['a.ts', 'b.ts'], [text('b.ts'), text('a.ts')])).toBeNull()
+    expect(resolutionsProblem(['a.ts'], [])).toBe('a.ts still has conflicts to resolve')
+    expect(resolutionsProblem(['a.ts', 'b.ts'], [])).toBe('a.ts, b.ts still have conflicts to resolve')
+    expect(resolutionsProblem(['a.ts'], [text('a.ts'), text('c.ts')])).toBe('Not a conflicted file: c.ts')
   })
 })
 

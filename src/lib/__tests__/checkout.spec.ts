@@ -8,6 +8,7 @@ import {
   switchedMessage,
   withHookFailure,
 } from '../checkout'
+import { NOTHING_IN_QUESTION } from '../stash'
 
 describe('switchedMessage', () => {
   it('names the branch', () => {
@@ -36,13 +37,13 @@ describe('autoStashMessage', () => {
 
 describe('blockedElsewhereMessage', () => {
   it('says what was in the way, and where to go on from', () => {
-    expect(blockedElsewhereMessage('storefront-web', { changed: ['a.ts'], untracked: [], conflictsOnReturn: null })).toBe(
+    expect(blockedElsewhereMessage('storefront-web', { changed: ['a.ts'], untracked: [], onReturn: NOTHING_IN_QUESTION })).toBe(
       'Pull didn’t go ahead: it would overwrite your changes to a.ts. Open storefront-web and press Pull again to stash them.',
     )
-    expect(blockedElsewhereMessage('storefront-web', { changed: [], untracked: ['a.ts', 'b.ts'], conflictsOnReturn: null })).toBe(
+    expect(blockedElsewhereMessage('storefront-web', { changed: [], untracked: ['a.ts', 'b.ts'], onReturn: NOTHING_IN_QUESTION })).toBe(
       'Pull didn’t go ahead: it would overwrite your untracked a.ts and b.ts. Open storefront-web and press Pull again to stash them.',
     )
-    expect(blockedElsewhereMessage('storefront-web', { changed: ['a.ts'], untracked: ['b.ts'], conflictsOnReturn: null })).toBe(
+    expect(blockedElsewhereMessage('storefront-web', { changed: ['a.ts'], untracked: ['b.ts'], onReturn: NOTHING_IN_QUESTION })).toBe(
       'Pull didn’t go ahead: it would overwrite your changes to a.ts and your untracked b.ts. Open storefront-web and press Pull again to stash them.',
     )
   })

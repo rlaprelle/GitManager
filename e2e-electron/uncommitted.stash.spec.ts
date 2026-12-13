@@ -1,8 +1,8 @@
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { commitInFixture, createScratchRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
-import { diffViewer, fixtures, launch, sidebar, status, useDesktopApp, window } from './support/desktopApp'
+import { diffViewer, fixtures, launch, relaunch, sidebar, status, useDesktopApp, window } from './support/desktopApp'
 
 // Acceptance pass for the desktop app: stashing tracked and untracked changes, viewing stashes, Apply/Pop/Drop,
 // conflict handling, and picking up terminal-created stashes on refresh.
@@ -81,23 +81,120 @@ test.describe('stashing changes in real git', () => {
     await expect(sidebar().getByRole('listbox', { name: 'Stashes' })).toHaveCount(0)
   })
 
-  test('refuses to pop a stash that would conflict, names the files, and leaves them as they were', async () => {
-    const repo = await createScratchRepository(fixtures, 'e2e-stash-conflict')
+  /** A repository whose one stash edits a line of notes.txt that has changed since, and adds plan.txt. */
+  async function conflictingStash(name: string): Promise<string> {
+    const repo = await createScratchRepository(fixtures, name)
+    await commitInFixture(fixtures, repo, 'notes.txt', 'top\nbase\nend\n', 'Base')
+    await writeFile(join(repo, 'notes.txt'), 'top\nstashed change\nend\n')
+    await writeFile(join(repo, 'plan.txt'), 'from the stash\n')
+    await gitInFixture(fixtures, repo, 'add', 'plan.txt')
+    await gitInFixture(fixtures, repo, 'stash', 'push', '-m', 'Conflicting stash')
+    await commitInFixture(fixtures, repo, 'notes.txt', 'top\ncommitted change\nend\n', 'Diverge')
+    return repo
+  }
+
+  const stashRows = () => sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')
+  const resolver = () => window.getByTestId('merge-resolver')
+  const resolverButton = (name: string) => window.getByRole('button', { name, exact: true })
+
+  async function popFirst(): Promise<void> {
+    await stashRows().first().click()
+    await diffViewer().getByTestId('stash-pop').click()
+  }
+
+  test('pops a stash that conflicts once its conflicts are resolved, changing no file before that', async () => {
+    const repo = await conflictingStash('e2e-stash-conflict')
+    await launch([{ id: 'conflict', path: repo }])
+    await popFirst()
+
+    const question = window.getByRole('dialog', { name: 'Pop stash@{0}?' })
+    await expect(question.getByTestId('stash-conflicts')).toContainText('Conflicts in 1 file: notes.txt.')
+    await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await question.getByRole('button', { name: 'Resolve conflicts…' }).click()
+    await expect(resolver().getByRole('heading', { level: 2 })).toHaveText('Bringing back Conflicting stash onto main')
+    await resolverButton('Bring in ours for conflict 1').click()
+    await resolverButton('Bring in theirs for conflict 1').click()
+    const untouched = async () => {
+      expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('top\ncommitted change\nend\n')
+      expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
+    }
+    await untouched()
+
+    // Closing the app in the middle loses nothing, and still changes nothing.
+    await relaunch()
+    await expect(resolver()).toBeVisible()
+    await expect(resolver().getByTestId('merge-left')).toHaveText('All conflicts resolved')
+    await untouched()
+
+    const commit = await gitInFixture(fixtures, repo, 'rev-parse', 'HEAD')
+    await resolverButton('Pop stash').click()
+    await expect(resolver()).toBeHidden()
+    await expect(status()).toContainText('Applied and removed stash@{0}: Conflicting stash')
+    expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('top\ncommitted change\nstashed change\nend\n')
+    // What conflicted isn't staged; what was staged still is. Nothing is committed, and the stash is gone.
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe(' M notes.txt\nA  plan.txt\n')
+    expect(await gitInFixture(fixtures, repo, 'rev-parse', 'HEAD')).toBe(commit)
+    expect(await gitInFixture(fixtures, repo, 'stash', 'list')).toBe('')
+    await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
+  })
+
+  test('leaves the files and the stash as they were when the conflicts are left', async () => {
+    const repo = await conflictingStash('e2e-stash-left')
+    await launch([{ id: 'left', path: repo }])
+    const before = await gitInFixture(fixtures, repo, 'stash', 'list', '--format=%H')
+    await popFirst()
+    await window.getByRole('button', { name: 'Resolve conflicts…' }).click()
+    await resolverButton('Bring in theirs for conflict 1').click()
+    await resolverButton('Leave stashed').click()
+    await window.getByRole('dialog', { name: 'Leave these changes stashed?' }).getByRole('button', { name: 'Drop my choices' }).click()
+    await expect(resolver()).toBeHidden()
+    await expect(status()).toHaveText('Your changes are still in the stash')
+    expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('top\ncommitted change\nend\n')
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
+    expect(await gitInFixture(fixtures, repo, 'stash', 'list', '--format=%H')).toBe(before)
+  })
+
+  test('names a file that can’t be resolved here before anything starts, and changes nothing', async () => {
+    const repo = await createScratchRepository(fixtures, 'e2e-stash-unresolvable')
     await commitInFixture(fixtures, repo, 'notes.txt', 'base\n', 'Base')
     await writeFile(join(repo, 'notes.txt'), 'stashed change\n')
-    await gitInFixture(fixtures, repo, 'stash', 'push', '-m', 'Conflicting stash')
-    await commitInFixture(fixtures, repo, 'notes.txt', 'committed change\n', 'Diverge')
+    await gitInFixture(fixtures, repo, 'stash', 'push', '-m', 'Edits a file since deleted')
+    await gitInFixture(fixtures, repo, 'rm', '--quiet', 'notes.txt')
+    await gitInFixture(fixtures, repo, 'commit', '--quiet', '-m', 'Delete notes')
 
-    await launch([{ id: 'conflict', path: repo }])
-    const stashes = sidebar().getByRole('listbox', { name: 'Stashes' })
-    await stashes.getByTestId('stash-row').first().click()
-    await diffViewer().getByTestId('stash-pop').click()
-
+    await launch([{ id: 'unresolvable', path: repo }])
+    await popFirst()
     const failure = window.getByTestId('toasts').locator('[data-kind="failure"]')
-    await expect(failure).toContainText('back would conflict in notes.txt. Nothing was changed, and the stash is still there.')
-    await expect(stashes.getByTestId('stash-row')).toHaveCount(1)
-    await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
-    expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('committed change\n')
+    await expect(failure).toContainText('back would conflict in notes.txt, which can’t be resolved here')
+    await expect(failure).toContainText('Nothing was changed, and the stash is still there.')
+    await expect(stashRows()).toHaveCount(1)
+    await expect(resolver()).toHaveCount(0)
     expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
+  })
+
+  test('says where a stash’s new files will go when their folder has moved, and brings them back there', async () => {
+    const repo = await createScratchRepository(fixtures, 'e2e-stash-moved')
+    await mkdir(join(repo, 'utils'))
+    for (const name of ['round', 'sum', 'trim']) await writeFile(join(repo, `utils/${name}.ts`), `export const name = '${name}'\n`)
+    await commitInFixture(fixtures, repo, 'README.md', '# Helpers\n', 'Add helpers')
+    await gitInFixture(fixtures, repo, 'add', '--all')
+    await gitInFixture(fixtures, repo, 'commit', '--quiet', '--allow-empty', '-m', 'Add utils')
+    await writeFile(join(repo, 'utils/money.ts'), 'export const money = 1\n')
+    await gitInFixture(fixtures, repo, 'add', 'utils/money.ts')
+    await gitInFixture(fixtures, repo, 'stash', 'push', '-m', 'Add money')
+    await gitInFixture(fixtures, repo, 'mv', 'utils', 'lib')
+    await gitInFixture(fixtures, repo, 'commit', '--quiet', '-m', 'Rename utils to lib')
+
+    await launch([{ id: 'moved', path: repo }])
+    await popFirst()
+    const question = window.getByRole('dialog', { name: 'Pop stash@{0}?' })
+    await expect(question.getByTestId('stash-places')).toHaveText('utils/ was moved to lib/, so utils/money.ts will go in lib/ too.')
+    await expect(question.getByTestId('stash-conflicts')).toHaveCount(0)
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
+    await question.getByRole('button', { name: 'Pop stash' }).click()
+    await expect(question).toBeHidden()
+    await expect(status()).toContainText('Applied and removed stash@{0}: Add money')
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('A  lib/money.ts\n')
+    expect(await exists(join(repo, 'utils/money.ts'))).toBe(false)
   })
 })

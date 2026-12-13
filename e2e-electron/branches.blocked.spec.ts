@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { commitInFixture, createScratchRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
+import { cloneOriginInFixture, commitInFixture, createRepositoryWithRemote, createScratchRepository, gitInFixture } from '../electron/main/git/__tests__/fixtures'
 import { branchRow, fixtures, launch, sidebar, status, useDesktopApp, window } from './support/desktopApp'
 
 // Acceptance pass for the desktop app: switching branches, pulling, and merging when uncommitted changes are in the way.
@@ -9,7 +9,7 @@ import { branchRow, fixtures, launch, sidebar, status, useDesktopApp, window } f
 useDesktopApp()
 
 test.describe('switching branches, pulling, and merging with uncommitted changes in the way', () => {
-  test('never leaves a conflicted file: offers only Cancel and a stash when changes would conflict, and to bring them back when not', async () => {
+  test('never leaves a conflicted file: changes that conflict stay stashed until they are resolved, and others are brought back', async () => {
     const repo = await createScratchRepository(fixtures, 'e2e-blocked-checkout')
     await commitInFixture(fixtures, repo, 'shared.txt', 'line 1\nbase\nline 3\nline 4\nline 5\n', 'Base')
     await gitInFixture(fixtures, repo, 'checkout', '-b', 'other')
@@ -24,8 +24,7 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     const dialog = window.getByRole('dialog', { name: 'Stash changes before switching to other?' })
     await expect(dialog).toBeVisible()
-    await expect(dialog).toContainText('bringing them back would conflict in shared.txt')
-    await expect(dialog.getByTestId('blocked-stash-carry')).toHaveCount(0)
+    await expect(dialog.getByTestId('blocked-return')).toContainText('would conflict in shared.txt')
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()
     await expect(window.getByTestId('header-branch')).toHaveText('main')
@@ -42,12 +41,24 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     const onOther = 'line 1\nother branch\nline 3\nline 4\nline 5\n'
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe(onOther)
 
-    // 3. Popping it there is refused, naming the file, and changes nothing.
-    await sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row').click()
-    await window.getByTestId('stash-pop').click()
-    await expect(window.getByTestId('toasts').locator('[data-kind="failure"]')).toContainText('back would conflict in shared.txt')
-    await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
+    // 3. Back on main with the changes again, and this time on to resolving: no file changes until that is done.
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', 'main')
+    await gitInFixture(fixtures, repo, 'stash', 'pop', '--quiet')
+    await window.keyboard.press('F5')
+    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    await branchRow('other').click()
+    await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Stash, switch, and resolve' }).click()
+    const resolver = window.getByTestId('merge-resolver')
+    await expect(resolver).toBeVisible()
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe(onOther)
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
+    await resolver.getByRole('button', { name: 'Bring in theirs for conflict 1' }).click()
+    await window.getByRole('button', { name: 'Pop stash', exact: true }).click()
+    await expect(resolver).toBeHidden()
+    expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe('line 1\nlocal wip\nline 3\nline 4\nline 5\n')
+    expect(await gitInFixture(fixtures, repo, 'stash', 'list')).toBe('')
+    await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
 
     // 4. An edit elsewhere in the file fits main's version, so it can be brought back.
     await writeFile(join(repo, 'shared.txt'), 'line 1\nother branch\nline 3\nline 4\nedited on other\n')
@@ -61,7 +72,31 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe(
       'line 1\nbase\nline 3\nline 4\nedited on other\n',
     )
-    await expect(sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(1)
+    await expect(sidebar().getByRole('listbox', { name: 'Stashes' })).toHaveCount(0)
+  })
+
+  test('pulls with changes that conflict with what it brings, and goes straight on to resolving them', async () => {
+    const repo = await createRepositoryWithRemote(fixtures, 'e2e-pull-resolve')
+    const colleague = await cloneOriginInFixture(fixtures, 'e2e-pull-resolve')
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', 'main')
+    await gitInFixture(fixtures, colleague, 'switch', '--quiet', 'main')
+    await commitInFixture(fixtures, colleague, 'README.md', '# Theirs\n', 'Reword the title')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
+    await writeFile(join(repo, 'README.md'), '# Mine\n')
+
+    await launch([{ id: 'pull-resolve', path: repo }])
+    await window.getByRole('banner').getByRole('button', { name: 'Pull' }).click()
+    const dialog = window.getByRole('dialog', { name: 'Stash changes before pulling main?' })
+    await dialog.getByRole('button', { name: 'Stash, pull, and resolve' }).click()
+    const resolver = window.getByTestId('merge-resolver')
+    await expect(resolver).toBeVisible()
+    expect((await readFile(join(repo, 'README.md'), 'utf8')).trim()).toBe('# Theirs')
+    await resolver.getByRole('button', { name: 'Bring in theirs for conflict 1' }).click()
+    await window.getByRole('button', { name: 'Pop stash', exact: true }).click()
+    await expect(resolver).toBeHidden()
+    expect((await readFile(join(repo, 'README.md'), 'utf8')).trim()).toBe('# Mine')
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe(' M README.md\n')
+    expect(await gitInFixture(fixtures, repo, 'stash', 'list')).toBe('')
   })
 
   test('offers only to leave changes in a stash when an untracked file among them can’t come back where the branch has one', async () => {

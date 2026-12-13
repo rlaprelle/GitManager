@@ -20,6 +20,7 @@ import type {
   StashMode,
   StashRef,
   StashRequest,
+  StashResolutions,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
 import { COMMIT_HASH } from './git/GitCliDataSource'
@@ -78,8 +79,16 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.GetStashFiles, (repoId, stash) => source.getStashFiles(text(repoId), stashRef(stash)))
   handle(IpcChannel.GetStashFileDiff, (repoId, stash, path) => source.getStashFileDiff(text(repoId), stashRef(stash), text(path)))
   handle(IpcChannel.CreateStash, (repoId, request) => source.createStash(text(repoId), stashRequest(request)))
-  handle(IpcChannel.ApplyStash, (repoId, stash) => source.applyStash(text(repoId), stashRef(stash)))
-  handle(IpcChannel.PopStash, (repoId, stash) => source.popStash(text(repoId), stashRef(stash)))
+  handle(IpcChannel.PreviewStash, (repoId, stash) => source.previewStash(text(repoId), stashRef(stash)))
+  handle(IpcChannel.GetStashConflicts, (repoId, stash, onto) =>
+    source.getStashConflicts(text(repoId), stashRef(stash), commitHash(onto)),
+  )
+  handle(IpcChannel.ApplyStash, (repoId, stash, resolved) =>
+    source.applyStash(text(repoId), stashRef(stash), stashResolutions(resolved)),
+  )
+  handle(IpcChannel.PopStash, (repoId, stash, resolved) =>
+    source.popStash(text(repoId), stashRef(stash), stashResolutions(resolved)),
+  )
   handle(IpcChannel.DropStash, (repoId, stash) => source.dropStash(text(repoId), stashRef(stash)))
   handle(IpcChannel.GetCommitIdentity, (repoId) => source.getCommitIdentity(text(repoId)))
   handle(IpcChannel.SetCommitIdentity, (repoId, identity) => source.setCommitIdentity(text(repoId), commitIdentity(identity)))
@@ -313,6 +322,14 @@ function stashRef(value: unknown): StashRef {
   const ref = plainObject(value)
   if (ref === null) throw new Error('Expected a stash: { index, hash }')
   return { index: lineNumber(ref['index']), hash: commitHash(ref['hash']) }
+}
+
+/** What the user resolved a stash's conflicts to; undefined when there was nothing to resolve. */
+function stashResolutions(value: unknown): StashResolutions | undefined {
+  if (value === undefined) return undefined
+  const resolved = plainObject(value)
+  if (resolved === null) throw new Error('Expected a stash’s resolved files: { onto, files }')
+  return { onto: commitHash(resolved['onto']), files: mergeResolutions(resolved['files']) }
 }
 
 function stashRequest(value: unknown): StashRequest {

@@ -20,6 +20,7 @@ import type {
   Repository,
   StashEntry,
   StashMode,
+  StashRef,
   UnfinishedOperation,
 } from '@/types/git'
 import { blockedElsewhereMessage, destinationOf, remotesToCheckOut } from '@/lib/checkout'
@@ -39,11 +40,13 @@ import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
 import { type LatestLoad, latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
+import { useConflictResolver } from './conflictResolver'
 import { useMergeFlow } from './mergeFlow'
 import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
 import { type RowChoice, useStagingFlow } from './stagingFlow'
 import { useStashFlow } from './stashFlow'
+import { useStashReturnFlow } from './stashReturnFlow'
 
 export type DiffMode = 'git' | 'simple'
 
@@ -118,6 +121,13 @@ export type PendingBlockedChanges =
       kind: 'pull'
       branch: string
     } & BlockedChanges)
+
+/** A switch or a pull that went ahead, whose stashed changes conflict where it went, and what the source said. */
+interface LeftStashed {
+  repo: Repository
+  stash: StashRef
+  message: string
+}
 
 /** A checkout the user asked for: what to switch to, the branch as they clicked it, and how. */
 interface CheckoutRequest {
@@ -387,7 +397,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     pendingBlockedChanges.value = null
     deleting.resetDelete()
     resetNewBranchDialog()
-    merging.resetMerge()
+    resetResolving()
     staging.resetStaging()
     stashing.resetStash()
     historyLimit.value = HISTORY_LIMIT
@@ -409,7 +419,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     // Still on the uncommitted changes, they are being read. Otherwise a commit is selected: a branch was picked
     // meanwhile, or the changes had gone before the history came, with no newest commit to open yet.
     const opening = uncommittedSelected.value ? readingUncommitted : openSelection()
-    await Promise.all([opening, merging.resumeSavedMerge(repo)])
+    await Promise.all([opening, resumeSaved(repo)])
   }
 
   /** Empties the panes that show the selected commit, until there is one to read. */
@@ -868,27 +878,32 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   async function runCheckout(request: CheckoutRequest): Promise<void> {
+    const found: { left?: LeftStashed } = {}
     await runOperation('checkout', `Switching to ${request.branch}…`, async (repo) => {
-      const switched = await attempt(() => switchBranch(repo, request), repo)
+      const switched = await attempt(async () => {
+        found.left = await switchBranch(repo, request)
+      }, repo)
       // The changes stashed for it may not have come back.
       if (!switched && request.options.stash) await reload()
     })
+    if (found.left) await returning.resolveAfterMove(found.left.repo, found.left.stash, found.left.message)
   }
 
   /**
    * Asks the source to switch, then reloads what the switch changed. The source decides
    * whether it needs the user's agreement first (`pendingCheckout` for a detached HEAD, or
    * `pendingBlockedChanges` when uncommitted changes would be overwritten). A refresh already
-   * running finishes first, so what it read before the switch can't land after it.
+   * running finishes first, so what it read before the switch can't land after it. Answers with the
+   * changes stashed for it, when they conflict where it went and can be resolved.
    */
-  async function switchBranch(repo: Repository, request: CheckoutRequest): Promise<void> {
+  async function switchBranch(repo: Repository, request: CheckoutRequest): Promise<LeftStashed | undefined> {
     pendingCheckout.value = null
     pendingBlockedChanges.value = null
     await refreshInFlight
     const result = await source.checkout(repo.id, request.target, request.options)
     if (result.kind === 'confirm') {
       askToLeaveCommits(request, result.commitsLeft)
-      return
+      return undefined
     }
     if (result.kind === 'blocked') {
       const destination = destinationOf(request.target, branches.value.remotes)
@@ -900,16 +915,27 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         leaveCommits: Boolean(request.options.leaveCommits),
         changed: result.changed,
         untracked: result.untracked,
-        conflictsOnReturn: result.conflictsOnReturn,
+        onReturn: result.onReturn,
       }
       report.info(`Uncommitted changes are in the way of switching to ${destination}`)
-      return
+      return undefined
     }
     repo.currentBranch = result.branch
     selectedBranch.value = result.branch
-    if (result.stashKept) report.warn(result.message, about(repo))
-    else report.info(result.message)
+    const left = reportMove(repo, result)
     await reload()
+    return left
+  }
+
+  /**
+   * Says what a switch, or an operation on the remote, did. Changes it stashed that conflict where it went are
+   * answered instead: what resolves them says it (`resolveAfterMove`), or warns that they are still stashed.
+   */
+  function reportMove(repo: Repository, { message, stashKept, toResolve }: OperationResult): LeftStashed | undefined {
+    if (toResolve) return { repo, stash: toResolve, message }
+    if (stashKept) report.warn(message, about(repo))
+    else report.info(message)
+    return undefined
   }
 
   function askToLeaveCommits({ target, branch }: CheckoutRequest, commitsLeft: number): void {
@@ -1013,7 +1039,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       diverged?: DivergedPull
       blocked?: { repo: Repository; branch: string } & BlockedChanges
     } = {}
-    await runRemoteOperation('pull', 'Pulling…', async (repo) => {
+    const left = await runRemoteOperation('pull', 'Pulling…', async (repo) => {
       const branch = checkedOutBranch(repo)
       const result = pullOptions === undefined ? await source.pull(repo.id, branch) : await source.pull(repo.id, branch, pullOptions)
       if (result.mergeable) found.diverged = { repo, upstream: result.mergeable, message: result.message }
@@ -1027,13 +1053,14 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
           branch: found.blocked.branch,
           changed: found.blocked.changed,
           untracked: found.blocked.untracked,
-          conflictsOnReturn: found.blocked.conflictsOnReturn,
+          onReturn: found.blocked.onReturn,
         }
       } else {
         report.notice(blockedElsewhereMessage(found.blocked.repo.name, found.blocked), about(found.blocked.repo))
       }
     }
     if (found.diverged && options.canMerge !== false) await offerMergeAfterPull(found.diverged)
+    if (left) await returning.resolveAfterMove(left.repo, left.stash, left.message)
   }
 
   /**
@@ -1058,31 +1085,28 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    *
    * One that can't work here doesn't reach the source: its button stays usable so that pressing it
    * can say why, as the bin of a branch that can't be deleted does.
+   *
+   * Answers with the changes a pull stashed, when they conflict with what it brought and can be resolved.
    */
   async function runRemoteOperation(
     name: keyof RemoteButtons,
     progress: string,
     operation: (repo: Repository) => Promise<OperationResult>,
-  ): Promise<void> {
+  ): Promise<LeftStashed | undefined> {
     const button = remoteButtons.value[name]
     if (!button.available) {
       report.info(button.note)
-      return
+      return undefined
     }
+    const found: { left?: LeftStashed } = {}
     await runOperation(name, progress, async (repo) => {
-      await attempt(() => reportRemoteOperation(repo, operation), repo)
+      await attempt(async () => {
+        await refreshInFlight
+        found.left = reportMove(repo, await operation(repo))
+      }, repo)
       await reload()
     })
-  }
-
-  async function reportRemoteOperation(
-    repo: Repository,
-    operation: (repo: Repository) => Promise<OperationResult>,
-  ): Promise<void> {
-    await refreshInFlight
-    const result = await operation(repo)
-    if (result.stashKept) report.warn(result.message, about(repo))
-    else report.info(result.message)
+    return found.left
   }
 
   /** Runs one repository operation, unless one is running already; `runningOperation` names it until `work` ends. */
@@ -1208,7 +1232,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       report.info((await source.removeRepository(id)).message)
     }, repositoryWithId(id))
     if (!removed) return
-    merging.forgetSavedMerge(id)
+    resolving.control.forgetSaved(id)
     staging.forgetCommitDraft(id)
     repositories.value = repositories.value.filter((repo) => repo.id !== id)
     if (wasOpen) await openFirstRepositoryOrClose()
@@ -1287,8 +1311,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         else await showNewestCommit()
       }
     }
-    // A merge that was waiting may be able to continue now (its branch checked out again, say).
-    await merging.resumeSavedMerge(open, { quietly: true })
+    // What was waiting to be resolved may be able to continue now (its branch checked out again, say).
+    await resumeSaved(open, { quietly: true })
   }
 
   /** Compared files may be working-tree files or branches, which may have changed while the window was away. */
@@ -1425,9 +1449,63 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     for (const area of [branchesLoad, historyLoad, stashesLoad, filesLoad, detailsLoad, diffLoad, compareLoad, unfinishedLoad]) area.clear()
     deleting.resetDelete()
     resetNewBranchDialog()
-    merging.resetMerge()
+    resetResolving()
     stashing.resetStash()
   }
+
+  // ---- resolving conflicts (see conflictResolver.ts) ----
+
+  const resolving = useConflictResolver({ report, repository, operationRunning, drafts: options.mergeDrafts ?? mergeDrafts() })
+  const { session: resolvingSession } = resolving.control
+
+  /** Whether choices saved for this repository may come on screen: it is open, and nothing else is being asked or resolved. */
+  function mayShowSaved(repo: Repository): boolean {
+    const asking = merging.screen.mergeDialog.value !== null || returning.screen.stashReturn.value !== null
+    return repository.value?.id === repo.id && resolvingSession.value === null && !asking
+  }
+
+  /**
+   * Conflicts left half resolved in this repository come back, with the user's choices. Whatever stands in the way for
+   * now leaves them saved: their work is only ever dropped by them, or when there's nothing left it could apply to.
+   * `quietly`: a refresh looking for them, which says nothing if they can't come back yet. A refresh can also finish
+   * after another repository was opened: the branches on screen then say nothing about this one's.
+   */
+  async function resumeSaved(repo: Repository, { quietly = false } = {}): Promise<void> {
+    if (!mayShowSaved(repo)) return
+    const saved = resolving.control.saved(repo.id)
+    if (saved?.kind === 'merge') await merging.resumeMerge(repo, saved, { quietly })
+    if (saved?.kind === 'stash') await returning.resumeStashReturn(repo, saved, { quietly })
+  }
+
+  /** Finishes what is on screen, once every conflict is resolved: only now do files change. */
+  async function completeMerge(): Promise<void> {
+    const session = resolvingSession.value
+    if (!session || resolving.screen.mergeConflictsLeft.value > 0) return
+    if (session.kind === 'merge') await merging.completeMerge(session)
+    else await returning.completeStashReturn(session)
+  }
+
+  function resetResolving(): void {
+    merging.resetMerge()
+    returning.resetStashReturn()
+    resolving.control.reset()
+  }
+
+  // ---- bringing stashes back (see stashReturnFlow.ts) ----
+
+  const returning = useStashReturnFlow({
+    source,
+    report,
+    repository,
+    branches,
+    operationRunning,
+    runOperation,
+    refreshFinished: () => refreshInFlight,
+    reload,
+    resolver: resolving.control,
+    mayShowSaved,
+    resumeSaved,
+  })
 
   // ---- merging (see mergeFlow.ts) ----
 
@@ -1441,7 +1519,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     runOperation,
     refreshFinished: () => refreshInFlight,
     reload,
-    drafts: options.mergeDrafts ?? mergeDrafts(),
+    resolver: resolving.control,
+    mayShowSaved,
+    resumeSaved,
   })
 
   // ---- going to a commit's parent (see parentFlow.ts) ----
@@ -1502,6 +1582,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     runOperation,
     refreshFinished: () => refreshInFlight,
     reload,
+    forgetStash: resolving.control.forgetStash,
   })
 
   // ---- deleting branches (see deleteFlow.ts) ----
@@ -1516,14 +1597,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     refreshFinished: () => refreshInFlight,
     reload,
     savedMergeOf: merging.savedMergeOf,
-    forgetSavedMerge: merging.forgetSavedMerge,
+    forgetSavedMerge: resolving.control.forgetSaved,
   })
 
   return {
-    ...merging,
+    ...merging.screen,
+    ...resolving.screen,
+    completeMerge,
     ...deleting,
     ...staging,
     ...stashing,
+    ...returning.screen,
     ...parents,
     toasts,
     dismissToast,
