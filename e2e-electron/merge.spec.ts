@@ -7,6 +7,7 @@ import {
   createMergeRepository,
   fixtureGit,
   gitInFixture,
+  moveFoldersInFixture,
 } from '../electron/main/git/__tests__/fixtures'
 import { IpcChannel } from '../electron/shared/channels'
 import {
@@ -45,6 +46,23 @@ test.describe('merging a real repository', () => {
     await window.getByRole('banner').getByRole('button', { name: 'Merge…' }).click()
     await mergeDialog().getByLabel('Branch to merge').selectOption(branch)
   }
+
+  test('files whose folder was moved are put where the dialog says they will be', async () => {
+    await moveFoldersInFixture(fixtures, repo)
+    await window.keyboard.press('F5')
+    await expect(window.getByRole('option', { name: /Sort the helpers into folders/ })).toBeVisible()
+    await pickBranch('feature/money')
+    await expect(mergeDialog().getByTestId('merge-conflicts')).toHaveText('No conflicts.')
+    await expect(mergeDialog().getByTestId('merge-places').getByRole('paragraph')).toHaveText([
+      'utils/ was moved to lib/, so utils/money.ts will go in lib/ too.',
+      'Git couldn’t tell where tools/tax.ts belongs, now that the files around it have moved. It will stay where it is.',
+    ])
+    await mergeDialog().getByRole('button', { name: 'Merge', exact: true }).click()
+    await expect(status()).toHaveText('Merged feature/money into main (1 commit)')
+    expect(await onDisk('lib/money.ts')).toBe('export const money = 1\n')
+    expect(await onDisk('tools/tax.ts')).toBe('export const tax = 2\n')
+    expect(await git('status', '--porcelain=v1')).toBe('')
+  })
 
   test('resolving a conflict leaves every file alone until Complete merge', async () => {
     const head = await git('rev-parse', 'HEAD')

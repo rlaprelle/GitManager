@@ -65,6 +65,13 @@ describeGitDataSourceContract('MockGitDataSource', {
         await source.checkout('inventory', { local: 'bugfix/sku-null-check' })
         return 'main'
       },
+      movedFolders: async () => ({
+        branch: 'origin/main',
+        places: [
+          { path: 'docs/stock/counting.md', goesTo: 'docs/inventory/counting.md' },
+          { path: 'scripts/reorder.sql', goesTo: null },
+        ],
+      }),
     }
   },
   // storefront-web has one uncommitted change of each kind, some staged, on develop.

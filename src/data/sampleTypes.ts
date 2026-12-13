@@ -1,4 +1,4 @@
-import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, WorkingTreeChange } from '@/types/git'
+import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, UnsurePlace, WorkingTreeChange } from '@/types/git'
 
 // The sample data is stored whole, the way a design mock-up reads; MockGitDataSource
 // serves it piece by piece through the GitDataSource contract.
@@ -80,6 +80,8 @@ export interface SampleRepository extends Omit<Repository, 'problem' | 'changedF
   commits: SampleCommit[]
   /** The samples store no file contents, so a merge's conflicts are written out, by branch merged in. */
   mergeConflicts?: Record<string, ConflictFile[]>
+  /** The files a merge can't be sure where to put, by branch merged in. */
+  mergeUnsurePlaces?: Record<string, UnsurePlace[]>
   /** Branches whose checkout is blocked by uncommitted changes while `workingTree` is non-empty. */
   checkoutBlockedBy?: Record<string, SampleBlockedChanges>
   /** Uncommitted files blocking a fast-forward pull while `workingTree` is non-empty. */

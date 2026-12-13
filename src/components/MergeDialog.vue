@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { MergeDialogState } from '@/composables/mergeFlow'
-import { mergeSummary } from '@/lib/merge'
+import { mergeSummary, placeNotes } from '@/lib/merge'
 import type { MergePreview } from '@/types/git'
 import GmIcon from './GmIcon.vue'
 
@@ -32,6 +32,7 @@ const emit = defineEmits<{ choose: [branch: string]; merge: []; stash: []; close
 
 const busy = computed(() => props.merging || props.stashing)
 const summary = computed(() => (props.preview && !props.blocked ? mergeSummary(props.preview) : null))
+const places = computed(() => (props.preview && !props.blocked ? placeNotes(props.preview.unsurePlaces) : []))
 const title = computed(() => (props.state?.fromPull && props.state.branch ? `Merge ${props.state.branch} into ${props.into}?` : `Merge into ${props.into}`))
 const canMerge = computed(() => props.preview !== null && props.blocked === null && !props.checking && !busy.value)
 const mergeLabel = computed(() => {
@@ -142,6 +143,14 @@ function onChoose(event: Event): void {
             >
               {{ summary.conflicts }}
             </p>
+            <!-- The merge can go ahead, but it may not put these where the user would. -->
+            <div
+              v-if="places.length > 0"
+              class="mt-1 flex flex-col gap-1.5 rounded-lg bg-gm-warn-bg px-3 py-2 text-[13px] text-gm-warn [overflow-wrap:anywhere]"
+              data-testid="merge-places"
+            >
+              <p v-for="note in places" :key="note" class="m-0">{{ note }}</p>
+            </div>
             <p v-if="state.fromPull" class="m-0">If your team rebases instead, cancel and rebase in a terminal.</p>
           </template>
         </div>

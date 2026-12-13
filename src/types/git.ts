@@ -256,6 +256,14 @@ export type MergeOutcome =
   /** A merge commit is needed, but the user's git (`merge.ff=only`) allows only fast-forwards. */
   | 'fast-forward-only'
 
+/** A file that one branch put in a folder the other has moved: git merges it, but can't be sure where it belongs. */
+export interface UnsurePlace {
+  /** Where its own branch has it. */
+  path: string
+  /** Where the merge puts it, when its folder has one new place; null when git couldn't tell, and it stays at `path`. */
+  goesTo: string | null
+}
+
 export interface MergePreview {
   /** The branch to merge, as the branch list names it ('feature/login', 'origin/main'). */
   branch: string
@@ -271,6 +279,8 @@ export interface MergePreview {
   conflicts: string[]
   /** Clashing files the app can't resolve (deleted on one side, binary, a link): only a terminal merge can. */
   unresolvable: string[]
+  /** Files the user is told the place of before merging; they don't hold the merge up. */
+  unsurePlaces: UnsurePlace[]
   /** Files with uncommitted changes that the merge would change too: the merge waits until they're committed or stashed. */
   blockedBy: string[]
 }

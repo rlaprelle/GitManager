@@ -27,6 +27,7 @@ const preview = (changes: Partial<MergePreview> = {}): MergePreview => ({
   outcome: 'merge-commit',
   conflicts: [],
   unresolvable: [],
+  unsurePlaces: [],
   blockedBy: [],
   ...changes,
 })
@@ -96,6 +97,29 @@ describe('MergeDialog', () => {
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('merge')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('says where files whose folder was moved will go, and can still merge', () => {
+    const unsurePlaces = [
+      { path: 'utils/money.ts', goesTo: 'lib/money.ts' },
+      { path: 'docs/tax.md', goesTo: null },
+    ]
+    const wrapper = mountDialog({ preview: preview({ unsurePlaces }) })
+    expect(wrapper.findAll('[data-testid="merge-places"] p').map((note) => note.text())).toEqual([
+      'utils/ was moved to lib/, so utils/money.ts will go in lib/ too.',
+      'Git couldn’t tell where docs/tax.md belongs, now that the files around it have moved. It will stay where it is.',
+    ])
+    expect(submit(wrapper).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('says nothing about moved folders when there are none, or when the merge can’t go ahead', () => {
+    const ordinary = mountDialog()
+    expect(ordinary.find('[data-testid="merge-places"]').exists()).toBe(false)
+    ordinary.unmount()
+    const refused = mountDialog({ preview: preview({ unsurePlaces: [{ path: 'docs/tax.md', goesTo: null }] }), blocked: 'logo.png can’t be resolved here' })
+    expect(refused.find('[data-testid="merge-places"]').exists()).toBe(false)
+    refused.unmount()
   })
 
   it('names conflicting files and offers to resolve them', () => {

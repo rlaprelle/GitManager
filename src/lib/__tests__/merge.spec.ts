@@ -9,6 +9,7 @@ import {
   mergeSummary,
   mergedMessage,
   movedForwardMessage,
+  placeNotes,
   sharedNameNote,
   unfinishedMessage,
 } from '../merge'
@@ -22,6 +23,7 @@ const preview = (changes: Partial<MergePreview> = {}): MergePreview => ({
   outcome: 'merge-commit',
   conflicts: [],
   unresolvable: [],
+  unsurePlaces: [],
   blockedBy: [],
   ...changes,
 })
@@ -91,10 +93,49 @@ describe('mergeSummary', () => {
   })
 })
 
+describe('placeNotes', () => {
+  it('has nothing to say when git was sure where everything goes', () => {
+    expect(placeNotes([])).toEqual([])
+  })
+
+  it('says which folder a file follows, and where it ends up', () => {
+    expect(placeNotes([{ path: 'utils/money.ts', goesTo: 'lib/money.ts' }])).toEqual([
+      'utils/ was moved to lib/, so utils/money.ts will go in lib/ too.',
+    ])
+    expect(placeNotes([{ path: 'utils/money.ts', goesTo: 'money.ts' }])).toEqual([
+      'utils/ was moved to the top folder, so utils/money.ts will go in the top folder too.',
+    ])
+  })
+
+  it('names the files that follow one folder together, and those of another apart', () => {
+    expect(
+      placeNotes([
+        { path: 'utils/money.ts', goesTo: 'lib/money.ts' },
+        { path: 'docs/tax.md', goesTo: 'guide/tax.md' },
+        { path: 'utils/tax.ts', goesTo: 'lib/tax.ts' },
+      ]),
+    ).toEqual([
+      'utils/ was moved to lib/, so utils/money.ts and utils/tax.ts will go in lib/ too.',
+      'docs/ was moved to guide/, so docs/tax.md will go in guide/ too.',
+    ])
+  })
+
+  it('says which files stay where they are because Git couldn’t tell where they belong', () => {
+    const stays = (path: string) => ({ path, goesTo: null })
+    expect(placeNotes([stays('utils/money.ts')])).toEqual([
+      'Git couldn’t tell where utils/money.ts belongs, now that the files around it have moved. It will stay where it is.',
+    ])
+    expect(placeNotes([stays('utils/money.ts'), stays('docs/tax.md')])).toEqual([
+      'Git couldn’t tell where utils/money.ts and docs/tax.md belong, now that the files around them have moved. They will stay where they are.',
+    ])
+  })
+})
+
 describe('mergeRefusal', () => {
   it('lets an ordinary merge through, conflicts included', () => {
     expect(mergeRefusal(preview({ conflicts: ['a.ts'] }))).toBeNull()
     expect(mergeRefusal(preview({ outcome: 'fast-forward' }))).toBeNull()
+    expect(mergeRefusal(preview({ unsurePlaces: [{ path: 'utils/money.ts', goesTo: null }] }))).toBeNull()
   })
 
   it.each<[string, Partial<MergePreview>, RegExp]>([

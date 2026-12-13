@@ -747,8 +747,9 @@ export class MockGitDataSource implements GitDataSource {
     const oursOnly = [...oursHistory].filter((hash) => !theirsHistory.has(hash)).length
     const outcome: MergeOutcome = commits === 0 ? 'up-to-date' : oursOnly === 0 ? 'fast-forward' : 'merge-commit'
     const conflicts = outcome === 'merge-commit' ? (repo.mergeConflicts?.[branch] ?? []).map((file) => file.path) : []
+    const unsurePlaces = outcome === 'merge-commit' ? structuredClone(repo.mergeUnsurePlaces?.[branch] ?? []) : []
     const blockedBy = (repo.mergeBlockedBy?.[branch] ?? []).filter((path) => repo.workingTree.some((change) => change.path === path))
-    return { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable: [], blockedBy }
+    return { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable: [], unsurePlaces, blockedBy }
   }
 
   async getMergeConflicts(repoId: string, request: MergeRequest): Promise<ConflictFile[]> {

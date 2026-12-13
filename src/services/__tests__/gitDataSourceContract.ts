@@ -41,6 +41,7 @@ import type {
   RunRequest,
   StagingGroup,
   StashMode,
+  UnsurePlace,
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
@@ -95,6 +96,11 @@ export interface MergeSubject {
   upToDate: string
   /** Arranges (if needed) and names a branch the checked-out one can fast-forward to. */
   fastForward(): Promise<string>
+  /**
+   * Arranges (if needed) and names a branch that merges with no conflicts, though it has a file in a folder the
+   * checked-out branch moved and another in a folder it split up.
+   */
+  movedFolders(): Promise<{ branch: string; places: UnsurePlace[] }>
 }
 
 /**
@@ -875,6 +881,20 @@ function describeMergingRules(name: string, createMergeSubject: () => Promise<Me
       const { source, repoId, clean } = subject
       const preview = await source.previewMerge(repoId, clean)
       expect(preview).toMatchObject({ outcome: 'merge-commit', conflicts: [] })
+      await source.merge(repoId, preview, [])
+      expect(await tipOf(subject, preview.into)).not.toBe(preview.ours)
+    })
+
+    it('says where files whose folder was moved will go, and merges them', async () => {
+      const subject = await createMergeSubject()
+      const { source, repoId, clean } = subject
+      expect((await source.previewMerge(repoId, clean)).unsurePlaces).toEqual([])
+      const { branch, places } = await subject.movedFolders()
+      expect(places.map((place) => place.goesTo === null).sort(), 'one that follows its folder and one that stays').toEqual([false, true])
+      const preview = await source.previewMerge(repoId, branch)
+      expect(preview).toMatchObject({ outcome: 'merge-commit', conflicts: [], unresolvable: [] })
+      expect(preview.unsurePlaces).toHaveLength(places.length)
+      expect(preview.unsurePlaces).toEqual(expect.arrayContaining(places))
       await source.merge(repoId, preview, [])
       expect(await tipOf(subject, preview.into)).not.toBe(preview.ours)
     })

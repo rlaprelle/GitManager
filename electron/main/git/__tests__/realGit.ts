@@ -9,6 +9,7 @@ import {
   commitInFixture,
   createFixtures,
   createMergeRepository,
+  moveFoldersInFixture,
   createRepositoryWithRemote,
   createScratchRepository,
   addMovedSubmoduleInFixture,
@@ -175,6 +176,16 @@ export const realGitSubjects: ContractSubjects = {
       clean: 'feature/apart',
       upToDate: 'feature/old',
       fastForward: async () => 'feature/ahead',
+      movedFolders: async () => {
+        await moveFoldersInFixture(fixtures, folder)
+        return {
+          branch: 'feature/money',
+          places: [
+            { path: 'utils/money.ts', goesTo: 'lib/money.ts' },
+            { path: 'tools/tax.ts', goesTo: null },
+          ],
+        }
+      },
     }
   },
   staging: async ({ identity, submodule, movedAndReplaced }) => {
