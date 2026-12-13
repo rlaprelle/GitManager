@@ -206,13 +206,16 @@ describe('bringing a stash back', () => {
     expect(messages(gm)).toEqual([PROMO])
   })
 
-  it('warns, keeping it, when it conflicts', async () => {
+  it('says which files it would conflict in, and changes nothing', async () => {
     const { source } = samples((storefront) => (storefront.stashes![0]!.conflictFiles = ['src/cart/CartDrawer.tsx']))
     const gm = await onStorefront(source)
+    const before = gm.uncommittedRows.value
     await gm.popStash(gm.stashes.value[0]!)
-    const message = 'Bringing back stash@{0} had conflicts in src/cart/CartDrawer.tsx. The stash was kept.'
-    expect(raised(gm)).toEqual([{ kind: 'warning', message, context: 'storefront-web' }])
+    const message =
+      'Failed: bringing stash@{0} back would conflict in src/cart/CartDrawer.tsx. Nothing was changed, and the stash is still there.'
+    expect(raised(gm)).toEqual([{ kind: 'failure', message, context: 'storefront-web' }])
     expect(messages(gm)).toEqual([PROMO])
+    expect(gm.uncommittedRows.value).toEqual(before)
   })
 
   it('says why it couldn’t', async () => {

@@ -358,6 +358,30 @@ async function buildMergeRepository(fixtures: Fixtures, name: string): Promise<s
   return repo
 }
 
+/**
+ * Moves two folders on main, the checked-out branch, after `feature/money` has started adding to them: `utils` becomes
+ * `lib`, where its new utils/money.ts should follow; `tools` is split evenly between `dates` and `strings`, so nothing
+ * says where its new tools/tax.ts belongs.
+ */
+export async function moveFoldersInFixture(fixtures: Fixtures, repo: string): Promise<void> {
+  const files = ['utils/round.ts', 'utils/sum.ts', 'tools/day.ts', 'tools/month.ts', 'tools/trim.ts', 'tools/join.ts']
+  for (const path of files) {
+    await mkdir(join(repo, path, '..'), { recursive: true })
+    await writeFile(join(repo, path), `export const name = '${path}'\n`)
+  }
+  await userGit(fixtures, repo, 'add', '--all')
+  await userGit(fixtures, repo, 'commit', '--quiet', '-m', 'Add utils and tools')
+  await userGit(fixtures, repo, 'switch', '--quiet', '-c', 'feature/money')
+  await writeFile(join(repo, 'utils/money.ts'), 'export const money = 1\n')
+  await commitInFixture(fixtures, repo, 'tools/tax.ts', 'export const tax = 2\n', 'Add money and tax')
+  await userGit(fixtures, repo, 'switch', '--quiet', 'main')
+  for (const folder of ['dates', 'strings']) await mkdir(join(repo, folder))
+  await userGit(fixtures, repo, 'mv', 'utils', 'lib')
+  await userGit(fixtures, repo, 'mv', 'tools/day.ts', 'tools/month.ts', 'dates')
+  await userGit(fixtures, repo, 'mv', 'tools/trim.ts', 'tools/join.ts', 'strings')
+  await userGit(fixtures, repo, 'commit', '--quiet', '-m', 'Sort the helpers into folders')
+}
+
 /** Creates and checks out a branch, as the user would. */
 export async function switchToNewBranchInFixture(fixtures: Fixtures, repo: string, branch: string): Promise<void> {
   await userGit(fixtures, repo, 'switch', '--quiet', '-c', branch)

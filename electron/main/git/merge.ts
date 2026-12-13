@@ -2,12 +2,12 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
-  MERGE_IN_PROGRESS,
   MOVED_SINCE,
   mergeCommitMessage,
   mergeRefusal,
   mergedMessage,
   movedForwardMessage,
+  unfinishedMergeReason,
 } from '../../../src/lib/merge'
 import type {
   BranchLists,
@@ -21,6 +21,7 @@ import type {
 } from '../../../src/types/git'
 import { LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX, branchNamedBy, mergeOverwriteRefusal } from './parse'
 import { GitError, runGit, runGitBytes } from './runGit'
+import { isOnlyUnsurelyPlaced, unsurePlacesIn } from './unsurePlaces'
 
 /*
  * Merging without touching the working tree until the very end, for people who find git's
@@ -58,10 +59,22 @@ interface Stage {
   path: string
 }
 
+/** Something merge-tree said about the merge. */
+export interface MergeMessage {
+  /** What it is about: the file or folder itself, then any others involved. */
+  paths: string[]
+  /** Which message it is ('CONFLICT (contents)', 'Auto-merging'), the same whatever language git speaks. */
+  type: string
+}
+
 /** merge-tree's answer: the merged tree (conflicted files hold conflict markers) and the conflicted files' stages. */
-interface MergedTree {
+export interface MergedTree {
   tree: string
   stages: Stage[]
+  /** Only when something conflicts. */
+  messages: MergeMessage[]
+  /** False with no stages when the conflict is in no one file (a folder each of whose files moved somewhere else). */
+  clean: boolean
 }
 
 /** Everything a preview and a merge both need, worked out the same way for each. */
@@ -114,17 +127,19 @@ async function plannedFor(folder: string, branches: BranchLists, request: MergeR
 async function planMerge(folder: string, branches: BranchLists, branch: string): Promise<MergePlan> {
   const into = await checkedOutBranch(folder)
   if (into === null) throw new GitError('no branch is checked out: check out the branch to merge into first')
-  if ((await unfinishedOperation(folder)) !== null) throw new GitError(MERGE_IN_PROGRESS)
+  const unfinished = await unfinishedOperation(folder)
+  if (unfinished !== null) throw new GitError(unfinishedMergeReason(unfinished))
   const ref = refOf(branches, branch, into)
   const [ours, theirs] = await Promise.all([commitOf(folder, 'HEAD'), commitOf(folder, ref)])
   const commits = await commitCount(folder, `${ours}..${theirs}`)
   const outcome = commits === 0 ? 'up-to-date' : await outcomeOf(folder, ours, theirs)
   const merged = outcome === 'merge-commit' ? await mergeTree(folder, ours, theirs) : null
   const target = merged?.tree ?? (outcome === 'fast-forward' ? theirs : null)
-  const { conflicts, unresolvable } = merged ? await sortConflicts(folder, merged.stages) : { conflicts: [], unresolvable: [] }
+  const { conflicts, unresolvable } = merged ? await sortConflicts(folder, merged) : { conflicts: [], unresolvable: [] }
+  const unsurePlaces = merged ? await unsurePlacesIn(folder, merged) : []
   const blockedBy = target === null ? [] : await filesInTheWay(folder, ours, target)
   return {
-    preview: { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable, blockedBy },
+    preview: { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable, unsurePlaces, blockedBy },
     tree: merged?.tree ?? null,
     stages: merged?.stages ?? [],
   }
@@ -202,27 +217,50 @@ async function mergeFfSetting(folder: string): Promise<'true' | 'false' | 'only'
   return ['false', 'no', 'off', '0'].includes(value) ? 'false' : 'true'
 }
 
-/** `git merge-tree --write-tree`: exits 1 when there are conflicts, which is an answer, not a failure. */
-async function mergeTree(folder: string, ours: string, theirs: string): Promise<MergedTree> {
-  const output = await git(folder, ['merge-tree', '--write-tree', '--no-messages', '-z', ours, theirs], [1])
-  return parseMergeTree(output)
+/** `git merge-tree --write-tree`: exits 1 when there are conflicts, which is an answer (on stdout), not a failure. */
+export async function mergeTree(folder: string, ours: string, theirs: string): Promise<MergedTree> {
+  let clean = true
+  const output = await git(folder, ['merge-tree', '--write-tree', '-z', ours, theirs]).catch((error: unknown) => {
+    if (!(error instanceof GitError) || error.stdout === '') throw error
+    clean = false
+    return error.stdout
+  })
+  return { ...parseMergeTree(output), clean }
 }
 
-/** The tree, then one `<mode> <oid> <stage>\t<path>` entry per stage of each conflicted file, all NUL-terminated. */
-export function parseMergeTree(output: string): MergedTree {
+/**
+ * The tree, then one `<mode> <oid> <stage>\t<path>` entry per stage of each conflicted file, then (after an empty
+ * entry) what git said about them; all NUL-terminated.
+ */
+export function parseMergeTree(output: string): Omit<MergedTree, 'clean'> {
   const [tree = '', ...entries] = output.split('\0')
-  const stages = entries.filter(Boolean).map((entry) => {
+  const end = entries.indexOf('')
+  const stages = entries.slice(0, end).map((entry) => {
     const match = /^(\d+) ([0-9a-f]+) ([123])\t([\s\S]+)$/.exec(entry)
     if (!match) throw new GitError(`git merge-tree said something unexpected: ${entry}`)
     return { mode: match[1]!, oid: match[2]!, stage: Number(match[3]) as 1 | 2 | 3, path: match[4]! }
   })
   if (!FULL_HASH.test(tree)) throw new GitError('git merge-tree gave no merged tree')
-  return { tree, stages }
+  return { tree, stages, messages: parseMergeMessages(entries.slice(end + 1)) }
+}
+
+/** Each message is the number of paths it is about, those paths, its type, and the sentence git would print. */
+function parseMergeMessages(fields: string[]): MergeMessage[] {
+  const messages: MergeMessage[] = []
+  for (let start = 0; fields[start]; ) {
+    const count = Number(fields[start])
+    if (!Number.isInteger(count) || fields.length < start + count + 3) throw new GitError(`git merge-tree said something unexpected: ${fields[start]}`)
+    const type = start + 1 + count
+    messages.push({ paths: fields.slice(start + 1, type), type: fields[type]! })
+    start = type + 2
+  }
+  return messages
 }
 
 /** Splits the conflicted files into those the user can resolve as text and those that need a terminal. */
-async function sortConflicts(folder: string, stages: Stage[]): Promise<{ conflicts: string[]; unresolvable: string[] }> {
-  const paths = [...new Set(stages.map((stage) => stage.path))]
+async function sortConflicts(folder: string, { stages, messages }: MergedTree): Promise<{ conflicts: string[]; unresolvable: string[] }> {
+  const listed = [...new Set(stages.map((stage) => stage.path))]
+  const paths = listed.filter((path) => !isOnlyUnsurelyPlaced(messages, path))
   const resolvable = await Promise.all(paths.map((path) => isResolvableAsText(folder, stagesOf(stages, path))))
   return {
     conflicts: paths.filter((_, index) => resolvable[index]),

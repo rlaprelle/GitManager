@@ -7,7 +7,6 @@ import { changeRuns } from '../../../../src/lib/partialStaging'
 import { discardFileRun, discardPaths, insideRepoPath } from '../discard'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import { unfinishedOperation } from '../merge'
-import { applyStashEntry, createStash, readStashes } from '../stash'
 import {
   addMovedSubmoduleInFixture,
   commitInFixture,
@@ -144,10 +143,9 @@ describe('discardPaths', () => {
   it('puts back a file left with conflicts, counting a path named twice once', async () => {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'notes.txt'), 'stashed conflict\nline 2\nline 3\n')
-    await createStash(folder, { message: 'stash conflict', includeUntracked: false })
+    await gitInFixture(fixtures, folder, 'stash', '--quiet')
     await commitInFixture(fixtures, folder, 'notes.txt', 'committed conflict\nline 2\nline 3\n', 'Diverge notes')
-    const [stash] = await readStashes(folder)
-    await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
+    await gitInFixture(fixtures, folder, 'stash', 'pop', '--quiet').catch(() => {})
     expect(await unfinishedOperation(folder)).toBe('conflicts')
 
     expect(await discardPaths(folder, ['notes.txt', 'notes.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded notes.txt' })

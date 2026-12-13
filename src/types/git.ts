@@ -209,10 +209,17 @@ export interface HistoryPage {
 /** Whether to bring auto-stashed changes back after switching/pulling (`carry`) or leave them stashed (`keep`). */
 export type StashMode = 'carry' | 'keep'
 
-/** Files whose uncommitted changes prevented a switch or pull from going ahead. */
+/** What prevented a switch or pull from going ahead. */
 export interface BlockedChanges {
-  files: string[]
-  untracked: boolean
+  /** Files with uncommitted changes that it would overwrite. */
+  changed: string[]
+  /** Untracked files that it would overwrite, so that they couldn't come back afterwards; a name ending in '/' is a folder with some in it. */
+  untracked: string[]
+  /**
+   * The files the changes would conflict in if they were stashed and brought back afterwards: null when they'd come
+   * back cleanly, and none when git finds a conflict that is in no one file.
+   */
+  conflictsOnReturn: string[] | null
 }
 
 export interface PullOptions {
@@ -230,8 +237,7 @@ export interface OperationResult {
   /** Set when Pull couldn't fast-forward because uncommitted changes would be overwritten; nothing moved yet. */
   blocked?: BlockedChanges
   /**
-   * Set when the changes stashed for this were to come back and their stash is still there: they conflicted, or
-   * couldn't come back at all. The message says which.
+   * Set when the changes stashed for this were to come back and their stash is still there. The message says why.
    */
   stashKept?: boolean
 }
@@ -250,6 +256,14 @@ export type MergeOutcome =
   /** A merge commit is needed, but the user's git (`merge.ff=only`) allows only fast-forwards. */
   | 'fast-forward-only'
 
+/** A file that one branch put in a folder the other has moved: git merges it, but can't be sure where it belongs. */
+export interface UnsurePlace {
+  /** Where its own branch has it. */
+  path: string
+  /** Where the merge puts it, when its folder has one new place; null when git couldn't tell, and it stays at `path`. */
+  goesTo: string | null
+}
+
 export interface MergePreview {
   /** The branch to merge, as the branch list names it ('feature/login', 'origin/main'). */
   branch: string
@@ -265,6 +279,8 @@ export interface MergePreview {
   conflicts: string[]
   /** Clashing files the app can't resolve (deleted on one side, binary, a link): only a terminal merge can. */
   unresolvable: string[]
+  /** Files the user is told the place of before merging; they don't hold the merge up. */
+  unsurePlaces: UnsurePlace[]
   /** Files with uncommitted changes that the merge would change too: the merge waits until they're committed or stashed. */
   blockedBy: string[]
 }
@@ -318,7 +334,7 @@ export interface CheckoutOptions {
 export type CheckoutResult =
   | { kind: 'switched'; branch: string; message: string; stashKept?: boolean }
   | { kind: 'confirm'; commitsLeft: number }
-  | { kind: 'blocked'; files: string[]; untracked: boolean }
+  | ({ kind: 'blocked' } & BlockedChanges)
 
 /** A branch the repository lists. Its kind matters, because a local branch may itself be named 'origin/x'. */
 export interface ListedBranch {
@@ -482,11 +498,4 @@ export interface StashRequest {
 export interface StashRef {
   index: number
   hash: string
-}
-
-/** Outcome of bringing a stash back: clean, or with conflicts (in which case the stash stayed on the stack). */
-export interface StashApplyResult {
-  message: string
-  /** Paths left with conflicts; absent when the stash applied cleanly. */
-  conflicts?: string[]
 }

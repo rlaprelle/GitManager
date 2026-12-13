@@ -5,16 +5,17 @@ import {
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
   type StashedChanges,
+  bringingBackWouldConflict,
   bringingBackWouldOverwrite,
   failedWithChangesStashed,
   keptDespiteAsking,
   parseStashSubject,
   stashAppliedMessage,
-  stashApplyConflictMessage,
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
   stashRefName,
+  stashWouldConflict,
   unfinishedStashReason,
   withStashedChanges,
 } from '../stash'
@@ -54,13 +55,12 @@ describe('stash rules and wording', () => {
     expect(stashPoppedMessage(entry)).toBe('Applied and removed stash@{0}: theme tweaks')
     expect(stashDroppedMessage(entry)).toBe('Deleted stash@{0}: theme tweaks')
 
-    expect(stashApplyConflictMessage(entry, ['a.ts'])).toBe('Bringing back stash@{0} had conflicts in a.ts. The stash was kept.')
-    expect(stashApplyConflictMessage(entry, ['a.ts', 'b.ts'])).toBe('Bringing back stash@{0} had conflicts in a.ts and b.ts. The stash was kept.')
-    expect(stashApplyConflictMessage(entry, ['a.ts', 'b.ts', 'c.ts', 'd.ts'])).toBe(
-      'Bringing back stash@{0} had conflicts in a.ts, b.ts, c.ts and 1 more. The stash was kept.',
+    const still = 'Nothing was changed, and the stash is still there.'
+    expect(stashWouldConflict(entry, ['a.ts'])).toBe(`bringing stash@{0} back would conflict in a.ts. ${still}`)
+    expect(stashWouldConflict(entry, ['a.ts', 'b.ts', 'c.ts', 'd.ts'])).toBe(
+      `bringing stash@{0} back would conflict in a.ts, b.ts, c.ts and 1 more. ${still}`,
     )
-    expect(stashApplyConflictMessage(entry, [])).toBe('Bringing back stash@{0} had conflicts. The stash was kept.')
-
+    expect(stashWouldConflict(entry, [])).toBe(`bringing stash@{0} back would conflict with the files as they are now. ${still}`)
   })
 })
 
@@ -70,16 +70,15 @@ describe('withStashedChanges', () => {
   it('says what became of the changes stashed for a switch or a pull', () => {
     expect(after({ kind: 'left' })).toBe('Switched to main; your changes were left in a stash')
     expect(after({ kind: 'back' })).toBe('Switched to main and brought your stashed changes back')
-    expect(after({ kind: 'conflicts', files: ['a.ts', 'b.ts'] })).toBe(
-      'Switched to main, but bringing your stashed changes back had conflicts in a.ts and b.ts. The stash was kept.',
+    expect(after({ kind: 'stuck', reason: bringingBackWouldConflict(['a.ts', 'b.ts']) })).toBe(
+      'Switched to main, but your changes are still in a stash: bringing them back would conflict in a.ts and b.ts',
     )
     expect(after({ kind: 'stuck', reason: bringingBackWouldOverwrite(['a.ts']) })).toBe(
       'Switched to main, but your changes are still in a stash: bringing them back would overwrite a.ts',
     )
   })
 
-  it('is news the user shouldn’t miss only when the changes were to come back and didn’t, or not cleanly', () => {
-    expect(keptDespiteAsking({ kind: 'conflicts', files: ['a.ts'] })).toBe(true)
+  it('is news the user shouldn’t miss only when the changes were to come back and didn’t', () => {
     expect(keptDespiteAsking({ kind: 'stuck', reason: 'x' })).toBe(true)
     expect(keptDespiteAsking({ kind: 'left' })).toBe(false)
     expect(keptDespiteAsking({ kind: 'back' })).toBe(false)
@@ -91,8 +90,5 @@ describe('failedWithChangesStashed', () => {
     const stuck = { kind: 'stuck', reason: 'disk full' } as const
     expect(failedWithChangesStashed('no such branch.', stuck)).toBe('no such branch; your changes are still in a stash: disk full')
     expect(failedWithChangesStashed('no such branch', stuck)).toBe('no such branch; your changes are still in a stash: disk full')
-    expect(failedWithChangesStashed('no such branch.', { kind: 'conflicts', files: ['a.ts', 'b.ts'] })).toBe(
-      'no such branch; bringing your stashed changes back had conflicts in a.ts and b.ts. The stash was kept.',
-    )
   })
 })

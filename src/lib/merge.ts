@@ -1,6 +1,7 @@
-import type { MergePreview, UnfinishedOperation } from '@/types/git'
-import { pluralize } from './format'
-import { UNFINISHED_NAME } from './unfinished'
+import type { MergePreview, UnfinishedOperation, UnsurePlace } from '@/types/git'
+import { pluralize, splitPath } from './format'
+import { fileList } from './overwrite'
+import { CONFLICTS_LEFT, UNFINISHED_NAME } from './unfinished'
 
 // Merge wording shared by both data sources, so the browser and the desktop app say the same.
 
@@ -45,12 +46,15 @@ export function upToDateMessage(into: string, branch: string): string {
   return `${into} already has every commit on ${branch}`
 }
 
-export const MERGE_IN_PROGRESS =
-  'a merge, rebase or cherry-pick is already in progress here (started outside Git Manager): finish or abort it in a terminal first'
+/** Why nothing can be merged while git is in the middle of an operation, or conflicts are left; follows "Failed: ". */
+export function unfinishedMergeReason(operation: UnfinishedOperation): string {
+  if (operation === 'conflicts') return CONFLICTS_LEFT
+  return 'a merge, rebase or cherry-pick is already in progress here (started outside Git Manager): finish or abort it in a terminal first'
+}
 
 /** The notice above the panes. The app doesn't resolve these: in a rebase, git's "ours" and "theirs" swap meaning. */
 export function unfinishedMessage(operation: UnfinishedOperation): string {
-  if (operation === 'conflicts') return 'Some files have unresolved conflicts from outside Git Manager. Resolve them in a terminal.'
+  if (operation === 'conflicts') return 'Some files have unresolved conflicts from outside Git Manager. Edit each one and stage it, or discard it.'
   return `${UNFINISHED_NAME[operation]} is in progress here, started outside Git Manager. Finish or abort it in a terminal.`
 }
 
@@ -82,6 +86,37 @@ export function mergeSummary({ branch, into, commits, outcome, conflicts }: Merg
         ? 'No conflicts.'
         : `Conflicts in ${pluralize(conflicts.length, 'file', 'files')}: ${conflicts.join(', ')}. You’ll choose what to keep before anything changes on disk.`,
   }
+}
+
+/** Where the merge puts each file git wasn't sure of, in as few sentences as will say it. */
+export function placeNotes(places: UnsurePlace[]): string[] {
+  const following = new Map<string, { from: string; to: string; files: string[] }>()
+  const staying: string[] = []
+  for (const { path, goesTo } of places) {
+    if (goesTo === null) {
+      staying.push(path)
+      continue
+    }
+    const [from, to] = [folderOf(path), folderOf(goesTo)]
+    const key = JSON.stringify([from, to])
+    const together = following.get(key) ?? { from, to, files: [] }
+    following.set(key, { ...together, files: [...together.files, path] })
+  }
+  return [
+    ...[...following.values()].map(({ from, to, files }) => `${from} was moved to ${to}, so ${fileList(files)} will go in ${to} too.`),
+    ...(staying.length > 0 ? [stayingNote(staying)] : []),
+  ]
+}
+
+function stayingNote(files: string[]): string {
+  if (files.length === 1) {
+    return `Git couldn’t tell where ${files[0]!} belongs, now that the files around it have moved. It will stay where it is.`
+  }
+  return `Git couldn’t tell where ${fileList(files)} belong, now that the files around them have moved. They will stay where they are.`
+}
+
+function folderOf(path: string): string {
+  return splitPath(path).dir || 'the top folder'
 }
 
 /** Why a preview can't go ahead, or null when it can. */

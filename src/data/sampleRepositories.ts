@@ -109,6 +109,12 @@ const inventoryService: SampleRepository = {
   workingTree: [],
   lastFetch: minutesAgo(12),
   mergeConflicts: { main: MAIN_INTO_RESERVATIONS },
+  mergeUnsurePlaces: {
+    'origin/main': [
+      { path: 'docs/stock/counting.md', goesTo: 'docs/inventory/counting.md' },
+      { path: 'scripts/reorder.sql', goesTo: null },
+    ],
+  },
   localBranches: [
     { name: 'feature/stock-reservations', ahead: 2, behind: 0, tipHash: '9f3a1c2', upstream: origin('feature/stock-reservations') },
     { name: 'main', ahead: 0, behind: 0, tipHash: 'c81f5a3', upstream: origin('main') },
@@ -373,8 +379,8 @@ const storefrontWeb: SampleRepository = {
     { name: 'origin/main', tipHash: '92d0f6c', isDefault: true },
   ],
   checkoutBlockedBy: {
-    'release/1.8': { files: ['src/cart/CartDrawer.tsx', 'src/styles/theme.css'] },
-    'feature/cart-redesign': { files: ['src/cart/CartDrawer.tsx'], conflictsOnReturn: ['src/cart/CartDrawer.tsx'] },
+    'release/1.8': { changed: ['src/cart/CartDrawer.tsx', 'src/styles/theme.css'] },
+    'feature/cart-redesign': { changed: ['src/cart/CartDrawer.tsx'], conflictsOnReturn: ['src/cart/CartDrawer.tsx'] },
   },
   mergeBlockedBy: {
     develop: ['src/cart/CartDrawer.tsx'],

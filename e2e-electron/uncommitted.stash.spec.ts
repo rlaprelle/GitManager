@@ -81,7 +81,7 @@ test.describe('stashing changes in real git', () => {
     await expect(sidebar().getByRole('listbox', { name: 'Stashes' })).toHaveCount(0)
   })
 
-  test('keeps the stash and names the conflicted files when popping conflicts', async () => {
+  test('refuses to pop a stash that would conflict, names the files, and leaves them as they were', async () => {
     const repo = await createScratchRepository(fixtures, 'e2e-stash-conflict')
     await commitInFixture(fixtures, repo, 'notes.txt', 'base\n', 'Base')
     await writeFile(join(repo, 'notes.txt'), 'stashed change\n')
@@ -93,9 +93,11 @@ test.describe('stashing changes in real git', () => {
     await stashes.getByTestId('stash-row').first().click()
     await diffViewer().getByTestId('stash-pop').click()
 
-    const warning = window.getByTestId('toasts').locator('[data-kind="warning"]')
-    await expect(warning).toContainText('notes.txt')
-    await expect(warning).toContainText('The stash was kept.')
+    const failure = window.getByTestId('toasts').locator('[data-kind="failure"]')
+    await expect(failure).toContainText('back would conflict in notes.txt. Nothing was changed, and the stash is still there.')
     await expect(stashes.getByTestId('stash-row')).toHaveCount(1)
+    await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
+    expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('committed change\n')
+    expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
   })
 })

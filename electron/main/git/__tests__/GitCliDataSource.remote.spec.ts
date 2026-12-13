@@ -195,8 +195,20 @@ describe('GitCliDataSource talking to a remote', () => {
 
     expect(await source.pull('repo', 'main')).toEqual({
       message: 'your changes to README.md would be overwritten by pulling origin/main. Commit or stash them first.',
-      blocked: { files: ['README.md'], untracked: false },
+      blocked: { changed: ['README.md'], untracked: [], conflictsOnReturn: ['README.md'] },
     })
+  })
+
+  it('stops a pull for changes in its way though git is set to stash them itself, which could leave conflict markers', async () => {
+    const { source, folder, colleague } = await withColleague()
+    await commitInFixture(fixtures, colleague, 'README.md', 'theirs\n', 'Change the README')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
+    await gitInFixture(fixtures, folder, 'config', 'merge.autoStash', 'true')
+    await writeFile(join(folder, 'README.md'), 'mine\n')
+
+    expect(await source.pull('repo', 'main')).toMatchObject({ blocked: { changed: ['README.md'] } })
+    expect(await readFile(join(folder, 'README.md'), 'utf8')).toBe('mine\n')
+    expect(await source.getStashes('repo')).toEqual([])
   })
 
   it('gives git’s own words for a pull that failed for another reason, offering no stash', async () => {

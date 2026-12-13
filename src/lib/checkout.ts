@@ -19,8 +19,11 @@ export function autoStashMessage(action: 'switching' | 'pulling' | 'merging', ta
 }
 
 /** A pull couldn't go ahead because of these files, and the user has opened another repository since. */
-export function blockedElsewhereMessage(repoName: string, { files, untracked }: BlockedChanges): string {
-  const inTheWay = `${untracked ? 'your untracked' : 'your changes to'} ${fileList(files)}`
+export function blockedElsewhereMessage(repoName: string, { changed, untracked }: BlockedChanges): string {
+  const inTheWay = [
+    ...(changed.length > 0 ? [`your changes to ${fileList(changed)}`] : []),
+    ...(untracked.length > 0 ? [`your untracked ${fileList(untracked)}`] : []),
+  ].join(' and ')
   return `Pull didn’t go ahead: it would overwrite ${inTheWay}. Open ${repoName} and press Pull again to stash them.`
 }
 

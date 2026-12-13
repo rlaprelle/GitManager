@@ -65,6 +65,13 @@ describeGitDataSourceContract('MockGitDataSource', {
         await source.checkout('inventory', { local: 'bugfix/sku-null-check' })
         return 'main'
       },
+      movedFolders: async () => ({
+        branch: 'origin/main',
+        places: [
+          { path: 'docs/stock/counting.md', goesTo: 'docs/inventory/counting.md' },
+          { path: 'scripts/reorder.sql', goesTo: null },
+        ],
+      }),
     }
   },
   // storefront-web has one uncommitted change of each kind, some staged, on develop.
@@ -79,21 +86,24 @@ describeGitDataSourceContract('MockGitDataSource', {
   // storefront-web's develop with one change, in the way of main and of the commit origin/develop has.
   inTheWay: async (what) => {
     const file = 'src/cart/CartDrawer.tsx'
+    const newFile = 'src/cart/draft.ts'
     const repo = structuredClone(sampleRepositories.find((candidate) => candidate.id === 'storefront')!)
     const develop = repo.localBranches.find((branch) => branch.name === 'develop')!
     Object.assign(develop, { ahead: 0, behind: 1 })
     const change = repo.workingTree.find((candidate) => candidate.path === file)!
     const untracked = { status: 'A', untracked: true, staged: 'none', stagedHalf: null, unstagedHalf: { status: 'A' } } as const
     repo.workingTree = [what === 'untrackedFile' ? { ...change, ...untracked } : change]
+    if (what === 'editAndUntrackedFile') repo.workingTree.push({ ...change, ...untracked, path: newFile })
     repo.stashes = []
     const blocker = {
-      files: [file],
-      ...(what === 'untrackedFile' && { untracked: true }),
-      ...(what === 'conflictingEdit' && { conflictsOnReturn: [file] }),
-    }
+      untrackedFile: { untracked: [file] },
+      editAndUntrackedFile: { changed: [file], untracked: [newFile] },
+      edit: { changed: [file] },
+      conflictingEdit: { changed: [file], conflictsOnReturn: [file] },
+    }[what]
     repo.checkoutBlockedBy = { main: blocker }
     repo.pullBlockedBy = blocker
-    return { source: new MockGitDataSource([repo]), repoId: 'storefront', branch: 'develop', other: 'main', file }
+    return { source: new MockGitDataSource([repo]), repoId: 'storefront', branch: 'develop', other: 'main', file, newFile }
   },
 })
 
@@ -504,13 +514,15 @@ describe('MockGitDataSource stashing', () => {
     expect((await source.getWorkingTreeFiles('storefront')).find((change) => change.path === 'src/new.ts')).toMatchObject(renamed)
   })
 
-  it('marks the files a stash conflicts in, whether or not they were changed already', async () => {
-    const paths = ['src/styles/theme.css', 'src/only-in-stash.ts']
+  it('refuses, changing nothing, a stash that would conflict', async () => {
     const files: SampleFileChange[] = [{ path: 'src/only-in-stash.ts', status: 'M', hunks: [] }]
-    const source = storefrontWith((storefront) => (storefront.stashes = [stashed({ files, conflictFiles: paths })]))
-    expect((await source.applyStash('storefront', ref)).conflicts).toEqual(paths)
-    const conflicted = (await source.getWorkingTreeFiles('storefront')).filter((change) => change.conflicted)
-    expect(conflicted.map((change) => change.path)).toEqual(paths)
+    const source = storefrontWith((storefront) => (storefront.stashes = [stashed({ files, conflictFiles: ['src/only-in-stash.ts'] })]))
+    const before = await source.getWorkingTreeFiles('storefront')
+    await expect(source.popStash('storefront', ref)).rejects.toThrow(
+      'bringing stash@{0} back would conflict in src/only-in-stash.ts. Nothing was changed, and the stash is still there.',
+    )
+    expect(await source.getWorkingTreeFiles('storefront')).toEqual(before)
+    expect(await source.getStashes('storefront')).toHaveLength(1)
   })
 })
 

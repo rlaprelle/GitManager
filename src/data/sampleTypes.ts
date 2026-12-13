@@ -1,4 +1,4 @@
-import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, WorkingTreeChange } from '@/types/git'
+import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, UnsurePlace, WorkingTreeChange } from '@/types/git'
 
 // The sample data is stored whole, the way a design mock-up reads; MockGitDataSource
 // serves it piece by piece through the GitDataSource contract.
@@ -51,15 +51,17 @@ export interface SampleStash {
   files: SampleFileChange[]
   /** Working-tree changes restored when this stash is applied; derived from `files` when omitted. */
   workingTree?: SampleWorkingTreeChange[]
-  /** Paths that conflict when bringing this stash back (for testing conflict handling in browser mode). */
+  /** Paths that would conflict, so that bringing this stash back is refused. */
   conflictFiles?: string[]
 }
 
 /** Simulated uncommitted-file blockers for switching, pulling or merging in browser mode. */
 export interface SampleBlockedChanges {
-  files: string[]
-  untracked?: boolean
-  /** Files that conflict when bringing the auto-stash back (`carry`). */
+  /** Files with uncommitted changes in the way. */
+  changed?: string[]
+  /** Untracked files in the way, which can't come back afterwards. */
+  untracked?: string[]
+  /** Files that would conflict when bringing the auto-stash back (`carry`), so that it stays stashed. */
   conflictsOnReturn?: string[]
 }
 
@@ -78,6 +80,8 @@ export interface SampleRepository extends Omit<Repository, 'problem' | 'changedF
   commits: SampleCommit[]
   /** The samples store no file contents, so a merge's conflicts are written out, by branch merged in. */
   mergeConflicts?: Record<string, ConflictFile[]>
+  /** The files a merge can't be sure where to put, by branch merged in. */
+  mergeUnsurePlaces?: Record<string, UnsurePlace[]>
   /** Branches whose checkout is blocked by uncommitted changes while `workingTree` is non-empty. */
   checkoutBlockedBy?: Record<string, SampleBlockedChanges>
   /** Uncommitted files blocking a fast-forward pull while `workingTree` is non-empty. */
