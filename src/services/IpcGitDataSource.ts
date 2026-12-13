@@ -33,7 +33,6 @@ import type {
   Repository,
   RunRequest,
   StagingGroup,
-  StashApplyResult,
   StashEntry,
   StashRef,
   StashRequest,
@@ -127,11 +126,11 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.createStash(repoId, { message, includeUntracked })
   }
 
-  applyStash(repoId: string, { index, hash }: StashRef): Promise<StashApplyResult> {
+  applyStash(repoId: string, { index, hash }: StashRef): Promise<OperationResult> {
     return this.git.applyStash(repoId, { index, hash })
   }
 
-  popStash(repoId: string, { index, hash }: StashRef): Promise<StashApplyResult> {
+  popStash(repoId: string, { index, hash }: StashRef): Promise<OperationResult> {
     return this.git.popStash(repoId, { index, hash })
   }
 

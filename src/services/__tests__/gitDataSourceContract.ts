@@ -983,7 +983,10 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       done: ({ other }: InTheWaySubject) => `Switched to ${other}`,
       attempt: async ({ source, repoId, other }: InTheWaySubject, stash?: StashMode) => {
         const result = await source.checkout(repoId, { local: other }, stash && { stash })
-        if (result.kind === 'blocked') return { blocked: { files: result.files, untracked: result.untracked } }
+        if (result.kind === 'blocked') {
+          const { files, untracked, conflictsOnReturn } = result
+          return { blocked: { files, untracked, conflictsOnReturn } }
+        }
         if (result.kind === 'confirm') throw new Error('Nothing is left behind by this switch')
         return { message: result.message, stashKept: result.stashKept }
       },
@@ -1008,9 +1011,18 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       for (const [what, untracked] of [['edit', false], ['untrackedFile', true]] as const) {
         const subject = await createSubject(what)
         const before = await stateOf(subject)
-        expect(await attempt(subject)).toMatchObject({ blocked: { files: [subject.file], untracked } })
+        expect(await attempt(subject)).toMatchObject({ blocked: { files: [subject.file], untracked, conflictsOnReturn: null } })
         expect(await stateOf(subject)).toEqual(before)
       }
+    })
+
+    it('says beforehand which files the changes would conflict in on the way back, changing nothing', async () => {
+      const subject = await createSubject('conflictingEdit')
+      const before = await stateOf(subject)
+      expect(await attempt(subject)).toMatchObject({
+        blocked: { files: [subject.file], untracked: false, conflictsOnReturn: [subject.file] },
+      })
+      expect(await stateOf(subject)).toEqual(before)
     })
 
     it('goes ahead and leaves the changes in a stash when asked to', async () => {
@@ -1034,13 +1046,13 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
     })
 
-    it('goes ahead and keeps the stash when the changes conflict on the way back', async () => {
+    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back', async () => {
       const subject = await createSubject('conflictingEdit')
       expect(await attempt(subject, 'carry')).toMatchObject({
-        message: `${done(subject)}, but bringing your stashed changes back had conflicts in ${subject.file}. The stash was kept.`,
+        message: `${done(subject)}, but your changes are still in a stash: bringing them back would conflict in ${subject.file}`,
         stashKept: true,
       })
-      expect(await stateOf(subject)).toMatchObject({ changes: [{ path: subject.file, conflicted: true }], stashes: 1 })
+      expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
     })
 
     it('goes ahead and keeps the stash when an untracked file can’t come back, rather than say it failed', async () => {

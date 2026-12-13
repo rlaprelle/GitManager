@@ -66,7 +66,7 @@ describe('unfinishedMessage', () => {
   it('names the operation and says where to finish it', () => {
     expect(unfinishedMessage('rebase')).toBe('A rebase is in progress here, started outside Git Manager. Finish or abort it in a terminal.')
     expect(unfinishedMessage('cherry-pick')).toContain('A cherry-pick is in progress')
-    expect(unfinishedMessage('conflicts')).toBe('Some files have unresolved conflicts from outside Git Manager. Resolve them in a terminal.')
+    expect(unfinishedMessage('conflicts')).toBe('Some files have unresolved conflicts from outside Git Manager. Edit each one and stage it, or discard it.')
   })
 })
 

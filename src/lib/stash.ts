@@ -1,6 +1,6 @@
 import type { StashEntry, UnfinishedOperation } from '@/types/git'
 import { fileList } from './overwrite'
-import { UNFINISHED_NAME, unfinishedReason } from './unfinished'
+import { CONFLICTS_LEFT, unfinishedReason } from './unfinished'
 
 // Stashing uncommitted changes and bringing them back: rules, parsing and wording shared by the UI, the mock
 // and real git, so both backends speak the same words.
@@ -15,7 +15,7 @@ export const STASH_LIST_CHANGED = 'The stash list has changed: refresh and try a
  * unresolved: git can't write a stash of a conflicted file, and would mix another's changes into it.
  */
 export function unfinishedStashReason(operation: UnfinishedOperation): string {
-  if (operation === 'conflicts') return `${UNFINISHED_NAME.conflicts} are left from outside Git Manager: resolve or discard them first`
+  if (operation === 'conflicts') return CONFLICTS_LEFT
   return unfinishedReason(operation)
 }
 
@@ -58,10 +58,13 @@ export function stashDroppedMessage(entry: Pick<StashEntry, 'index' | 'message'>
   return `Deleted ${stashRefName(entry.index)}: ${entry.message}`
 }
 
-/** Message when applying or popping a stash leaves conflicts: names the files and reassures the user the stash stayed. */
-export function stashApplyConflictMessage(entry: Pick<StashEntry, 'index' | 'message'>, files: string[]): string {
-  const where = files.length > 0 ? ` in ${fileList(files)}` : ''
-  return `Bringing back ${stashRefName(entry.index)} had conflicts${where}. The stash was kept.`
+/**
+ * Why a stash wasn't brought back when it would conflict in these files, worded to follow "Failed: ". There are none
+ * when git finds a conflict that is in no one file.
+ */
+export function stashWouldConflict(entry: Pick<StashEntry, 'index'>, files: string[]): string {
+  const where = files.length > 0 ? `in ${fileList(files)}` : 'with the files as they are now'
+  return `bringing ${stashRefName(entry.index)} back would conflict ${where}. Nothing was changed, and the stash is still there.`
 }
 
 /** What bringing a stash back is called when it is refused for what it would overwrite. */
@@ -73,17 +76,15 @@ export type StashedChanges =
   | { kind: 'left' }
   /** Brought back, and their stash removed. */
   | { kind: 'back' }
-  /** Brought back with conflicts in these files; the stash was kept. */
-  | { kind: 'conflicts'; files: string[] }
   /** Not brought back, for this reason; they are all still in the stash. */
   | { kind: 'stuck'; reason: string }
 
 /** The changes were to come back, and the stash is still needed. */
-export type KeptStash = Extract<StashedChanges, { kind: 'conflicts' | 'stuck' }>
+export type KeptStash = Extract<StashedChanges, { kind: 'stuck' }>
 
 /** Whether the changes were to come back and the stash is still needed: something the user shouldn't miss. */
 export function keptDespiteAsking(stashed: StashedChanges): stashed is KeptStash {
-  return stashed.kind === 'conflicts' || stashed.kind === 'stuck'
+  return stashed.kind === 'stuck'
 }
 
 /** `done` ('Switched to main', 'Pulled 2 commits from origin/main'), with what became of the changes stashed for it. */
@@ -93,16 +94,13 @@ export function withStashedChanges(done: string, stashed: StashedChanges): strin
       return `${done}; your changes were left in a stash`
     case 'back':
       return `${done} and brought your stashed changes back`
-    case 'conflicts':
     case 'stuck':
       return `${done}, but ${whyKept(stashed)}`
   }
 }
 
-function whyKept(kept: KeptStash): string {
-  return kept.kind === 'conflicts'
-    ? `bringing your stashed changes back had conflicts in ${fileList(kept.files)}. The stash was kept.`
-    : `your changes are still in a stash: ${kept.reason}`
+function whyKept({ reason }: KeptStash): string {
+  return `your changes are still in a stash: ${reason}`
 }
 
 /** Why stashed changes stayed in their stash when these files are where they would go. */
@@ -110,7 +108,12 @@ export function bringingBackWouldOverwrite(files: string[]): string {
   return `bringing them back would overwrite ${fileList(files)}`
 }
 
-/** A failed switch's or pull's own words, when the changes stashed for it couldn't be put back either, or not cleanly. */
+/** Why changes stay in their stash when they would conflict in these files; none when the conflict is in no one file. */
+export function bringingBackWouldConflict(files: string[]): string {
+  return `bringing them back would conflict ${files.length > 0 ? `in ${fileList(files)}` : 'with the files there'}`
+}
+
+/** A failed switch's or pull's own words, when the changes stashed for it couldn't be put back either. */
 export function failedWithChangesStashed(failure: string, kept: KeptStash): string {
   return `${failure.replace(/\.$/, '')}; ${whyKept(kept)}`
 }

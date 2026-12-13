@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import {
   NOTHING_TO_STASH,
@@ -213,6 +213,21 @@ describe('applyStashEntry and dropStashEntry', () => {
     expect((await readWorkingTree(folder)).map(({ path, staged }) => [path, staged])).toEqual([['old.txt', 'none']])
   })
 
+  it('brings the changes back, not staged, when only the staged version conflicts with the branch', async () => {
+    const folder = await repoWithFiles()
+    await writeFile(join(folder, 'notes.txt'), 'staged, then thought better of\nline 2\nline 3\n')
+    await gitInFixture(fixtures, folder, 'add', 'notes.txt')
+    await writeFile(join(folder, 'notes.txt'), 'line 1\nline 2\nline 3\n')
+    await writeFile(join(folder, 'old.txt'), 'old content\nline two\nedited three\n')
+    await createStash(folder, { message: 'Second thoughts', includeUntracked: true })
+    const [stash] = await readStashes(folder)
+    await commitInFixture(fixtures, folder, 'notes.txt', 'committed version\nline 2\nline 3\n', 'Diverge notes')
+
+    await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
+    expect((await readWorkingTree(folder)).map(({ path, staged }) => [path, staged])).toEqual([['old.txt', 'none']])
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('committed version\nline 2\nline 3\n')
+  })
+
   it('leaves what is staged now as it is when it brings a stash back beside it', async () => {
     const { folder, ref } = await repoWithStash()
     await writeFile(join(folder, 'old.txt'), 'staged since\n')
@@ -287,22 +302,6 @@ describe('applyStashEntry and dropStashEntry', () => {
     })
   })
 
-  it('asks git once, not again without what was staged, when it fails for another reason', async () => {
-    const { folder, ref } = await repoWithStash()
-    const trace = join(fixtures.root, 'stash-apply-trace.json')
-    const indexLock = join(folder, '.git', 'index.lock')
-    await writeFile(indexLock, '')
-    vi.stubEnv('GIT_TRACE2_EVENT', trace)
-    try {
-      await expect(applyStashEntry(folder, ref, true)).rejects.toThrow()
-    } finally {
-      vi.stubEnv('GIT_TRACE2_EVENT', undefined)
-      await rm(indexLock)
-    }
-    const started = (await readFile(trace, 'utf8')).split('\n').filter((line) => line.includes('"event":"start"'))
-    expect(started.filter((line) => line.includes('"stash","apply"'))).toHaveLength(1)
-  })
-
   it('refuses, naming the file, when changes made since would be overwritten, and leaves no untracked file of the stash behind', async () => {
     const { folder, ref } = await repoWithStash()
     await writeFile(join(folder, 'notes.txt'), 'local dirty edit\nline 2\nline 3\n')
@@ -323,15 +322,63 @@ describe('applyStashEntry and dropStashEntry', () => {
     expect(await readStashCount(folder)).toBe(1)
   })
 
-  it('keeps the stash and names the files when popping it conflicts, and refuses another until they are resolved', async () => {
+  it('refuses, naming the files and changing nothing at all, when the stash would conflict', async () => {
     const { folder, ref } = await repoWithStash()
     await commitInFixture(fixtures, folder, 'notes.txt', 'committed version\nline 2\nline 3\n', 'Diverge notes')
-    expect(await applyStashEntry(folder, ref, true)).toEqual({
-      message: 'Bringing back stash@{0} had conflicts in notes.txt. The stash was kept.',
-      conflicts: ['notes.txt'],
-    })
-    expect(await readStashCount(folder)).toBe(1)
+    await writeFile(join(folder, 'old.txt'), 'staged since\n')
+    await gitInFixture(fixtures, folder, 'add', 'old.txt')
+    const before = await readWorkingTree(folder)
+    for (const dropAfter of [false, true]) {
+      await expect(applyStashEntry(folder, ref, dropAfter)).rejects.toThrow(
+        /^bringing stash@\{0\} back would conflict in notes\.txt\. Nothing was changed, and the stash is still there\.$/,
+      )
+      expect(await readWorkingTree(folder)).toEqual(before)
+      // As it is on disk, with none of git's conflict markers in it.
+      expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('committed version\nline 2\nline 3\n')
+      expect(await readStashCount(folder)).toBe(1)
+    }
+  })
 
+  it('refuses, changing nothing, when the stash edits a file that has been deleted since', async () => {
+    const { folder, ref } = await repoWithStash()
+    await gitInFixture(fixtures, folder, 'rm', '--quiet', 'notes.txt')
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Delete notes')
+    await expect(applyStashEntry(folder, ref, true)).rejects.toThrow('would conflict in notes.txt')
+    expect(await readWorkingTree(folder)).toEqual([])
+  })
+
+  it('refuses, changing nothing, a conflict git puts in no file: a folder moved to two places at once', async () => {
+    const folder = await repoWithFiles()
+    await mkdir(join(folder, 'both'))
+    await commitInFixture(fixtures, folder, 'both/a.txt', 'a1\na2\na3\na4\n', 'Add a')
+    await commitInFixture(fixtures, folder, 'both/b.txt', 'b1\nb2\nb3\nb4\n', 'Add b')
+    await writeFile(join(folder, 'both', 'c.txt'), 'new here\n')
+    await gitInFixture(fixtures, folder, 'add', '.')
+    await createStash(folder, { message: 'A new file', includeUntracked: true })
+    const [stash] = await readStashes(folder)
+    for (const name of ['a', 'b']) {
+      await mkdir(join(folder, name))
+      await gitInFixture(fixtures, folder, 'mv', `both/${name}.txt`, `${name}/${name}.txt`)
+    }
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Split the folder')
+
+    await expect(applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)).rejects.toThrow(
+      'bringing stash@{0} back would conflict with the files as they are now. Nothing was changed, and the stash is still there.',
+    )
+    expect(await readWorkingTree(folder)).toEqual([])
+  })
+
+  it('needs no name or email of the user’s to bring a stash back', async () => {
+    const { folder, ref } = await repoWithStash()
+    // Fixture commits are given theirs by the environment; git is told not to make one up.
+    await gitInFixture(fixtures, folder, 'config', 'user.useConfigOnly', 'true')
+    await expect(applyStashEntry(folder, ref, true)).resolves.toEqual({ message: 'Applied and removed stash@{0}: Set aside' })
+  })
+
+  it('refuses to stash, or to bring one back, while conflicts a terminal left are unresolved', async () => {
+    const { folder, ref } = await repoWithStash()
+    await commitInFixture(fixtures, folder, 'notes.txt', 'committed version\nline 2\nline 3\n', 'Diverge notes')
+    await gitInFixture(fixtures, folder, 'stash', 'apply', '--quiet').catch(() => {})
     const refusal = 'Unresolved conflicts are left from outside Git Manager: resolve or discard them first'
     await expect(applyStashEntry(folder, ref, false)).rejects.toThrow(refusal)
     await expect(createStash(folder, { message: 'Conflicted', includeUntracked: true })).rejects.toThrow(refusal)
@@ -407,15 +454,27 @@ describe('withChangesStashed', () => {
     expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({ kind: 'stuck', reason: STASH_LIST_CHANGED })
   })
 
-  it('names the conflicts when the move fails and putting the changes back leaves some', async () => {
+  it('leaves the changes stashed, and the files clean, when they would conflict where the move went', async () => {
+    const folder = await edited()
+    const move = () => commitInFixture(fixtures, folder, 'notes.txt', 'moved on\nline 2\nline 3\n', 'Moved on')
+    expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({
+      kind: 'stuck',
+      reason: 'bringing them back would conflict in notes.txt',
+    })
+    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readStashCount(folder)).toBe(1)
+  })
+
+  it('names the files when the move fails and the changes would conflict with what it got to', async () => {
     const folder = await edited()
     const move = async () => {
       await commitInFixture(fixtures, folder, 'notes.txt', 'moved on\nline 2\nline 3\n', 'Got this far')
       throw new Error('no such branch.')
     }
     await expect(withChangesStashed(folder, 'auto', 'carry', move)).rejects.toThrow(
-      'no such branch; bringing your stashed changes back had conflicts in notes.txt. The stash was kept.',
+      'no such branch; your changes are still in a stash: bringing them back would conflict in notes.txt',
     )
+    expect(await readWorkingTree(folder)).toEqual([])
     expect(await readStashCount(folder)).toBe(1)
   })
 

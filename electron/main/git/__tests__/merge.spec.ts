@@ -97,6 +97,17 @@ describe('GitCliDataSource working out a merge', () => {
     await gitInFixture(fixtures, folder, 'merge', '--quiet', 'feature/login').catch(() => {})
     await expect(source.previewMerge('repo', 'feature/apart')).rejects.toThrow(/already in progress/)
   })
+
+  it('refuses while conflicts a terminal left are unresolved, without calling them a merge', async () => {
+    const { folder, source } = await mergeRepository()
+    await writeFile(join(folder, 'session.ts'), 'stashed\n')
+    await gitInFixture(fixtures, folder, 'stash', '--quiet')
+    await commitInFixture(fixtures, folder, 'session.ts', 'committed\n', 'Change the session')
+    await gitInFixture(fixtures, folder, 'stash', 'apply', '--quiet').catch(() => {})
+    await expect(source.previewMerge('repo', 'feature/apart')).rejects.toThrow(
+      'Unresolved conflicts are left from outside Git Manager: resolve or discard them first',
+    )
+  })
 })
 
 describe('GitCliDataSource noticing what was left unfinished', () => {

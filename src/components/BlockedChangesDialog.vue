@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PendingBlockedChanges } from '@/composables/useGitManager'
 import type { StashMode } from '@/types/git'
+import { bringingBackWouldConflict } from '@/lib/stash'
 import GmIcon from './GmIcon.vue'
 
 const MAX_SHOWN = 6
@@ -52,6 +53,13 @@ const inTheWay = computed(() => {
   return props.pending.files.length === 1 ? 'an untracked file' : 'untracked files'
 })
 
+/** Why the changes couldn't come back afterwards, which is then not offered; null when they can. */
+const whyNotBack = computed(() => {
+  if (!props.pending) return null
+  if (props.pending.untracked) return 'an untracked file can’t come back where there is now another of its name'
+  return props.pending.conflictsOnReturn && bringingBackWouldConflict(props.pending.conflictsOnReturn)
+})
+
 const PLAIN_BUTTON =
   'inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled'
 const MAIN_BUTTON =
@@ -93,10 +101,8 @@ const MAIN_BUTTON =
               </li>
             </ul>
             <p class="m-0 text-[12px] leading-[1.5] text-gm-muted">
-              <template v-if="pending.untracked">
-                Your changes will stay in the stash: an untracked file can’t come back where there is now another of its name.
-              </template>
-              <template v-else>If bringing your changes back afterwards conflicts, the stash will be kept.</template>
+              <template v-if="whyNotBack">Your changes will stay in the stash: {{ whyNotBack }}.</template>
+              <template v-else>Your changes can come back afterwards without conflicts.</template>
             </p>
           </template>
         </div>
@@ -107,14 +113,14 @@ const MAIN_BUTTON =
         <button
           type="button"
           data-testid="blocked-stash-keep"
-          :class="pending?.untracked ? MAIN_BUTTON : PLAIN_BUTTON"
+          :class="whyNotBack ? MAIN_BUTTON : PLAIN_BUTTON"
           :disabled="running"
           @click="emit('choose', 'keep')"
         >
-          {{ pending?.untracked ? `Stash and ${verb}` : 'Stash and leave stashed' }}
+          {{ whyNotBack ? `Stash and ${verb}` : 'Stash and leave stashed' }}
         </button>
         <button
-          v-if="!pending?.untracked"
+          v-if="!whyNotBack"
           type="button"
           data-testid="blocked-stash-carry"
           :class="MAIN_BUTTON"

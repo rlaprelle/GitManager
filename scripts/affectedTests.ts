@@ -98,6 +98,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/unfinished.ts': ['uncommitted', 'branches', 'remote', 'merge'],
   'src/lib/stash.ts': ['uncommitted', 'branches', 'remote', 'merge'],
   'electron/main/git/stash.ts': ['uncommitted', 'branches', 'remote', 'merge'],
+  'electron/main/git/settledStash.ts': ['uncommitted', 'branches', 'remote', 'merge'],
   'src/composables/stashFlow.ts': ['uncommitted'],
   'src/components/StashList.vue': ['uncommitted'],
   'src/components/StashDialog.vue': ['uncommitted'],

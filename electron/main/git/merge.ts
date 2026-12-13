@@ -2,12 +2,12 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
-  MERGE_IN_PROGRESS,
   MOVED_SINCE,
   mergeCommitMessage,
   mergeRefusal,
   mergedMessage,
   movedForwardMessage,
+  unfinishedMergeReason,
 } from '../../../src/lib/merge'
 import type {
   BranchLists,
@@ -62,6 +62,8 @@ interface Stage {
 interface MergedTree {
   tree: string
   stages: Stage[]
+  /** False with no stages when the conflict is in no one file (a folder each of whose files moved somewhere else). */
+  clean: boolean
 }
 
 /** Everything a preview and a merge both need, worked out the same way for each. */
@@ -114,7 +116,8 @@ async function plannedFor(folder: string, branches: BranchLists, request: MergeR
 async function planMerge(folder: string, branches: BranchLists, branch: string): Promise<MergePlan> {
   const into = await checkedOutBranch(folder)
   if (into === null) throw new GitError('no branch is checked out: check out the branch to merge into first')
-  if ((await unfinishedOperation(folder)) !== null) throw new GitError(MERGE_IN_PROGRESS)
+  const unfinished = await unfinishedOperation(folder)
+  if (unfinished !== null) throw new GitError(unfinishedMergeReason(unfinished))
   const ref = refOf(branches, branch, into)
   const [ours, theirs] = await Promise.all([commitOf(folder, 'HEAD'), commitOf(folder, ref)])
   const commits = await commitCount(folder, `${ours}..${theirs}`)
@@ -202,14 +205,19 @@ async function mergeFfSetting(folder: string): Promise<'true' | 'false' | 'only'
   return ['false', 'no', 'off', '0'].includes(value) ? 'false' : 'true'
 }
 
-/** `git merge-tree --write-tree`: exits 1 when there are conflicts, which is an answer, not a failure. */
-async function mergeTree(folder: string, ours: string, theirs: string): Promise<MergedTree> {
-  const output = await git(folder, ['merge-tree', '--write-tree', '--no-messages', '-z', ours, theirs], [1])
-  return parseMergeTree(output)
+/** `git merge-tree --write-tree`: exits 1 when there are conflicts, which is an answer (on stdout), not a failure. */
+export async function mergeTree(folder: string, ours: string, theirs: string): Promise<MergedTree> {
+  let clean = true
+  const output = await git(folder, ['merge-tree', '--write-tree', '--no-messages', '-z', ours, theirs]).catch((error: unknown) => {
+    if (!(error instanceof GitError) || error.stdout === '') throw error
+    clean = false
+    return error.stdout
+  })
+  return { ...parseMergeTree(output), clean }
 }
 
 /** The tree, then one `<mode> <oid> <stage>\t<path>` entry per stage of each conflicted file, all NUL-terminated. */
-export function parseMergeTree(output: string): MergedTree {
+export function parseMergeTree(output: string): Omit<MergedTree, 'clean'> {
   const [tree = '', ...entries] = output.split('\0')
   const stages = entries.filter(Boolean).map((entry) => {
     const match = /^(\d+) ([0-9a-f]+) ([123])\t([\s\S]+)$/.exec(entry)

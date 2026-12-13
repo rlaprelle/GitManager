@@ -1,6 +1,6 @@
 import type { MergePreview, UnfinishedOperation } from '@/types/git'
 import { pluralize } from './format'
-import { UNFINISHED_NAME } from './unfinished'
+import { CONFLICTS_LEFT, UNFINISHED_NAME } from './unfinished'
 
 // Merge wording shared by both data sources, so the browser and the desktop app say the same.
 
@@ -45,12 +45,15 @@ export function upToDateMessage(into: string, branch: string): string {
   return `${into} already has every commit on ${branch}`
 }
 
-export const MERGE_IN_PROGRESS =
-  'a merge, rebase or cherry-pick is already in progress here (started outside Git Manager): finish or abort it in a terminal first'
+/** Why nothing can be merged while git is in the middle of an operation, or conflicts are left; follows "Failed: ". */
+export function unfinishedMergeReason(operation: UnfinishedOperation): string {
+  if (operation === 'conflicts') return CONFLICTS_LEFT
+  return 'a merge, rebase or cherry-pick is already in progress here (started outside Git Manager): finish or abort it in a terminal first'
+}
 
 /** The notice above the panes. The app doesn't resolve these: in a rebase, git's "ours" and "theirs" swap meaning. */
 export function unfinishedMessage(operation: UnfinishedOperation): string {
-  if (operation === 'conflicts') return 'Some files have unresolved conflicts from outside Git Manager. Resolve them in a terminal.'
+  if (operation === 'conflicts') return 'Some files have unresolved conflicts from outside Git Manager. Edit each one and stage it, or discard it.'
   return `${UNFINISHED_NAME[operation]} is in progress here, started outside Git Manager. Finish or abort it in a terminal.`
 }
 

@@ -75,11 +75,7 @@ export function useStashFlow(host: StashFlowHost) {
         await host.refreshFinished()
         const refArg = { index: stash.index, hash: stash.hash }
         const result = dropAfter ? await source.popStash(repo.id, refArg) : await source.applyStash(repo.id, refArg)
-        if (result.conflicts && result.conflicts.length > 0) {
-          report.warn(result.message, { repository: repo.name })
-        } else {
-          report.info(result.message)
-        }
+        report.info(result.message)
       } catch (error) {
         report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
       }

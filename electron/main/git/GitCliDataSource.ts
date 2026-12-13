@@ -30,6 +30,7 @@ import {
   recreatedMessage,
   remoteChanges,
 } from '../../../src/lib/remoteOperations'
+import type { OverwrittenFiles } from '../../../src/lib/overwrite'
 import { keptDespiteAsking, withStashedChanges } from '../../../src/lib/stash'
 import { untrackedOn, usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
@@ -69,7 +70,6 @@ import type {
   Repository,
   RunRequest,
   StagingGroup,
-  StashApplyResult,
   StashEntry,
   StashRef,
   StashRequest,
@@ -86,6 +86,7 @@ import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
 import { applyRun } from './partialStaging'
+import { conflictsCarryingTo } from './settledStash'
 import { stagePaths, unstagePaths } from './staging'
 import {
   applyStashEntry,
@@ -411,11 +412,11 @@ export class GitCliDataSource implements GitDataSource {
     return createStash(await this.folderOf(repoId), request)
   }
 
-  async applyStash(repoId: string, stash: StashRef): Promise<StashApplyResult> {
+  async applyStash(repoId: string, stash: StashRef): Promise<OperationResult> {
     return applyStashEntry(await this.folderOf(repoId), stash, false)
   }
 
-  async popStash(repoId: string, stash: StashRef): Promise<StashApplyResult> {
+  async popStash(repoId: string, stash: StashRef): Promise<OperationResult> {
     return applyStashEntry(await this.folderOf(repoId), stash, true)
   }
 
@@ -479,7 +480,8 @@ export class GitCliDataSource implements GitDataSource {
     const withChangesAlong = async () => switchedMessage(plan.branch, (await readWorkingTree(folder)).length, plan.tracking)
     if (!options.stash) {
       const outcome = await switchTo(folder, plan.args, plan.branch, true)
-      return outcome.kind === 'blocked' ? outcome : switched(await withChangesAlong(), outcome.hookComplaint)
+      if (outcome.kind === 'blocked') return { ...outcome, conflictsOnReturn: await conflictsCarryingTo(folder, plan.ref) }
+      return switched(await withChangesAlong(), outcome.hookComplaint)
     }
     const { moved, stashed } = await withChangesStashed(folder, autoStashMessage('switching', plan.branch), options.stash, () =>
       switchTo(folder, plan.args, plan.branch),
@@ -740,6 +742,8 @@ async function comparedRange(folder: string, hash: string): Promise<string[]> {
 interface SwitchPlan {
   args: string[]
   branch: string
+  /** What the switch goes to, as a full ref. */
+  ref: string
   /** The remote branch a new local branch tracks. */
   tracking?: string
 }
@@ -751,7 +755,7 @@ async function switchPlan(folder: string, branches: BranchLists, target: Checkou
 function localSwitchPlan(branches: BranchLists, name: string): SwitchPlan {
   if (!hasBranchNamed(branches.local, name)) throw new GitError(`Unknown branch: ${name}`)
   // --no-guess: never create a branch from a remote one of the same name; only a remote target does that.
-  return { args: ['--no-guess', name], branch: name }
+  return { args: ['--no-guess', name], branch: name, ref: localBranchRef(name) }
 }
 
 /** A new local branch, named as the remote one without its remote, tracking it. */
@@ -760,7 +764,7 @@ async function remoteSwitchPlan(folder: string, branches: BranchLists, remoteBra
   const name = localNameOf(remoteBranch, await remotesOf(folder))
   if (name === null) throw new GitError(`${remoteBranch} belongs to no remote`)
   if (hasBranchNamed(branches.local, name)) throw new GitError(`A local branch ${name} already exists`)
-  return { args: ['--track', remoteBranch], branch: name, tracking: remoteBranch }
+  return { args: ['--track', remoteBranch], branch: name, ref: `${REMOTE_BRANCH_PREFIX}${remoteBranch}`, tracking: remoteBranch }
 }
 
 function hasBranchNamed(branches: { name: string }[], name: string): boolean {
@@ -929,13 +933,14 @@ async function fastForward(
   upstream: Upstream,
   offerStash = false,
 ): Promise<{ message: string; blocked: BlockedChanges } | null> {
-  return git(folder, ['merge', '--ff-only', '--quiet', upstream.ref]).then(
+  // Set to stash by itself (merge.autoStash), git would leave conflict markers in the files and call the pull done.
+  return git(folder, ['merge', '--ff-only', '--no-autostash', '--quiet', upstream.ref]).then(
     () => null,
-    whenGitFails((error) => {
+    whenGitFails(async (error) => {
       const refusal = pullRefusal(error.stderr, upstream.name)
       if (offerStash && refusal) {
         const blocked = overwrittenFiles(error.stderr, 'merge')
-        if (blocked) return { message: refusal, blocked }
+        if (blocked) return { message: refusal, blocked: { ...blocked, conflictsOnReturn: await conflictsCarryingTo(folder, upstream.ref) } }
       }
       throw refusal === null ? error : new GitError(refusal, error.stderr, error.stdout)
     }),
@@ -961,7 +966,7 @@ function whenGitFails<Outcome>(handle: (error: GitError) => Outcome): (error: un
   }
 }
 
-type SwitchAttempt = { kind: 'switched'; hookComplaint: string | null } | { kind: 'blocked'; files: string[]; untracked: boolean }
+type SwitchAttempt = { kind: 'switched'; hookComplaint: string | null } | ({ kind: 'blocked' } & OverwrittenFiles)
 
 /**
  * `git switch`, answering what the repository's post-checkout hook complained of, or null when nothing

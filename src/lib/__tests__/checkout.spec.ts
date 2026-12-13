@@ -36,10 +36,10 @@ describe('autoStashMessage', () => {
 
 describe('blockedElsewhereMessage', () => {
   it('says what was in the way, and where to go on from', () => {
-    expect(blockedElsewhereMessage('storefront-web', { files: ['a.ts'], untracked: false })).toBe(
+    expect(blockedElsewhereMessage('storefront-web', { files: ['a.ts'], untracked: false, conflictsOnReturn: null })).toBe(
       'Pull didn’t go ahead: it would overwrite your changes to a.ts. Open storefront-web and press Pull again to stash them.',
     )
-    expect(blockedElsewhereMessage('storefront-web', { files: ['a.ts', 'b.ts'], untracked: true })).toBe(
+    expect(blockedElsewhereMessage('storefront-web', { files: ['a.ts', 'b.ts'], untracked: true, conflictsOnReturn: null })).toBe(
       'Pull didn’t go ahead: it would overwrite your untracked a.ts and b.ts. Open storefront-web and press Pull again to stash them.',
     )
   })

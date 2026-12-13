@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import type {
+  BlockedChanges,
   Branches,
   CheckoutOptions,
   CheckoutTarget,
@@ -106,21 +107,17 @@ export interface PendingCheckout {
 
 /** A checkout or pull waiting for the user to decide whether to stash uncommitted changes that are in the way. */
 export type PendingBlockedChanges =
-  | {
+  | ({
       kind: 'checkout'
       target: CheckoutTarget
       branch: string
       destination: string
       leaveCommits: boolean
-      files: string[]
-      untracked: boolean
-    }
-  | {
+    } & BlockedChanges)
+  | ({
       kind: 'pull'
       branch: string
-      files: string[]
-      untracked: boolean
-    }
+    } & BlockedChanges)
 
 /** A checkout the user asked for: what to switch to, the branch as they clicked it, and how. */
 interface CheckoutRequest {
@@ -903,6 +900,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         leaveCommits: Boolean(request.options.leaveCommits),
         files: result.files,
         untracked: result.untracked,
+        conflictsOnReturn: result.conflictsOnReturn,
       }
       report.info(`Uncommitted changes are in the way of switching to ${destination}`)
       return
@@ -1013,7 +1011,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function pull(pullOptions?: PullOptions): Promise<void> {
     const found: {
       diverged?: DivergedPull
-      blocked?: { repo: Repository; branch: string; files: string[]; untracked: boolean }
+      blocked?: { repo: Repository; branch: string } & BlockedChanges
     } = {}
     await runRemoteOperation('pull', 'Pulling…', async (repo) => {
       const branch = checkedOutBranch(repo)
@@ -1029,6 +1027,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
           branch: found.blocked.branch,
           files: found.blocked.files,
           untracked: found.blocked.untracked,
+          conflictsOnReturn: found.blocked.conflictsOnReturn,
         }
       } else {
         report.notice(blockedElsewhereMessage(found.blocked.repo.name, found.blocked), about(found.blocked.repo))

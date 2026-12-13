@@ -51,7 +51,7 @@ export interface SampleStash {
   files: SampleFileChange[]
   /** Working-tree changes restored when this stash is applied; derived from `files` when omitted. */
   workingTree?: SampleWorkingTreeChange[]
-  /** Paths that conflict when bringing this stash back (for testing conflict handling in browser mode). */
+  /** Paths that would conflict, so that bringing this stash back is refused. */
   conflictFiles?: string[]
 }
 
@@ -59,7 +59,7 @@ export interface SampleStash {
 export interface SampleBlockedChanges {
   files: string[]
   untracked?: boolean
-  /** Files that conflict when bringing the auto-stash back (`carry`). */
+  /** Files that would conflict when bringing the auto-stash back (`carry`), so that it stays stashed. */
   conflictsOnReturn?: string[]
 }
 

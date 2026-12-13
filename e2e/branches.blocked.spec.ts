@@ -47,15 +47,18 @@ test.describe('switching branches and merging with uncommitted changes in the wa
     await mergeDialog.getByRole('button', { name: 'Cancel' }).click()
   })
 
-  test('keeps the stash and warns when bringing stashed changes back after switching conflicts', async ({ page }) => {
+  test('offers only to leave changes stashed that would conflict on the way back, and leaves no file conflicted', async ({ page }) => {
     await sidebar(page).getByRole('button', { name: /^feature\/cart-redesign\b/ }).click()
     await sidebar(page).getByRole('button', { name: 'Checkout', exact: true }).click()
 
     const dialog = page.getByRole('dialog', { name: 'Stash changes before switching to feature/cart-redesign?' })
-    await dialog.getByTestId('blocked-stash-carry').click()
+    await expect(dialog).toContainText('bringing them back would conflict in src/cart/CartDrawer.tsx')
+    await expect(dialog.getByTestId('blocked-stash-carry')).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Stash and switch' }).click()
     await expect(dialog).toBeHidden()
     await expect(header(page).getByTestId('header-branch')).toHaveText('feature/cart-redesign')
-    await expect(page.getByTestId('toasts').locator('[data-kind="warning"]')).toContainText('The stash was kept.')
+    await expect(status(page)).toHaveText('Switched to feature/cart-redesign; your changes were left in a stash')
+    await expect(page.getByTestId('unfinished-operation')).toHaveCount(0)
     await expect(sidebar(page).getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(2)
   })
 })

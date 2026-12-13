@@ -44,6 +44,7 @@ describe('a switch that uncommitted changes are in the way of', () => {
       leaveCommits: false,
       files: [CART, 'src/styles/theme.css'],
       untracked: false,
+      conflictsOnReturn: null,
     })
     gm.cancelBlockedChanges()
     expect(gm.pendingBlockedChanges.value).toBeNull()
@@ -65,9 +66,10 @@ describe('a switch that uncommitted changes are in the way of', () => {
   it('warns, about the repository, when the changes had to stay in their stash', async () => {
     const gm = await onStorefront()
     await gm.checkoutBranch('feature/cart-redesign')
+    expect(gm.pendingBlockedChanges.value).toMatchObject({ conflictsOnReturn: [CART] })
     await gm.confirmBlockedChanges('carry')
     expect(gm.currentBranch.value).toBe('feature/cart-redesign')
-    const message = `Switched to feature/cart-redesign, but bringing your stashed changes back had conflicts in ${CART}. The stash was kept.`
+    const message = `Switched to feature/cart-redesign, but your changes are still in a stash: bringing them back would conflict in ${CART}`
     expect(raised(gm)).toEqual([{ kind: 'warning', message, context: 'storefront-web' }])
     expect(gm.stashes.value).toHaveLength(2)
   })
@@ -79,7 +81,7 @@ describe('a switch that uncommitted changes are in the way of', () => {
     source.checkout = async (repoId, target, options = {}) => {
       asked.push(options)
       if (!options.leaveCommits) return { kind: 'confirm', commitsLeft: 1 }
-      if (!options.stash) return { kind: 'blocked', files: [CART], untracked: false }
+      if (!options.stash) return { kind: 'blocked', files: [CART], untracked: false, conflictsOnReturn: null }
       return checkout(repoId, target, options)
     }
     const gm = await onStorefront(source)
@@ -112,7 +114,7 @@ describe('a pull that uncommitted changes are in the way of', () => {
   it('asks, and changes nothing when cancelled', async () => {
     const gm = await onStorefront()
     await gm.pull()
-    expect(gm.pendingBlockedChanges.value).toEqual({ kind: 'pull', branch: 'develop', files: [CART], untracked: false })
+    expect(gm.pendingBlockedChanges.value).toEqual({ kind: 'pull', branch: 'develop', files: [CART], untracked: false, conflictsOnReturn: null })
     gm.cancelBlockedChanges()
     expect(gm.status.value).toBe('Pull cancelled; nothing changed')
   })
@@ -129,9 +131,10 @@ describe('a pull that uncommitted changes are in the way of', () => {
   it('warns when the changes had to stay in their stash', async () => {
     const gm = await onStorefront(behindDevelop({ files: [CART], conflictsOnReturn: [CART] }))
     await gm.pull()
+    expect(gm.pendingBlockedChanges.value).toMatchObject({ kind: 'pull', conflictsOnReturn: [CART] })
     await gm.confirmBlockedChanges('carry')
     expect(raised(gm)).toEqual([
-      { kind: 'warning', message: expect.stringContaining(`had conflicts in ${CART}. The stash was kept.`), context: 'storefront-web' },
+      { kind: 'warning', message: expect.stringContaining(`bringing them back would conflict in ${CART}`), context: 'storefront-web' },
     ])
   })
 

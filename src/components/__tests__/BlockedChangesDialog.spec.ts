@@ -24,6 +24,7 @@ const CHECKOUT_PENDING: PendingBlockedChanges = {
   leaveCommits: false,
   files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'],
   untracked: false,
+  conflictsOnReturn: null,
 }
 
 const PULL_PENDING: PendingBlockedChanges = {
@@ -31,6 +32,7 @@ const PULL_PENDING: PendingBlockedChanges = {
   branch: 'main',
   files: ['notes.txt'],
   untracked: true,
+  conflictsOnReturn: null,
 }
 
 const open = (pending: PendingBlockedChanges | null, running = false) =>
@@ -48,6 +50,7 @@ describe('BlockedChangesDialog', () => {
   it('offers to bring the changes back or to leave them stashed, with Cancel as the button the keyboard is on', async () => {
     const wrapper = open(CHECKOUT_PENDING)
     expect(buttons(wrapper)).toEqual(['Cancel', 'Stash and leave stashed', 'Stash, switch, and bring back'])
+    expect(wrapper.text()).toContain('Your changes can come back afterwards without conflicts.')
     expect(wrapper.get('[autofocus]').text()).toBe('Cancel')
 
     await wrapper.get('[data-testid="blocked-stash-carry"]').trigger('click')
@@ -75,6 +78,20 @@ describe('BlockedChangesDialog', () => {
     const checkout = open({ ...CHECKOUT_PENDING, untracked: true })
     expect(checkout.text()).toContain('Switching to release/1.8 would overwrite untracked files:')
     expect(buttons(checkout)).toEqual(['Cancel', 'Stash and switch'])
+  })
+
+  it('doesn’t offer to bring back changes that would conflict, and says in which files', async () => {
+    const checkout = open({ ...CHECKOUT_PENDING, conflictsOnReturn: ['a.ts', 'b.ts'] })
+    expect(buttons(checkout)).toEqual(['Cancel', 'Stash and switch'])
+    expect(checkout.text()).toContain('Switching to release/1.8 would overwrite uncommitted changes in:')
+    expect(checkout.text()).toContain('Your changes will stay in the stash: bringing them back would conflict in a.ts and b.ts.')
+    await checkout.get('[data-testid="blocked-stash-keep"]').trigger('click')
+    expect(checkout.emitted('choose')).toEqual([['keep']])
+
+    // Git can find a conflict it puts in no file.
+    const pull = open({ ...PULL_PENDING, untracked: false, conflictsOnReturn: [] })
+    expect(buttons(pull)).toEqual(['Cancel', 'Stash and pull'])
+    expect(pull.text()).toContain('bringing them back would conflict with the files there.')
   })
 
   it('closes on Escape, unless the operation is running', async () => {

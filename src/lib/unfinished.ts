@@ -10,6 +10,9 @@ export const UNFINISHED_NAME: Record<UnfinishedOperation, string> = {
   conflicts: 'Unresolved conflicts',
 }
 
+/** Why nothing is stashed, brought back or merged until conflicts left over are dealt with. */
+export const CONFLICTS_LEFT = `${UNFINISHED_NAME.conflicts} are left from outside Git Manager: resolve or discard them first`
+
 /** An operation git is still in the middle of, rather than conflicts left over from one that has ended. */
 export type BlockingUnfinished = Exclude<UnfinishedOperation, 'conflicts'>
 

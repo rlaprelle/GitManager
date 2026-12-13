@@ -31,7 +31,6 @@ import type {
   Repository,
   RunRequest,
   StagingGroup,
-  StashApplyResult,
   StashEntry,
   StashRef,
   StashRequest,
@@ -147,12 +146,12 @@ export interface GitDataSource {
    * Brings a stash's changes back into the working tree and keeps the stash. If bringing it back conflicts,
    * the stash stays and `conflicts` lists the conflicted files.
    */
-  applyStash(repoId: string, stash: StashRef): Promise<StashApplyResult>
+  applyStash(repoId: string, stash: StashRef): Promise<OperationResult>
   /**
    * Brings a stash's changes back and removes it from the stack when clean. If bringing it back conflicts,
    * the stash stays and `conflicts` lists the conflicted files.
    */
-  popStash(repoId: string, stash: StashRef): Promise<StashApplyResult>
+  popStash(repoId: string, stash: StashRef): Promise<OperationResult>
   /** Permanently deletes one stash from the stack. Refuses if the stash stack shifted since it was listed. */
   dropStash(repoId: string, stash: StashRef): Promise<OperationResult>
   /** Whether git knows the name and email to commit with, and what its config has for them. */

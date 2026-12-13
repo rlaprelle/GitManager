@@ -213,6 +213,11 @@ export type StashMode = 'carry' | 'keep'
 export interface BlockedChanges {
   files: string[]
   untracked: boolean
+  /**
+   * The files the changes would conflict in if they were stashed and brought back afterwards: null when they'd come
+   * back cleanly, and none when git finds a conflict that is in no one file.
+   */
+  conflictsOnReturn: string[] | null
 }
 
 export interface PullOptions {
@@ -230,8 +235,7 @@ export interface OperationResult {
   /** Set when Pull couldn't fast-forward because uncommitted changes would be overwritten; nothing moved yet. */
   blocked?: BlockedChanges
   /**
-   * Set when the changes stashed for this were to come back and their stash is still there: they conflicted, or
-   * couldn't come back at all. The message says which.
+   * Set when the changes stashed for this were to come back and their stash is still there. The message says why.
    */
   stashKept?: boolean
 }
@@ -318,7 +322,7 @@ export interface CheckoutOptions {
 export type CheckoutResult =
   | { kind: 'switched'; branch: string; message: string; stashKept?: boolean }
   | { kind: 'confirm'; commitsLeft: number }
-  | { kind: 'blocked'; files: string[]; untracked: boolean }
+  | ({ kind: 'blocked' } & BlockedChanges)
 
 /** A branch the repository lists. Its kind matters, because a local branch may itself be named 'origin/x'. */
 export interface ListedBranch {
@@ -482,11 +486,4 @@ export interface StashRequest {
 export interface StashRef {
   index: number
   hash: string
-}
-
-/** Outcome of bringing a stash back: clean, or with conflicts (in which case the stash stayed on the stack). */
-export interface StashApplyResult {
-  message: string
-  /** Paths left with conflicts; absent when the stash applied cleanly. */
-  conflicts?: string[]
 }
