@@ -357,6 +357,51 @@ describe('finishing when things have changed outside the app', () => {
     expect(gm.mergeConflictsLeft.value).toBe(0)
   })
 
+  it.each([
+    ['the stash fits', undefined],
+    ['it conflicts too', CLASH],
+  ])('waits for its branch when another was checked out in a terminal, where %s', async (_where, onReturn) => {
+    const { source, storefront } = samples(CLASH)
+    const gm = await resolving(source)
+    resolveAll(gm)
+    const choices = gm.mergeSession.value
+    storefront.currentBranch = 'main'
+    changeFiles(storefront)
+    storefront.stashes![0]!.onReturn = onReturn
+    const message = 'main is checked out now: check out develop to finish bringing the stash back, or leave it stashed'
+    for (const _press of ['first', 'second']) {
+      await gm.completeMerge()
+      expect(raised(gm).at(-1)).toEqual({ kind: 'warning', message, ...HERE })
+      expect(gm.mergeSession.value).toEqual(choices)
+      expect(messages(gm)).toEqual([PROMO])
+      expect(kept.has(KEY)).toBe(true)
+    }
+  })
+
+  it('waits for its branch when a commit was checked out in a terminal', async () => {
+    const { source, storefront } = samples(CLASH)
+    const gm = await resolving(source)
+    resolveAll(gm)
+    storefront.currentBranch = null
+    await gm.completeMerge()
+    const message = 'No branch is checked out now: check out develop to finish bringing the stash back, or leave it stashed'
+    expect(raised(gm)).toEqual([{ kind: 'warning', message, ...HERE }])
+    expect(gm.mergeSession.value?.kind).toBe('stash')
+  })
+
+  it('keeps the choices, saying why it failed, when its repository was taken off the list meanwhile', async () => {
+    const { source, storefront } = samples(CLASH)
+    const gm = await resolving(source)
+    resolveAll(gm)
+    changeFiles(storefront)
+    const list = source.listRepositories.bind(source)
+    source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'storefront')
+    await gm.completeMerge()
+    expect(gm.repository.value?.id).not.toBe('storefront')
+    expect(raised(gm)).toContainEqual({ kind: 'failure', message: `Failed: ${STASH_MOVED_SINCE}`, ...HERE })
+    expect(kept.has(KEY)).toBe(true)
+  })
+
   it('says when the stash has gone', async () => {
     const { source, storefront } = samples(CLASH)
     const gm = await resolving(source)
@@ -438,6 +483,46 @@ describe('a half-finished one, after a restart', () => {
       repo.localBranches = repo.localBranches.filter((branch) => branch.name !== 'develop')
     })
     expect(gm.mergeSession.value).toMatchObject({ kind: 'stash', into: 'main' })
+  })
+
+  it('waits when the branches can’t be read, whose own may still be there', async () => {
+    const { repositories, storefront, source } = samples(CLASH)
+    await resolving(source)
+    storefront.currentBranch = 'main'
+    storefront.stashes![0]!.onReturn = undefined
+    const again = new MockGitDataSource(repositories, 0)
+    again.getBranches = async () => Promise.reject(new Error('locked'))
+    const gm = await onStorefront(again)
+    expect(raised(gm)).toContainEqual({ kind: 'notice', message: expect.stringContaining('are waiting: check out develop to continue'), ...HERE })
+    expect(kept.has(KEY)).toBe(true)
+  })
+
+  describe('made on a detached HEAD', () => {
+    async function detached({ sameFiles }: { sameFiles: boolean }) {
+      const { repositories, storefront, source } = samples(CLASH)
+      storefront.currentBranch = null
+      const before = await resolving(source)
+      const session = before.mergeSession.value!
+      storefront.currentBranch = 'main'
+      const again = new MockGitDataSource(repositories, 0)
+      const preview = await again.previewStash('storefront', { index: 0, hash: before.stashes.value[0]!.hash })
+      const onto = sameFiles && session.kind === 'stash' ? session.onto : preview.onto
+      again.previewStash = async () => ({ ...preview, conflicts: sameFiles ? preview.conflicts : [], onto })
+      return onStorefront(again)
+    }
+
+    it('comes back on a branch whose files are the same: one started there, say', async () => {
+      const gm = await detached({ sameFiles: true })
+      expect(gm.mergeSession.value?.kind).toBe('stash')
+    })
+
+    it('waits on a branch whose files are others', async () => {
+      const gm = await detached({ sameFiles: false })
+      expect(gm.mergeSession.value).toBeNull()
+      const message = `Your choices for the stash “${PROMO}” are waiting: check out the commit you made them on to continue`
+      expect(raised(gm)).toEqual([{ kind: 'notice', message, ...HERE }])
+      expect(kept.has(KEY)).toBe(true)
+    })
   })
 
   it('is dropped, saying so, when the stash has gone', async () => {

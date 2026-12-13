@@ -226,15 +226,14 @@ export function useStashReturnFlow(host: StashReturnHost) {
     const say = (message: string) => {
       if (!quietly) resolver.sayWaiting(repo, message)
     }
-    // Read now: while git answers, another repository may be opened, whose branches these would then be.
-    const isLocal = host.branches.value.local.some((branch) => branch.name === into)
-    const waitsForBranch = isLocal && repo.currentBranch !== into
-    const waitingForBranch = `Your choices for the stash “${stash.message}” are waiting: check out ${into} to continue`
+    // Asked now: while git answers, another repository may be opened, whose branches these would then be.
+    const elsewhere = isElsewhere(repo, into)
+    const waitingForBranch = `Your choices for the stash “${stash.message}” are waiting: check out ${whereMade(into)} to continue`
     try {
       // Looked for first: checking out its branch would be for nothing when the stash has gone.
       const entry = await entryOf(repo, stash.hash)
-      if (entry && waitsForBranch) return say(waitingForBranch)
-      resolver.noLongerWaiting(waitingForBranch)
+      if (entry && elsewhere && into !== null) return say(waitingForBranch)
+      if (!elsewhere) resolver.noLongerWaiting(waitingForBranch)
       if (!entry) {
         resolver.forgetStash(repo.id, stash.hash)
         report.warn(`Your choices for the stash “${stash.message}” were dropped: it is no longer in the list`, about(repo))
@@ -249,10 +248,21 @@ export function useStashReturnFlow(host: StashReturnHost) {
         resolver.showSaved(draft)
         resolver.noLongerWaiting()
         report.info(`Continuing to bring back “${stash.message}” · ${NOTHING_ON_DISK}`)
-      } else await workOutAgain(repo, draft, entry, preview)
+      } else if (elsewhere) say(waitingForBranch)
+      else await workOutAgain(repo, draft, entry, preview)
     } catch (error) {
       say(notYet(stash.message, errorMessage(error)))
     }
+  }
+
+  /**
+   * Whether another branch is checked out than the one the choices were made on (null: on a detached HEAD), which they
+   * wait for unless it has gone. With no branches listed, they couldn't be read, and it may still be there.
+   */
+  function isElsewhere(repo: Repository, into: string | null): boolean {
+    const { local } = host.branches.value
+    const gone = into !== null && local.length > 0 && !local.some((branch) => branch.name === into)
+    return repo.currentBranch !== into && !gone
   }
 
   /** The files changed since the choices were made: the conflicts are worked out again, keeping the choices that still apply. */
@@ -299,13 +309,22 @@ export function useStashReturnFlow(host: StashReturnHost) {
   async function explainFailure(repo: Repository, session: StashSession, reason: string): Promise<void> {
     const fail = (why: string) => report.failure(`Failed: ${why}`, about(repo))
     if (!reason.includes(STASH_MOVED_SINCE)) return fail(reason)
+    // A branch checked out in a terminal may be why: the one the app last read says nothing of it.
+    await host.reload()
+    const open = host.repository.value
+    if (open?.id !== repo.id) return fail(reason)
+    if (isElsewhere(open, session.into)) {
+      const now = open.currentBranch === null ? 'No branch is checked out now' : `${open.currentBranch} is checked out now`
+      report.warn(`${now}: check out ${whereMade(session.into)} to finish bringing the stash back, or leave it stashed`, about(repo))
+      return
+    }
     try {
       const entry = await entryOf(repo, session.stash.hash)
       if (!entry) return fail(reason)
       const preview = await source.previewStash(repo.id, refOf(entry))
       const refusal = stashRefusal(entry, preview)
       if (refusal !== null) return fail(refusal)
-      await workOutAgain(repo, session, entry, preview)
+      await workOutAgain(open, session, entry, preview)
     } catch (again) {
       fail(errorMessage(again))
     }
@@ -327,6 +346,10 @@ export function useStashReturnFlow(host: StashReturnHost) {
 
 function progressOf(pop: boolean): string {
   return pop ? 'Popping stash…' : 'Applying stash…'
+}
+
+function whereMade(into: string | null): string {
+  return into ?? 'the commit you made them on'
 }
 
 /** What the status bar says while the dialog asks. */

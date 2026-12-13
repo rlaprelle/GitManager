@@ -107,7 +107,7 @@ describe('MergeDialog', () => {
     const wrapper = mountDialog({ preview: preview({ unsurePlaces }) })
     expect(wrapper.findAll('[data-testid="merge-places"] p').map((note) => note.text())).toEqual([
       'utils/ was moved to lib/, so utils/money.ts will go in lib/ too.',
-      'Git couldn’t tell where docs/tax.md belongs, now that the files around it have moved. It will stay where it is.',
+      'The files around docs/tax.md have moved, but it will stay where it is.',
     ])
     expect(submit(wrapper).attributes('disabled')).toBeUndefined()
     wrapper.unmount()

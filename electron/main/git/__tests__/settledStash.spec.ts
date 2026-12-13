@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { NOTHING_IN_QUESTION } from '../../../../src/lib/stash'
@@ -31,6 +31,24 @@ describe('carryingTo', () => {
     expect(await carryingTo(folder, 'refs/heads/main')).toEqual(NOTHING_IN_QUESTION)
     expect(await readWorkingTree(folder)).toEqual(before)
     expect(await readStashCount(folder)).toBe(0)
+  })
+
+  it('says where untracked files go too, when their folder has moved on the other commit', async () => {
+    const folder = await createScratchRepository(fixtures, 'settled-moved')
+    await mkdir(join(folder, 'utils'))
+    await commitInFixture(fixtures, folder, 'utils/dates.ts', 'dates 1\ndates 2\n', 'Add dates')
+    await commitInFixture(fixtures, folder, 'notes.txt', 'line 1\n', 'Add notes')
+    await gitInFixture(fixtures, folder, 'checkout', '--quiet', '-b', 'other')
+    await gitInFixture(fixtures, folder, 'mv', 'utils', 'lib')
+    await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Move utils to lib')
+    await gitInFixture(fixtures, folder, 'checkout', '--quiet', 'main')
+    await writeFile(join(folder, 'notes.txt'), 'mine\n')
+    await writeFile(join(folder, 'utils', 'rates.ts'), 'rates\n')
+    expect(await carryingTo(folder, 'refs/heads/other')).toEqual({
+      ...NOTHING_IN_QUESTION,
+      unsurePlaces: [{ path: 'utils/rates.ts', goesTo: null }],
+    })
+    expect(await carryingTo(folder, 'refs/heads/main')).toEqual(NOTHING_IN_QUESTION)
   })
 
   it('has nothing to say when git can’t stash the changes at all: stashing them says why, if it’s asked for', async () => {

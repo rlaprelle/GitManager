@@ -283,7 +283,7 @@ export type MergeOutcome =
 export interface UnsurePlace {
   /** Where its own branch has it. */
   path: string
-  /** Where the merge puts it, when its folder has one new place; null when git couldn't tell, and it stays at `path`. */
+  /** Where the merge puts it, when its folder has one new place; null when it stays at `path`: git couldn't tell, or it is a stash's untracked file. */
   goesTo: string | null
 }
 

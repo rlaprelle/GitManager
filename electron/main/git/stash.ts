@@ -1,5 +1,4 @@
-import { lstat, readdir, rm, rmdir } from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
+import { lstat, rm, rmdir } from 'node:fs/promises'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { type OverwrittenFiles, overwriteRefusal } from '../../../src/lib/overwrite'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
@@ -41,7 +40,8 @@ import { insideRepoPath } from './discard'
 import { checkedOutBranch, parseTreeChanges, unfinishedOperation } from './merge'
 import { overwrittenFiles, parseNameStatus } from './parse'
 import { GitError, runGit } from './runGit'
-import { type StashPlan, planStash, settleStash, stashConflictFiles } from './settledStash'
+import { type SettledStash, type StashPlan, planStash, settleStash, stashConflictFiles } from './settledStash'
+import { foldersAbove } from './unsurePlaces'
 import { readWorkingTree } from './workingTree'
 
 // Stashing uncommitted changes and bringing them back, using git's own stash stack (`refs/stash`).
@@ -216,7 +216,7 @@ async function planReturn(folder: string, entry: StashEntry): Promise<StashRetur
   if (unfinished !== null) throw new GitError(unfinishedStashReason(unfinished))
   const untracked = (await stashUntrackedFiles(folder, entry.hash)).map((file) => file.path)
   // Git writes the stash's tracked edits even when something is where an untracked file goes, so look first.
-  const [{ inTheWay, newFolders }, plan] = await Promise.all([lookWhereFilesGo(folder, untracked), planStash(folder, entry.hash)])
+  const [{ inTheWay, newFolders }, plan] = await Promise.all([lookWhereFilesGo(folder, untracked), planStash(folder, entry.hash, untracked)])
   const tracked = await trackedFilesInTheWay(folder, plan)
   const blockedBy = { changed: tracked.changed, untracked: [...tracked.untracked, ...inTheWay] }
   return { plan, preview: { ...plan.comesTo, onto: plan.onto, blockedBy }, untracked, newFolders }
@@ -235,20 +235,35 @@ async function trackedFilesInTheWay(folder: string, { onto, merged }: StashPlan)
   ])
   const changes = parseTreeChanges(diff).filter((change) => !change.submodule)
   const paths = new Set(changes.map((change) => change.path))
-  const changed = working.filter(({ path, untracked, unstagedHalf }) => paths.has(path) && !untracked && unstagedHalf && unstagedHalf.status !== 'D')
-  const added = changes.filter((change) => change.added).map((change) => change.path)
-  const onDisk = await Promise.all(added.map((path) => isOnDisk(folder, path)))
-  return { changed: changed.map((change) => change.path), untracked: added.filter((_, index) => onDisk[index]) }
+  const { untracked, otherwiseSpelt } = await filesInPlaceOf(folder, changes.filter((change) => change.added).map((change) => change.path))
+  for (const path of otherwiseSpelt) paths.add(path)
+  const changed = working.filter((change) => paths.has(change.path) && !change.untracked && change.unstagedHalf && change.unstagedHalf.status !== 'D')
+  return { changed: changed.map((change) => change.path), untracked }
 }
 
 /**
- * Whether a file is there under exactly this name. On Windows and macOS a file is found by its name in any capitals:
- * when the stash changed only those, what is there is the file itself, and not in its way.
+ * What is where the stash adds these files. On Windows and macOS a file is found by its name in any capitals, and git
+ * would overwrite it all the same, so one git doesn't track is in the way however it is spelt. When git tracks it under
+ * the other spelling (`otherwiseSpelt`), the stash only changed the capitals: it is that file, not one in its way.
  */
-async function isOnDisk(folder: string, path: string): Promise<boolean> {
-  const place = insideRepoPath(folder, path)
-  const entries = await readdir(dirname(place), { withFileTypes: true }).catch(() => [])
-  return entries.some((entry) => entry.name === basename(place) && !entry.isDirectory())
+async function filesInPlaceOf(folder: string, added: string[]): Promise<{ untracked: string[]; otherwiseSpelt: string[] }> {
+  const look = (path: string) => lstat(insideRepoPath(folder, path), { bigint: true }).catch(() => null)
+  const places = await Promise.all(added.map(async (path) => ({ path, file: await look(path) })))
+  const taken = places.flatMap(({ path, file }) => (file && !file.isDirectory() ? [{ path, file }] : []))
+  if (taken.length === 0) return { untracked: [], otherwiseSpelt: [] }
+
+  const tracked = (await runGit(folder, ['ls-files', '-z'])).split('\0').filter(Boolean)
+  const found = await Promise.all(
+    taken.map(async ({ path, file }) => {
+      const spellings = tracked.filter((name) => name.toLowerCase() === path.toLowerCase())
+      const files = await Promise.all(spellings.map(async (name) => ({ name, file: await look(name) })))
+      return { path, trackedAs: files.find((other) => other.file?.ino === file.ino && other.file.dev === file.dev)?.name }
+    }),
+  )
+  return {
+    untracked: found.filter(({ trackedAs }) => trackedAs === undefined).map(({ path }) => path),
+    otherwiseSpelt: found.flatMap(({ trackedAs }) => trackedAs ?? []),
+  }
 }
 
 /**
@@ -282,6 +297,8 @@ async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean,
     for (const path of newFolders.reverse()) await rmdir(insideRepoPath(folder, path)).catch(() => {})
     throw overwriteRefused(error) ?? error
   }
+  // Only the index: the files are as the user wants them.
+  if (settled.nothingStaged) await runGit(folder, ['read-tree', '--reset', plan.onto])
   if (!dropAfter) return { message: stashAppliedMessage(entry) }
   await dropByHash(folder, entry.hash)
   return { message: stashPoppedMessage(entry) }
@@ -302,20 +319,14 @@ async function lookWhereFilesGo(folder: string, files: string[]): Promise<{ inTh
   }
 }
 
-/** 'a/b/c.txt' → ['a', 'a/b'] */
-function foldersAbove(path: string): string[] {
-  const names = path.split('/')
-  return names.slice(1).map((_, index) => names.slice(0, index + 1).join('/'))
-}
-
 /**
  * `git stash apply` of a settled stash, with `--index` (what was staged comes back staged) when nothing is staged now:
  * with something staged, git resets the index on the way and would unstage it. In English whatever the user's
  * language is: what git says is how changes in the way are known.
  */
-async function applyKeepingStaged(folder: string, settled: string): Promise<void> {
+async function applyKeepingStaged(folder: string, settled: SettledStash): Promise<void> {
   const somethingStaged = (await readWorkingTree(folder)).some((change) => change.stagedHalf !== null)
-  await runGit(folder, ['stash', 'apply', '--quiet', ...(somethingStaged ? [] : ['--index']), settled], { env: { LC_ALL: 'C' } })
+  await runGit(folder, ['stash', 'apply', '--quiet', ...(somethingStaged ? [] : ['--index']), settled.hash], { env: { LC_ALL: 'C' } })
 }
 
 function overwriteRefused(error: unknown): StashWouldOverwrite | null {

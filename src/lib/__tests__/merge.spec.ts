@@ -124,10 +124,10 @@ describe('placeNotes', () => {
   it('says which files stay where they are because Git couldn’t tell where they belong', () => {
     const stays = (path: string) => ({ path, goesTo: null })
     expect(placeNotes([stays('utils/money.ts')])).toEqual([
-      'Git couldn’t tell where utils/money.ts belongs, now that the files around it have moved. It will stay where it is.',
+      'The files around utils/money.ts have moved, but it will stay where it is.',
     ])
     expect(placeNotes([stays('utils/money.ts'), stays('docs/tax.md')])).toEqual([
-      'Git couldn’t tell where utils/money.ts and docs/tax.md belong, now that the files around them have moved. They will stay where they are.',
+      'The files around utils/money.ts and docs/tax.md have moved, but they will stay where they are.',
     ])
   })
 })

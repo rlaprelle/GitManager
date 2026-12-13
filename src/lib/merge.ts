@@ -121,9 +121,9 @@ export function placeNotes(places: UnsurePlace[]): string[] {
 
 function stayingNote(files: string[]): string {
   if (files.length === 1) {
-    return `Git couldn’t tell where ${files[0]!} belongs, now that the files around it have moved. It will stay where it is.`
+    return `The files around ${files[0]!} have moved, but it will stay where it is.`
   }
-  return `Git couldn’t tell where ${fileList(files)} belong, now that the files around them have moved. They will stay where they are.`
+  return `The files around ${fileList(files)} have moved, but they will stay where they are.`
 }
 
 function folderOf(path: string): string {

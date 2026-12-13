@@ -193,22 +193,38 @@ describe('applyStashEntry with the conflicts resolved', () => {
     ])
   })
 
-  it('stages nothing when the stash had moved the file it conflicts in, rather than half the move', async () => {
+  it.each([
+    ['with nothing staged now', false],
+    ['leaving what is staged now as it is', true],
+  ])('stages nothing when the stash had moved the file it conflicts in, rather than half the move, %s', async (_when, stagedSince) => {
     const folder = await scratch()
+    await commitInFixture(fixtures, folder, 'other.txt', 'other\n', 'Add another')
+    await commitInFixture(fixtures, folder, 'since.txt', 'since\n', 'Add one more')
     const text = Array.from({ length: 12 }, (_, n) => `line ${n}\n`)
     await commitInFixture(fixtures, folder, 'notes.txt', text.join(''), 'Add notes')
     await git(folder, 'mv', 'notes.txt', 'moved.txt')
     await put(folder, 'moved.txt', ['stashed\n', ...text.slice(1)].join(''))
+    await put(folder, 'other.txt', 'stashed\n')
+    await put(folder, 'brandnew.txt', 'stashed\n')
     await git(folder, 'add', '--all')
     const ref = await stashAll(folder)
     await commitInFixture(fixtures, folder, 'notes.txt', ['committed\n', ...text.slice(1)].join(''), 'Diverge notes')
+    if (stagedSince) {
+      await put(folder, 'since.txt', 'staged since\n')
+      await git(folder, 'add', 'since.txt')
+    }
 
     const { onto, conflicts } = await previewStash(folder, ref)
     expect(conflicts).toEqual(['moved.txt'])
     const settled = ['both\n', ...text.slice(1)].join('')
     await applyStashEntry(folder, ref, true, { onto, files: [{ path: 'moved.txt', text: settled }] })
     expect(await read(folder, 'moved.txt')).toBe(settled)
-    expect((await readWorkingTree(folder)).map(({ stagedHalf }) => stagedHalf?.status ?? null)).not.toContain('D')
+    expect(await git(folder, 'diff', '--cached', '--name-status', '--no-renames')).toBe(stagedSince ? 'M\tsince.txt\n' : '')
+    expect(await read(folder, 'other.txt')).toBe('stashed\n')
+    expect(await read(folder, 'brandnew.txt')).toBe('stashed\n')
+    expect((await states(folder)).map(([path]) => path).sort()).toEqual(
+      ['brandnew.txt', 'moved.txt', 'notes.txt', 'other.txt', ...(stagedSince ? ['since.txt'] : [])],
+    )
   })
 
   it('leaves what is staged now staged, and merges onto it', async () => {
@@ -252,6 +268,42 @@ describe('files a stash adds', () => {
     expect(await read(folder, 'settings.txt')).toBe('mine, ignored\n')
   })
 
+  // Elsewhere the two names are two files, and neither is in the other's way.
+  it.skipIf(process.platform !== 'win32')('never overwrite one whose name differs only in capitals, where that is the same file', async () => {
+    const folder = await scratch()
+    await put(folder, 'Settings.txt', 'stashed\n')
+    await git(folder, 'add', 'Settings.txt')
+    const ref = await stashAll(folder)
+    await commitInFixture(fixtures, folder, '.gitignore', 'settings.txt\n', 'Ignore settings')
+    await put(folder, 'settings.txt', 'mine, ignored\n')
+    await expect(applyStashEntry(folder, ref, true)).rejects.toThrow('untracked file Settings.txt would be overwritten')
+    expect(await read(folder, 'settings.txt')).toBe('mine, ignored\n')
+    expect(await readStashCount(folder)).toBe(1)
+  })
+
+  it.skipIf(process.platform !== 'win32')('never overwrite changes to the file whose capitals are all the stash changed', async () => {
+    const folder = await scratch()
+    await commitInFixture(fixtures, folder, 'notes.txt', 'line 1\n', 'Add notes')
+    await git(folder, 'mv', 'notes.txt', 'Notes.txt')
+    const ref = await stashAll(folder)
+    await put(folder, 'notes.txt', 'mine, not staged\n')
+    await expect(applyStashEntry(folder, ref, true)).rejects.toThrow('your changes to notes.txt would be overwritten')
+    expect(await read(folder, 'notes.txt')).toBe('mine, not staged\n')
+  })
+
+  it('aren’t in their own way when the stash only changed the capitals of their folder', async () => {
+    const folder = await scratch()
+    await mkdir(join(folder, 'docs'))
+    await commitInFixture(fixtures, folder, 'docs/notes.txt', 'line 1\n', 'Add notes')
+    // By way of another name: Windows refuses to rename a folder to itself.
+    await git(folder, 'mv', 'docs', 'elsewhere')
+    await git(folder, 'mv', 'elsewhere', 'Docs')
+    const ref = await stashAll(folder)
+    expect((await previewStash(folder, ref)).blockedBy).toEqual(NOTHING)
+    await applyStashEntry(folder, ref, true)
+    expect(await git(folder, 'ls-files')).toContain('Docs/notes.txt')
+  })
+
   it('aren’t in their own way when the stash only changed a name’s capitals', async () => {
     const folder = await scratch()
     await commitInFixture(fixtures, folder, 'notes.txt', 'line 1\n', 'Add notes')
@@ -289,6 +341,37 @@ describe('a stash whose new files’ folder has moved since', () => {
     expect(await states(folder)).toEqual([['lib/money.ts', 'A', 'all']])
     expect(await read(folder, 'lib/money.ts')).toBe('export const money = 1\n')
     expect(await readStashCount(folder)).toBe(0)
+  })
+
+  it('says that a new file git doesn’t track goes back where it was, though its folder has moved', async () => {
+    const { folder } = await adding()
+    await git(folder, 'stash', 'drop', '--quiet')
+    await mkdir(join(folder, 'utils', 'deep'))
+    await put(folder, 'utils/deep/rates.ts', 'rates\n')
+    await put(folder, 'todo.txt', 'in no folder\n')
+    const ref = await stashAll(folder)
+    const here = await previewStash(folder, ref)
+    expect(here.unsurePlaces).toEqual([])
+    await git(folder, 'mv', 'utils', 'lib')
+    await commitAll(folder, 'Move utils to lib')
+
+    expect(await previewStash(folder, ref)).toMatchObject({ conflicts: [], unsurePlaces: [{ path: 'utils/deep/rates.ts', goesTo: null }] })
+    await applyStashEntry(folder, ref, true)
+    expect(await read(folder, 'utils/deep/rates.ts')).toBe('rates\n')
+  })
+
+  it('has nothing to say of an untracked file whose folder is only gone, or lost some of its files', async () => {
+    const { folder } = await adding()
+    await git(folder, 'stash', 'drop', '--quiet')
+    await put(folder, 'utils/rates.ts', 'rates\n')
+    const ref = await stashAll(folder)
+    await git(folder, 'mv', 'utils/dates.ts', 'dates.ts')
+    await commitAll(folder, 'Move one out')
+    expect((await previewStash(folder, ref)).unsurePlaces).toEqual([])
+    await git(folder, 'reset', '--quiet', '--hard', 'HEAD~1')
+    await git(folder, 'rm', '-r', '--quiet', 'utils')
+    await commitAll(folder, 'Remove utils')
+    expect((await previewStash(folder, ref)).unsurePlaces).toEqual([])
   })
 
   it('comes back with its files where they were when the folder was split up', async () => {
