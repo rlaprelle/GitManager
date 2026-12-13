@@ -249,9 +249,10 @@ test('a test run keeps every window off screen, DevTools included, and never tak
   // Said outright, so that this holds even in a run told to show the windows (to watch the other tests).
   await launch(undefined, { GIT_MANAGER_HIDDEN_WINDOW: '1' })
   await expect(status()).toHaveText('Ready')
-  // The page has painted by now (a capture waits for a frame), so a window that was to be shown has been:
-  // "Ready" alone comes before the first paint, and a shown window would still pass for hidden.
-  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.capturePage())
+  // Once a capture answers, the page has painted, so a window that was to be shown has been: "Ready" alone
+  // can come before the first paint, and a shown window would still pass for hidden. Until there is a frame
+  // to copy, Chromium refuses the capture (UnknownVizError), so ask until it answers.
+  await expect(() => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.capturePage().then(() => undefined))).toPass({ timeout: 10_000 })
   const windows = () =>
     app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((each) => ({ visible: each.isVisible(), focused: each.isFocused() })))
   expect(await windows()).toEqual([{ visible: false, focused: false }])
