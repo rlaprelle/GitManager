@@ -82,7 +82,7 @@ describe('GitCliDataSource merging', () => {
         { path: 'session.ts', text: 'x\n' },
         { path: 'README.md', text: 'x\n' },
       ]),
-    ).rejects.toThrow('Not a conflicted file of this merge: README.md')
+    ).rejects.toThrow('Not a conflicted file: README.md')
     expect(await snapshot(folder)).toEqual(before)
   })
 

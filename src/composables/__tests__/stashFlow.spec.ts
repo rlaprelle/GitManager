@@ -191,42 +191,6 @@ describe('a refresh while a stash is selected', () => {
   })
 })
 
-describe('bringing a stash back', () => {
-  it('keeps it when applied, and removes it when popped', async () => {
-    const gm = await onStorefront()
-    const changes = gm.repository.value!.changedFileCount
-    await gm.applyStash(gm.stashes.value[0]!)
-    expect(gm.status.value).toBe(`Applied stash@{0} (stash kept): ${PROMO}`)
-    expect(messages(gm)).toEqual([PROMO])
-    expect(gm.repository.value!.changedFileCount).toBe(changes + 1)
-
-    await gm.createStash({ message: 'Everything', includeUntracked: true })
-    await gm.popStash(gm.stashes.value[0]!)
-    expect(gm.status.value).toBe('Applied and removed stash@{0}: Everything')
-    expect(messages(gm)).toEqual([PROMO])
-  })
-
-  it('says which files it would conflict in, and changes nothing', async () => {
-    const { source } = samples((storefront) => (storefront.stashes![0]!.conflictFiles = ['src/cart/CartDrawer.tsx']))
-    const gm = await onStorefront(source)
-    const before = gm.uncommittedRows.value
-    await gm.popStash(gm.stashes.value[0]!)
-    const message =
-      'Failed: bringing stash@{0} back would conflict in src/cart/CartDrawer.tsx. Nothing was changed, and the stash is still there.'
-    expect(raised(gm)).toEqual([{ kind: 'failure', message, context: 'storefront-web' }])
-    expect(messages(gm)).toEqual([PROMO])
-    expect(gm.uncommittedRows.value).toEqual(before)
-  })
-
-  it('says why it couldn’t', async () => {
-    const { source } = samples()
-    source.applyStash = async () => Promise.reject(new Error('disk full'))
-    const gm = await onStorefront(source)
-    await gm.applyStash(gm.stashes.value[0]!)
-    expect(raised(gm)).toEqual([{ kind: 'failure', message: 'Failed: disk full', context: 'storefront-web' }])
-  })
-})
-
 describe('deleting a stash', () => {
   it('asks first, and keeps it when the answer is no', async () => {
     const gm = await onStorefront()

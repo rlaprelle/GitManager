@@ -4,6 +4,7 @@ import type { MergeDialogState } from '@/composables/mergeFlow'
 import { mergeSummary, placeNotes } from '@/lib/merge'
 import type { MergePreview } from '@/types/git'
 import GmIcon from './GmIcon.vue'
+import SavedResolutionNote from './SavedResolutionNote.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -94,10 +95,7 @@ function onChoose(event: Event): void {
           else has changed.
         </p>
 
-        <p v-if="state.waiting" class="m-0 rounded-lg bg-gm-selected px-3 py-2 leading-[1.5] text-gm-soft [overflow-wrap:anywhere]" data-testid="merge-waiting">
-          Your merge of <span class="font-mono">{{ state.waiting.branch }}</span> into
-          <span class="font-mono">{{ state.waiting.into }}</span> is saved and waiting.
-        </p>
+        <SavedResolutionNote v-if="state.waiting" :saved="state.waiting" />
 
         <label class="flex flex-col gap-1.5 text-[12px] text-gm-muted">
           Branch to merge

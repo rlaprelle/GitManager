@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import type { StashPreview } from '@/types/git'
 import {
+  NOTHING_IN_QUESTION,
   NOTHING_TO_STASH,
   NO_COMMIT_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
@@ -9,12 +11,15 @@ import {
   bringingBackWouldOverwrite,
   failedWithChangesStashed,
   keptDespiteAsking,
+  keptStashResult,
+  needsAnswer,
   parseStashSubject,
   stashAppliedMessage,
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
   stashRefName,
+  stashRefusal,
   stashWouldConflict,
   unfinishedStashReason,
   withStashedChanges,
@@ -60,7 +65,35 @@ describe('stash rules and wording', () => {
     expect(stashWouldConflict(entry, ['a.ts', 'b.ts', 'c.ts', 'd.ts'])).toBe(
       `bringing stash@{0} back would conflict in a.ts, b.ts, c.ts and 1 more. ${still}`,
     )
-    expect(stashWouldConflict(entry, [])).toBe(`bringing stash@{0} back would conflict with the files as they are now. ${still}`)
+  })
+})
+
+describe('what bringing a stash back comes to', () => {
+  const place = { path: 'utils/a.ts', goesTo: 'lib/a.ts' }
+  const preview = (over: Partial<StashPreview>): StashPreview => ({
+    ...NOTHING_IN_QUESTION,
+    onto: 'f00d123',
+    blockedBy: { changed: [], untracked: [] },
+    ...over,
+  })
+
+  it('needs an answer when files clash, or go somewhere else', () => {
+    expect(needsAnswer(NOTHING_IN_QUESTION)).toBe(false)
+    expect(needsAnswer({ ...NOTHING_IN_QUESTION, conflicts: ['a.ts'] })).toBe(true)
+    expect(needsAnswer({ ...NOTHING_IN_QUESTION, unresolvable: ['a.png'] })).toBe(true)
+    expect(needsAnswer({ ...NOTHING_IN_QUESTION, unsurePlaces: [place] })).toBe(true)
+  })
+
+  it('is refused for what is in the way first, then for files that can’t be resolved, and never for conflicts', () => {
+    const entry = { index: 2 }
+    expect(stashRefusal(entry, preview({ conflicts: ['a.ts'], unsurePlaces: [place] }))).toBeNull()
+    expect(stashRefusal(entry, preview({ unresolvable: ['a.png'] }))).toBe(
+      'bringing stash@{2} back would conflict in a.png, which can’t be resolved here (deleted on one side, binary, not a plain file, ' +
+        'or executable on one side only). Nothing was changed, and the stash is still there.',
+    )
+    const overwriting = 'would be overwritten by bringing the stash back'
+    expect(stashRefusal(entry, preview({ unresolvable: ['a.png'], blockedBy: { changed: ['b.ts'], untracked: [] } }))).toContain(overwriting)
+    expect(stashRefusal(entry, preview({ blockedBy: { changed: [], untracked: ['c.ts'] } }))).toContain(overwriting)
   })
 })
 
@@ -70,8 +103,11 @@ describe('withStashedChanges', () => {
   it('says what became of the changes stashed for a switch or a pull', () => {
     expect(after({ kind: 'left' })).toBe('Switched to main; your changes were left in a stash')
     expect(after({ kind: 'back' })).toBe('Switched to main and brought your stashed changes back')
-    expect(after({ kind: 'stuck', reason: bringingBackWouldConflict(['a.ts', 'b.ts']) })).toBe(
+    expect(after({ kind: 'stuck', reason: bringingBackWouldConflict({ conflicts: ['a.ts', 'b.ts'], unresolvable: [] }) })).toBe(
       'Switched to main, but your changes are still in a stash: bringing them back would conflict in a.ts and b.ts',
+    )
+    expect(after({ kind: 'stuck', reason: bringingBackWouldConflict({ conflicts: ['a.ts'], unresolvable: ['b.png'] }) })).toMatch(
+      /bringing them back would conflict in b\.png, which can’t be resolved here/,
     )
     expect(after({ kind: 'stuck', reason: bringingBackWouldOverwrite(['a.ts']) })).toBe(
       'Switched to main, but your changes are still in a stash: bringing them back would overwrite a.ts',
@@ -82,6 +118,14 @@ describe('withStashedChanges', () => {
     expect(keptDespiteAsking({ kind: 'stuck', reason: 'x' })).toBe(true)
     expect(keptDespiteAsking({ kind: 'left' })).toBe(false)
     expect(keptDespiteAsking({ kind: 'back' })).toBe(false)
+  })
+
+  it('names the stash to resolve only when resolving is all it takes', () => {
+    const toResolve = { index: 0, hash: 'f00d123' }
+    expect(keptStashResult({ kind: 'back' })).toEqual({})
+    expect(keptStashResult({ kind: 'left' })).toEqual({})
+    expect(keptStashResult({ kind: 'stuck', reason: 'x' })).toEqual({ stashKept: true })
+    expect(keptStashResult({ kind: 'stuck', reason: 'x', toResolve })).toEqual({ stashKept: true, toResolve })
   })
 })
 

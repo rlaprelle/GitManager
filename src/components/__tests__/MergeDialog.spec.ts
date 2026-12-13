@@ -107,7 +107,7 @@ describe('MergeDialog', () => {
     const wrapper = mountDialog({ preview: preview({ unsurePlaces }) })
     expect(wrapper.findAll('[data-testid="merge-places"] p').map((note) => note.text())).toEqual([
       'utils/ was moved to lib/, so utils/money.ts will go in lib/ too.',
-      'Git couldn’t tell where docs/tax.md belongs, now that the files around it have moved. It will stay where it is.',
+      'The files around docs/tax.md have moved, but it will stay where it is.',
     ])
     expect(submit(wrapper).attributes('disabled')).toBeUndefined()
     wrapper.unmount()
@@ -153,9 +153,13 @@ describe('MergeDialog', () => {
   })
 
   it('says when another merge is saved and waiting, and nothing of the kind otherwise', () => {
-    const waiting = mountDialog({ state: { ...open, waiting: { branch: 'release/2.4', into: 'develop' } } })
+    const waiting = mountDialog({ state: { ...open, waiting: { kind: 'merge', branch: 'release/2.4', into: 'develop' } } })
     expect(waiting.get('[data-testid="merge-waiting"]').text()).toBe('Your merge of release/2.4 into develop is saved and waiting.')
     waiting.unmount()
+
+    const stash = mountDialog({ state: { ...open, waiting: { kind: 'stash', message: 'Cart cleanup' } } })
+    expect(stash.get('[data-testid="merge-waiting"]').text()).toBe('Your choices for the stash “Cart cleanup” are saved and waiting.')
+    stash.unmount()
 
     const none = mountDialog()
     expect(none.find('[data-testid="merge-waiting"]').exists()).toBe(false)

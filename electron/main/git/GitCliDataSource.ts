@@ -31,7 +31,7 @@ import {
   remoteChanges,
 } from '../../../src/lib/remoteOperations'
 import type { OverwrittenFiles } from '../../../src/lib/overwrite'
-import { keptDespiteAsking, withStashedChanges } from '../../../src/lib/stash'
+import { keptStashResult, withStashedChanges } from '../../../src/lib/stash'
 import { untrackedOn, usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
@@ -71,8 +71,10 @@ import type {
   RunRequest,
   StagingGroup,
   StashEntry,
+  StashPreview,
   StashRef,
   StashRequest,
+  StashResolutions,
   UnfinishedOperation,
   FileDiff,
   WorkingTreeChange,
@@ -86,16 +88,18 @@ import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
 import { networkAccessFor } from './network'
 import { applyRun } from './partialStaging'
-import { conflictsCarryingTo } from './settledStash'
+import { carryingTo } from './settledStash'
 import { stagePaths, unstagePaths } from './staging'
 import {
   applyStashEntry,
   createStash,
   dropStashEntry,
+  previewStash,
   readStashCount,
   readStashFileDiff,
   readStashFiles,
   readStashes,
+  stashConflicts,
   withChangesStashed,
 } from './stash'
 import { readWorkingTree, workingTreeDiff } from './workingTree'
@@ -412,12 +416,21 @@ export class GitCliDataSource implements GitDataSource {
     return createStash(await this.folderOf(repoId), request)
   }
 
-  async applyStash(repoId: string, stash: StashRef): Promise<OperationResult> {
-    return applyStashEntry(await this.folderOf(repoId), stash, false)
+  /** See `settledStash.ts`: worked out in memory, nothing changes. */
+  async previewStash(repoId: string, stash: StashRef): Promise<StashPreview> {
+    return previewStash(await this.folderOf(repoId), stash)
   }
 
-  async popStash(repoId: string, stash: StashRef): Promise<OperationResult> {
-    return applyStashEntry(await this.folderOf(repoId), stash, true)
+  async getStashConflicts(repoId: string, stash: StashRef, onto: string): Promise<ConflictFile[]> {
+    return stashConflicts(await this.folderOf(repoId), stash, onto)
+  }
+
+  async applyStash(repoId: string, stash: StashRef, resolved?: StashResolutions): Promise<OperationResult> {
+    return applyStashEntry(await this.folderOf(repoId), stash, false, resolved)
+  }
+
+  async popStash(repoId: string, stash: StashRef, resolved?: StashResolutions): Promise<OperationResult> {
+    return applyStashEntry(await this.folderOf(repoId), stash, true, resolved)
   }
 
   async dropStash(repoId: string, stash: StashRef): Promise<OperationResult> {
@@ -480,7 +493,7 @@ export class GitCliDataSource implements GitDataSource {
     const withChangesAlong = async () => switchedMessage(plan.branch, (await readWorkingTree(folder)).length, plan.tracking)
     if (!options.stash) {
       const outcome = await switchTo(folder, plan.args, plan.branch, true)
-      if (outcome.kind === 'blocked') return { ...outcome, conflictsOnReturn: await conflictsCarryingTo(folder, plan.ref) }
+      if (outcome.kind === 'blocked') return { ...outcome, onReturn: await carryingTo(folder, plan.ref) }
       return switched(await withChangesAlong(), outcome.hookComplaint)
     }
     const { moved, stashed } = await withChangesStashed(folder, autoStashMessage('switching', plan.branch), options.stash, () =>
@@ -488,7 +501,7 @@ export class GitCliDataSource implements GitDataSource {
     )
     if (stashed === null) return switched(await withChangesAlong(), moved.hookComplaint)
     const done = withStashedChanges(switchedMessage(plan.branch, 0, plan.tracking), stashed)
-    return { ...switched(done, moved.hookComplaint), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
+    return { ...switched(done, moved.hookComplaint), ...keptStashResult(stashed) }
   }
 
   /**
@@ -576,7 +589,7 @@ export class GitCliDataSource implements GitDataSource {
     )
     const pulled = pulledMessage(behind, upstream.name)
     if (stashed === null) return { message: pulled }
-    return { message: withStashedChanges(pulled, stashed), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
+    return { message: withStashedChanges(pulled, stashed), ...keptStashResult(stashed) }
   }
 
   /**
@@ -940,7 +953,7 @@ async function fastForward(
       const refusal = pullRefusal(error.stderr, upstream.name)
       if (offerStash && refusal) {
         const blocked = overwrittenFiles(error.stderr, 'merge')
-        if (blocked) return { message: refusal, blocked: { ...blocked, conflictsOnReturn: await conflictsCarryingTo(folder, upstream.ref) } }
+        if (blocked) return { message: refusal, blocked: { ...blocked, onReturn: await carryingTo(folder, upstream.ref) } }
       }
       throw refusal === null ? error : new GitError(refusal, error.stderr, error.stdout)
     }),

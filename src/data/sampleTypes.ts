@@ -51,8 +51,18 @@ export interface SampleStash {
   files: SampleFileChange[]
   /** Working-tree changes restored when this stash is applied; derived from `files` when omitted. */
   workingTree?: SampleWorkingTreeChange[]
-  /** Paths that would conflict, so that bringing this stash back is refused. */
-  conflictFiles?: string[]
+  /** What bringing it back comes to; nothing in question when omitted. */
+  onReturn?: SampleReturn
+}
+
+/** What bringing stashed changes back comes to. The samples store no file contents, so it is written out. */
+export interface SampleReturn {
+  /** The files that clash, `ours` as they are then and `theirs` as they are in the stash. Lines end with LF. */
+  conflicts?: ConflictFile[]
+  /** Clashing files that can't be resolved in the app. */
+  unresolvable?: string[]
+  /** Where files go whose folder has moved. */
+  unsurePlaces?: UnsurePlace[]
 }
 
 /** Simulated uncommitted-file blockers for switching, pulling or merging in browser mode. */
@@ -61,8 +71,8 @@ export interface SampleBlockedChanges {
   changed?: string[]
   /** Untracked files in the way, which can't come back afterwards. */
   untracked?: string[]
-  /** Files that would conflict when bringing the auto-stash back (`carry`), so that it stays stashed. */
-  conflictsOnReturn?: string[]
+  /** What bringing the changes back would come to, once they are stashed and the switch or pull is made. */
+  onReturn?: SampleReturn
 }
 
 /**

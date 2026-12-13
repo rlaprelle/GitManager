@@ -48,7 +48,7 @@ test.describe('merging', () => {
     await expect(mergeDialog(page).getByTestId('merge-conflicts')).toHaveText('No conflicts.')
     await expect(mergeDialog(page).getByTestId('merge-places').getByRole('paragraph')).toHaveText([
       'docs/stock/ was moved to docs/inventory/, so docs/stock/counting.md will go in docs/inventory/ too.',
-      'Git couldn’t tell where scripts/reorder.sql belongs, now that the files around it have moved. It will stay where it is.',
+      'The files around scripts/reorder.sql have moved, but it will stay where it is.',
     ])
     await mergeDialog(page).getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(status(page)).toHaveText(`Merged origin/main into ${INTO} (2 commits)`)

@@ -156,7 +156,13 @@ const deleteCell = 'mr-1 flex flex-none'
 </script>
 
 <template>
-  <section class="flex min-h-0 flex-auto flex-col border-t border-gm-line pt-3 max-[860px]:max-h-[440px]">
+  <!--
+    On the desktop it has what the lists above and below leave it, not a height of its own content (basis-0): a long
+    list of branches would otherwise take height from them, and give it back, as either boundary moves.
+  -->
+  <section
+    class="flex min-h-0 flex-auto flex-col border-t border-gm-line pt-3 max-[860px]:max-h-[440px] min-[860px]:min-h-[120px] min-[860px]:basis-0"
+  >
     <!-- Only the rows scroll: the heading and its button stay in sight however long the list is. -->
     <div class="flex flex-none items-center justify-between px-4 pb-2">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>

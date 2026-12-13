@@ -33,6 +33,8 @@ export type GitBridge = Pick<
   | 'getStashFiles'
   | 'getStashFileDiff'
   | 'createStash'
+  | 'previewStash'
+  | 'getStashConflicts'
   | 'applyStash'
   | 'popStash'
   | 'dropStash'

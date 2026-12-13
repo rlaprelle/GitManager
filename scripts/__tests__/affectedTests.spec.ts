@@ -38,7 +38,10 @@ describe('choosing the tests a change can affect', () => {
       kind: 'files',
       files: ['e2e/branches.delete.spec.ts', 'e2e/branches.spec.ts'],
     })
-    expect(choose('src/components/merge/MergeResolver.vue').desktop).toEqual({ kind: 'files', files: ['e2e-electron/merge.spec.ts'] })
+    expect(choose('src/components/merge/MergeResolver.vue').desktop).toEqual({
+      kind: 'files',
+      files: ['e2e-electron/branches.spec.ts', 'e2e-electron/merge.spec.ts'],
+    })
   })
 
   it('runs a main-process file’s areas in the desktop suite only', () => {
@@ -49,7 +52,7 @@ describe('choosing the tests a change can affect', () => {
   })
 
   it('joins what several files ask for', () => {
-    const tests = choose('src/lib/merge.ts', 'src/lib/remoteButtons.ts')
+    const tests = choose('src/lib/mergeRibbon.ts', 'src/lib/remoteButtons.ts')
     expect(tests.desktop).toEqual({ kind: 'files', files: ['e2e-electron/merge.spec.ts', 'e2e-electron/remote.spec.ts'] })
   })
 
@@ -64,7 +67,7 @@ describe('choosing the tests a change can affect', () => {
       expect(tests.desktop, path).toEqual({ kind: 'all' })
       expect(tests.reasons[0], path).toContain('no area owns it')
     }
-    expect(choose('src/App.vue', 'src/lib/merge.ts').browser).toEqual({ kind: 'all' })
+    expect(choose('src/App.vue', 'src/lib/mergeRibbon.ts').browser).toEqual({ kind: 'all' })
   })
 
   it('runs the whole desktop suite, and no browser test, for main-process code no area owns', () => {
@@ -202,7 +205,7 @@ describe('the map against the repository as it is', () => {
 
 describe('the commands it runs', () => {
   it('runs Vitest on what changed since the base, then each suite on its files, building the desktop app first', () => {
-    const tests = choose('src/lib/merge.ts')
+    const tests = choose('src/lib/mergeRibbon.ts')
     expect(commandsFor(tests, 'abc123')).toEqual([
       'npx vitest run --changed abc123 --passWithNoTests',
       'npx playwright test e2e/merge.spec.ts',
@@ -233,10 +236,10 @@ describe('the commands it runs', () => {
 
 describe('what it prints first', () => {
   it('says each changed file and why, then what each suite runs', () => {
-    const text = describeAffectedTests(choose('src/lib/merge.ts', 'src/App.vue', 'README.md'), 'origin/dev')
+    const text = describeAffectedTests(choose('src/lib/mergeRibbon.ts', 'src/App.vue', 'README.md'), 'origin/dev')
     expect(text.split('\n')).toEqual([
       'Changed since origin/dev:',
-      '  src/lib/merge.ts: in merge',
+      '  src/lib/mergeRibbon.ts: in merge',
       '  src/App.vue: no area owns it: both acceptance suites in full',
       '  README.md: no test can see it',
       'Running:',
@@ -258,7 +261,7 @@ describe('what it prints first', () => {
     expect(describeAffectedTests(choose('e2e/branches.spec.ts'), 'dev').split('\n')).toContain(
       `  the map's own test (a spec file changed, or a file the map names went): ${MAP_TEST}`,
     )
-    expect(describeAffectedTests(choose('src/lib/merge.ts'), 'dev')).not.toContain(MAP_TEST)
+    expect(describeAffectedTests(choose('src/lib/mergeRibbon.ts'), 'dev')).not.toContain(MAP_TEST)
   })
 
   it('says when nothing has changed', () => {
@@ -309,7 +312,7 @@ describe('running it', () => {
   })
 
   it('prints its choice, then runs each command, from the merge base of origin/dev unless told another', () => {
-    const { host, printed, ran } = fakeHost({ committed: 'src/lib/merge.ts\n', untracked: '' })
+    const { host, printed, ran } = fakeHost({ committed: 'src/lib/mergeRibbon.ts\n', untracked: '' })
     expect(runAffectedTests(host)).toBe(0)
     expect(host.git).toHaveBeenCalledWith(['merge-base', 'HEAD', 'origin/dev'])
     expect(printed[0]).toContain('Changed since origin/dev:')
@@ -323,13 +326,13 @@ describe('running it', () => {
   })
 
   it('stops at the first command that fails, and exits with its code', () => {
-    const { host, ran } = fakeHost({ committed: 'src/lib/merge.ts\n', untracked: '' }, 0, 3)
+    const { host, ran } = fakeHost({ committed: 'src/lib/mergeRibbon.ts\n', untracked: '' }, 0, 3)
     expect(runAffectedTests(host, 'main')).toBe(3)
     expect(ran).toHaveLength(2)
   })
 
   it('counts a command that couldn’t run as failed', () => {
-    const { host, ran } = fakeHost({ committed: 'src/lib/merge.ts\n', untracked: '' }, null)
+    const { host, ran } = fakeHost({ committed: 'src/lib/mergeRibbon.ts\n', untracked: '' }, null)
     expect(runAffectedTests(host)).toBe(1)
     expect(ran).toHaveLength(1)
   })

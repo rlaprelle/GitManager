@@ -2,7 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PendingBlockedChanges } from '@/composables/useGitManager'
 import type { StashMode } from '@/types/git'
-import { severalFiles } from '@/lib/overwrite'
+import { placeNotes } from '@/lib/merge'
+import { fileList, severalFiles } from '@/lib/overwrite'
 import { bringingBackWouldConflict } from '@/lib/stash'
 import GmIcon from './GmIcon.vue'
 
@@ -63,8 +64,12 @@ const inTheWay = computed(() => {
 const whyNotBack = computed(() => {
   if (!props.pending) return null
   if (props.pending.untracked.length > 0) return 'an untracked file can’t go back where there is now something else'
-  return props.pending.conflictsOnReturn && bringingBackWouldConflict(props.pending.conflictsOnReturn)
+  return props.pending.onReturn.unresolvable.length > 0 ? bringingBackWouldConflict(props.pending.onReturn) : null
 })
+
+/** The files to resolve before the changes are back; read only when they can come back. */
+const toResolve = computed(() => props.pending?.onReturn.conflicts ?? [])
+const places = computed(() => (whyNotBack.value ? [] : placeNotes(props.pending?.onReturn.unsurePlaces ?? [])))
 
 const PLAIN_BUTTON =
   'inline-flex h-9 cursor-pointer items-center rounded-lg border border-gm-line-strong bg-gm-main px-3.5 text-gm-text hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled'
@@ -104,10 +109,21 @@ const MAIN_BUTTON =
                 <li v-if="files.length > MAX_SHOWN" class="font-sans text-gm-muted">and {{ files.length - MAX_SHOWN }} more</li>
               </ul>
             </div>
-            <p class="m-0 text-[12px] leading-[1.5] text-gm-muted">
+            <p class="m-0 text-[12px] leading-[1.5] text-gm-muted [overflow-wrap:anywhere]" data-testid="blocked-return">
               <template v-if="whyNotBack">Your changes will stay in the stash: {{ whyNotBack }}.</template>
+              <template v-else-if="toResolve.length > 0">
+                Bringing your changes back would conflict in {{ fileList(toResolve) }}. You can choose what to keep in
+                {{ severalFiles(toResolve) ? 'them' : 'it' }}, and your changes stay in the stash until you have.
+              </template>
               <template v-else>Your changes can come back afterwards without conflicts.</template>
             </p>
+            <div
+              v-if="places.length > 0"
+              class="flex flex-col gap-1.5 rounded-lg bg-gm-warn-bg px-3 py-2 leading-[1.5] text-gm-warn [overflow-wrap:anywhere]"
+              data-testid="blocked-places"
+            >
+              <p v-for="note in places" :key="note" class="m-0">{{ note }}</p>
+            </div>
           </template>
         </div>
       </div>
@@ -131,7 +147,7 @@ const MAIN_BUTTON =
           :disabled="running"
           @click="emit('choose', 'carry')"
         >
-          Stash, {{ verb }}, and bring back
+          Stash, {{ verb }}, and {{ toResolve.length > 0 ? 'resolve' : 'bring back' }}
         </button>
       </div>
     </div>

@@ -5,7 +5,7 @@ import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSourc
 import type { Repository, StashEntry, StashRequest, UnfinishedOperation } from '@/types/git'
 import type { Reporter } from './reporter'
 
-/** What stashing and bringing stashes back need from useGitManager. */
+/** What stashing needs from useGitManager. */
 export interface StashFlowHost {
   source: GitDataSource
   report: Reporter
@@ -16,10 +16,12 @@ export interface StashFlowHost {
   runOperation(name: RepositoryOperation, progress: string, work: (repo: Repository) => Promise<void>): Promise<void>
   refreshFinished(): Promise<void> | null
   reload(): Promise<void>
+  /** A stash has been deleted: choices saved for bringing it back are of no use now. */
+  forgetStash(repoId: string, hash: string): void
 }
 
 /**
- * Creating stashes, bringing them back (Apply or Pop), and deleting them (after confirmation).
+ * Creating stashes, and deleting them (after confirmation). Bringing them back is stashReturnFlow.ts's.
  * Every action runs as a single `'stash'` operation after any running refresh, and reloads afterwards.
  */
 export function useStashFlow(host: StashFlowHost) {
@@ -61,28 +63,6 @@ export function useStashFlow(host: StashFlowHost) {
     })
   }
 
-  async function applyStash(stash: StashEntry): Promise<void> {
-    await bringBack(stash, false)
-  }
-
-  async function popStash(stash: StashEntry): Promise<void> {
-    await bringBack(stash, true)
-  }
-
-  async function bringBack(stash: StashEntry, dropAfter: boolean): Promise<void> {
-    await host.runOperation('stash', dropAfter ? 'Popping stash…' : 'Applying stash…', async (repo) => {
-      try {
-        await host.refreshFinished()
-        const refArg = { index: stash.index, hash: stash.hash }
-        const result = dropAfter ? await source.popStash(repo.id, refArg) : await source.applyStash(repo.id, refArg)
-        report.info(result.message)
-      } catch (error) {
-        report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
-      }
-      await host.reload()
-    })
-  }
-
   function askDropStash(stash: StashEntry): void {
     if (host.operationRunning.value) return
     pendingDropStash.value = stash
@@ -96,6 +76,7 @@ export function useStashFlow(host: StashFlowHost) {
       try {
         await host.refreshFinished()
         const { message } = await source.dropStash(repo.id, { index: target.index, hash: target.hash })
+        host.forgetStash(repo.id, target.hash)
         report.info(message)
       } catch (error) {
         report.failure(`Failed: ${errorMessage(error)}`, { repository: repo.name })
@@ -123,8 +104,6 @@ export function useStashFlow(host: StashFlowHost) {
     openStashDialog,
     closeStashDialog,
     createStash,
-    applyStash,
-    popStash,
     askDropStash,
     confirmDropStash,
     cancelDropStash,

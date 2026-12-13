@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
+import { CART_DRAWER_ON_REDESIGN } from '@/data/sampleWorkingTree'
 import type { SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import { unfinishedCommitReason } from '@/lib/commit'
 import { MockGitDataSource } from '../MockGitDataSource'
@@ -99,7 +100,7 @@ describeGitDataSourceContract('MockGitDataSource', {
       untrackedFile: { untracked: [file] },
       editAndUntrackedFile: { changed: [file], untracked: [newFile] },
       edit: { changed: [file] },
-      conflictingEdit: { changed: [file], conflictsOnReturn: [file] },
+      conflictingEdit: { changed: [file], onReturn: { conflicts: [CART_DRAWER_ON_REDESIGN] } },
     }[what]
     repo.checkoutBlockedBy = { main: blocker }
     repo.pullBlockedBy = blocker
@@ -516,13 +517,39 @@ describe('MockGitDataSource stashing', () => {
 
   it('refuses, changing nothing, a stash that would conflict', async () => {
     const files: SampleFileChange[] = [{ path: 'src/only-in-stash.ts', status: 'M', hunks: [] }]
-    const source = storefrontWith((storefront) => (storefront.stashes = [stashed({ files, conflictFiles: ['src/only-in-stash.ts'] })]))
+    const clash = { path: 'src/only-in-stash.ts', base: 'base\n', ours: 'ours\n', theirs: 'theirs\n' }
+    const source = storefrontWith((storefront) => (storefront.stashes = [stashed({ files, onReturn: { conflicts: [clash] } })]))
     const before = await source.getWorkingTreeFiles('storefront')
     await expect(source.popStash('storefront', ref)).rejects.toThrow(
       'bringing stash@{0} back would conflict in src/only-in-stash.ts. Nothing was changed, and the stash is still there.',
     )
     expect(await source.getWorkingTreeFiles('storefront')).toEqual(before)
     expect(await source.getStashes('storefront')).toHaveLength(1)
+  })
+
+  it('refuses a stash with a conflict it can’t resolve, and can’t bring one back after a switch either', async () => {
+    const onReturn = { unresolvable: ['logo.png'] }
+    const source = storefrontWith((storefront) => {
+      storefront.stashes = [stashed({ onReturn })]
+      storefront.checkoutBlockedBy = { main: { changed: ['src/cart/CartDrawer.tsx'], onReturn } }
+    })
+    await expect(source.popStash('storefront', ref)).rejects.toThrow('would conflict in logo.png, which can’t be resolved here')
+    const result = await source.checkout('storefront', { local: 'main' }, { stash: 'carry' })
+    expect(result).toMatchObject({ stashKept: true, message: expect.stringContaining('would conflict in logo.png, which can’t be resolved here') })
+    expect(result).not.toHaveProperty('toResolve')
+  })
+
+  it('puts a file whose folder has moved where the preview said it would go', async () => {
+    const file = (path: string): SampleFileChange => ({ path, status: 'A', hunks: [] })
+    const unsurePlaces = [
+      { path: 'utils/money.ts', goesTo: 'lib/money.ts' },
+      { path: 'tools/tax.ts', goesTo: null },
+    ]
+    const files = [file('utils/money.ts'), file('tools/tax.ts')]
+    const source = storefrontWith((storefront) => Object.assign(storefront, { workingTree: [], stashes: [stashed({ files, onReturn: { unsurePlaces } })] }))
+    expect(await source.previewStash('storefront', ref)).toMatchObject({ conflicts: [], unsurePlaces })
+    await source.popStash('storefront', ref)
+    expect((await source.getWorkingTreeFiles('storefront')).map((change) => change.path)).toEqual(['lib/money.ts', 'tools/tax.ts'])
   })
 })
 

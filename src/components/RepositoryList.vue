@@ -40,7 +40,7 @@ const headerButton =
 </script>
 
 <template>
-  <section class="flex max-h-[46%] min-h-0 flex-[0_1_auto] flex-col pt-3">
+  <section class="flex max-h-[46%] min-h-0 flex-[0_1_auto] flex-col pt-3 min-[860px]:min-h-[120px]">
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->
     <div class="flex flex-none items-center justify-between px-4 pb-2">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>

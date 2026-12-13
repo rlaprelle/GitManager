@@ -13,6 +13,7 @@ import {
   mergeRefusal,
   mergedMessage,
   movedForwardMessage,
+  resolutionsProblem,
 } from '@/lib/merge'
 import { NO_BRANCH_CHECKED_OUT, divergedPushRefusal, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
 import {
@@ -34,15 +35,17 @@ import {
   NO_COMMIT_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
+  STASH_MOVED_SINCE,
   type StashedChanges,
   bringingBackWouldConflict,
   bringingBackWouldOverwrite,
-  keptDespiteAsking,
+  keptStashResult,
   stashAppliedMessage,
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
   stashRefName,
+  stashRefusal,
   stashWouldConflict,
   unfinishedStashReason,
   withStashedChanges,
@@ -102,13 +105,16 @@ import type {
   StagingGroup,
   StashEntry,
   StashMode,
+  StashPreview,
   StashRef,
   StashRequest,
+  StashResolutions,
   TrackedBranch,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
+import { filesNow, inTheWayOf, sampleReturn, settledChanges, stashedChanges } from './mockStash'
 import { commitSample, discardSample, discardSampleRun, moveSampleRun, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
@@ -366,12 +372,22 @@ export class MockGitDataSource implements GitDataSource {
     return { message: stashCreatedMessage(trimmed, repo.currentBranch) }
   }
 
-  async applyStash(repoId: string, stash: StashRef): Promise<OperationResult> {
-    return this.bringBackStash(repoId, stash, false)
+  async previewStash(repoId: string, stash: StashRef): Promise<StashPreview> {
+    return (await this.plannedReturn(repoId, stash)).preview
   }
 
-  async popStash(repoId: string, stash: StashRef): Promise<OperationResult> {
-    return this.bringBackStash(repoId, stash, true)
+  async getStashConflicts(repoId: string, stash: StashRef, onto: string): Promise<ConflictFile[]> {
+    const { entry, preview } = await this.plannedReturn(repoId, stash)
+    if (preview.onto !== onto) throw new Error(STASH_MOVED_SINCE)
+    return structuredClone(entry.onReturn?.conflicts ?? [])
+  }
+
+  async applyStash(repoId: string, stash: StashRef, resolved?: StashResolutions): Promise<OperationResult> {
+    return this.bringBackStash(repoId, stash, false, resolved)
+  }
+
+  async popStash(repoId: string, stash: StashRef, resolved?: StashResolutions): Promise<OperationResult> {
+    return this.bringBackStash(repoId, stash, true, resolved)
   }
 
   async dropStash(repoId: string, stash: StashRef): Promise<OperationResult> {
@@ -381,27 +397,33 @@ export class MockGitDataSource implements GitDataSource {
     return { message: stashDroppedMessage({ index: stash.index, message: entry.message }) }
   }
 
-  private async bringBackStash(repoId: string, stash: StashRef, dropAfter: boolean): Promise<OperationResult> {
-    const repo = this.repository(repoId)
-    const unfinished = await this.getUnfinishedOperation(repoId)
-    if (unfinished !== null) throw new Error(unfinishedStashReason(unfinished))
-    const entry = this.verifiedStash(repo, stash)
+  private async bringBackStash(repoId: string, stash: StashRef, dropAfter: boolean, resolved?: StashResolutions): Promise<OperationResult> {
+    const { entry, preview } = await this.plannedReturn(repoId, stash)
+    if (resolved && resolved.onto !== preview.onto) throw new Error(STASH_MOVED_SINCE)
     const info = { index: stash.index, message: entry.message }
-    if (entry.conflictFiles) throw new Error(stashWouldConflict(info, entry.conflictFiles))
-    const incoming = entry.workingTree ? structuredClone(entry.workingTree) : entry.files.map(workingTreeChangeFromStashFile)
-    const existingPaths = new Set(repo.workingTree.map((change) => change.path))
-    const overlappingChanges = incoming.filter((change) => existingPaths.has(change.path))
-    if (overlappingChanges.length > 0) {
-      const overlapping = (untracked: boolean) =>
-        overlappingChanges.filter((change) => change.untracked === untracked).map((change) => change.path)
-      throw new Error(overwriteRefusal({ changed: overlapping(false), untracked: overlapping(true) }, BRINGING_STASH_BACK))
-    }
-    repo.workingTree.push(...incoming)
+    const refusal = stashRefusal(info, preview)
+    if (refusal) throw new Error(refusal)
+    if (preview.conflicts.length > 0 && !resolved) throw new Error(stashWouldConflict(info, preview.conflicts))
+    const resolutions = resolved?.files ?? []
+    const problem = resolutionsProblem(preview.conflicts, resolutions)
+    if (problem) throw new Error(problem)
+    const repo = this.repository(repoId)
+    repo.workingTree.push(...settledChanges(entry, resolutions))
     if (dropAfter) {
       repo.stashes = repo.stashes!.filter((_, index) => index !== stash.index)
       return { message: stashPoppedMessage(info) }
     }
     return { message: stashAppliedMessage(info) }
+  }
+
+  /** What a preview of a stash and bringing it back both need, worked out the same way for each. */
+  private async plannedReturn(repoId: string, stash: StashRef): Promise<{ entry: SampleStash; preview: StashPreview }> {
+    const repo = this.repository(repoId)
+    const unfinished = await this.getUnfinishedOperation(repoId)
+    if (unfinished !== null) throw new Error(unfinishedStashReason(unfinished))
+    const entry = this.verifiedStash(repo, stash)
+    const blockedBy = inTheWayOf(repo, stashedChanges(entry))
+    return { entry, preview: { ...sampleReturn(entry.onReturn), onto: filesNow(repo), blockedBy } }
   }
 
   /**
@@ -422,12 +444,15 @@ export class MockGitDataSource implements GitDataSource {
     }
     await this.createStash(repoId, { message, includeUntracked: true })
     const stash = repo.stashes![0]!
-    if (blocker?.conflictsOnReturn) stash.conflictFiles = [...blocker.conflictsOnReturn]
+    if (blocker?.onReturn) stash.onReturn = structuredClone(blocker.onReturn)
     move()
     if (mode === 'keep') return { kind: 'left' }
     if (blocker?.untracked) return { kind: 'stuck', reason: bringingBackWouldOverwrite(blocker.untracked) }
-    if (blocker?.conflictsOnReturn) return { kind: 'stuck', reason: bringingBackWouldConflict(blocker.conflictsOnReturn) }
-    await this.popStash(repoId, { index: 0, hash: stash.hash })
+    const ref = { index: 0, hash: stash.hash }
+    const comesTo = sampleReturn(stash.onReturn)
+    if (comesTo.unresolvable.length > 0) return { kind: 'stuck', reason: bringingBackWouldConflict(comesTo) }
+    if (comesTo.conflicts.length > 0) return { kind: 'stuck', reason: bringingBackWouldConflict(comesTo), toResolve: ref }
+    await this.popStash(repoId, ref)
     return { kind: 'back' }
   }
 
@@ -609,7 +634,7 @@ export class MockGitDataSource implements GitDataSource {
       return { kind: 'switched', branch, message: switchedMessage(branch, repo.workingTree.length, tracking) }
     }
     const message = withStashedChanges(switchedMessage(branch, 0, tracking), stashed)
-    return { kind: 'switched', branch, message, ...(keptDespiteAsking(stashed) && { stashKept: true }) }
+    return { kind: 'switched', branch, message, ...keptStashResult(stashed) }
   }
 
   /**
@@ -702,7 +727,7 @@ export class MockGitDataSource implements GitDataSource {
     }
     const stashed = await this.withChangesStashed(repoId, autoStashMessage('pulling', upstream.name), options.stash, blocker, fastForward)
     if (stashed === null) return { message }
-    return { message: withStashedChanges(message, stashed), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
+    return { message: withStashedChanges(message, stashed), ...keptStashResult(stashed) }
   }
 
   /**
@@ -770,7 +795,8 @@ export class MockGitDataSource implements GitDataSource {
       moveLabel(repo, preview.into, preview.theirs)
       return { message: movedForwardMessage(preview.into, preview.branch, preview.commits) }
     }
-    checkResolutions(preview.conflicts, resolutions)
+    const problem = resolutionsProblem(preview.conflicts, resolutions)
+    if (problem) throw new Error(problem)
     const hash = `aa${String(++this.merges).padStart(5, '0')}`
     const remote = !repo.localBranches.some((candidate) => candidate.name === preview.branch)
     repo.commits.unshift({
@@ -837,8 +863,8 @@ function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFe
 }
 
 /** What a blocked switch or pull answers with, as real git's source does. */
-function blockedChangesOf({ changed = [], untracked = [], conflictsOnReturn }: SampleBlockedChanges): BlockedChanges {
-  return { changed: [...changed], untracked: [...untracked], conflictsOnReturn: conflictsOnReturn ? [...conflictsOnReturn] : null }
+function blockedChangesOf({ changed = [], untracked = [], onReturn }: SampleBlockedChanges): BlockedChanges {
+  return { changed: [...changed], untracked: [...untracked], onReturn: sampleReturn(onReturn) }
 }
 
 /** Whether any of what `blocker` names is still uncommitted, and so in the way. */
@@ -866,22 +892,6 @@ function stashFilesFromChange(change: SampleWorkingTreeChange): SampleFileChange
       hunks: change.diff.kind === 'hunks' ? structuredClone(change.diff.hunks) : [],
     },
   ]
-}
-
-function workingTreeChangeFromStashFile(file: SampleFileChange): SampleWorkingTreeChange {
-  const untracked = file.status === 'A'
-  return {
-    path: file.path,
-    status: file.status,
-    ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
-    kind: 'file',
-    untracked,
-    staged: 'none',
-    stagedHalf: null,
-    unstagedHalf: { status: file.status, ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }) },
-    conflicted: false,
-    diff: { kind: 'hunks', hunks: structuredClone(file.hunks) },
-  }
 }
 
 /** A sample repository's newest `limit` commits, laid out with the same function the real git source uses. */
@@ -989,15 +999,6 @@ function moveRemoteBranch(repo: SampleRepository, name: string, tipHash: string)
 /** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */
 function tracking(remoteBranch: string): TrackedBranch {
   return { name: remoteBranch, kind: 'remote', gone: false }
-}
-
-/** Exactly one resolution per conflicted file, as real git's source insists. */
-function checkResolutions(conflicts: string[], resolutions: MergeResolution[]): void {
-  const resolved = resolutions.map((resolution) => resolution.path)
-  const missing = conflicts.filter((path) => !resolved.includes(path))
-  if (missing.length > 0) throw new Error(`${missing.join(', ')} still ${missing.length === 1 ? 'has' : 'have'} conflicts to resolve`)
-  const extra = resolved.filter((path) => !conflicts.includes(path))
-  if (extra.length > 0) throw new Error(`Not a conflicted file of this merge: ${extra.join(', ')}`)
 }
 
 /** Puts a branch label on the commit `hash` and takes it off every other. */

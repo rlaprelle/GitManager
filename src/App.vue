@@ -11,6 +11,7 @@ import { PANE_LIMITS } from '@/lib/paneLayout'
 import { discardQuestion, discardRunQuestion } from '@/lib/discard'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
+import { resolvingWords } from '@/lib/resolving'
 import { stashRefName } from '@/lib/stash'
 import { uncommittedLane } from '@/lib/workingTree'
 import AppHeader from '@/components/AppHeader.vue'
@@ -28,6 +29,7 @@ import PaneDivider from '@/components/PaneDivider.vue'
 import RepositoryList from '@/components/RepositoryList.vue'
 import StashDialog from '@/components/StashDialog.vue'
 import StashList from '@/components/StashList.vue'
+import StashReturnDialog from '@/components/StashReturnDialog.vue'
 import StatusBar from '@/components/StatusBar.vue'
 import ToastStack from '@/components/ToastStack.vue'
 import DiffPanel, { type UncommittedView } from '@/components/diff/DiffPanel.vue'
@@ -166,7 +168,7 @@ const {
   mergeFile,
   mergeConflictsLeft,
   mergeDiscardPending,
-  mergeReplacePending,
+  replacePending,
   openMergeDialog,
   closeMergeDialog,
   chooseMergeBranch,
@@ -226,6 +228,9 @@ const {
   createStash,
   applyStash,
   popStash,
+  stashReturn,
+  startStashReturn,
+  closeStashReturn,
   askDropStash,
   confirmDropStash,
   cancelDropStash,
@@ -245,6 +250,8 @@ const uncommittedRow = computed(() =>
 )
 
 const canStash = computed(() => props.operations.includes('stash'))
+/** What the resolver on screen, and the question asked before leaving it, call what is being resolved. */
+const resolving = computed(() => mergeSession.value && resolvingWords(mergeSession.value))
 
 /** What the diff area needs for the uncommitted changes while their row is selected: the commit being written. */
 const uncommittedView = computed<UncommittedView | null>(() =>
@@ -320,10 +327,14 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * A dragged size applies at desktop width only (narrow screens stack the panes) and overrides the pane's
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
+ *
+ * Repositories, Branches and Stashes share one minimum (120px, written in each list's own classes too). Stashes
+ * keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
+ * it alone. Where all three still can't have what they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
-const sizedRepositories =
-  'min-[860px]:flex-[0_0_var(--gm-repositories-size)]! min-[860px]:max-h-[calc(100%_-_140px)]!'
+const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_240px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the
@@ -380,13 +391,13 @@ onUnmounted(() => {
         {{ unfinishedMessage(unfinishedOperation) }}
       </p>
 
-      <!-- While a merge is being resolved it takes over from the panes below; Discard or Complete brings them back. -->
+      <!-- While conflicts are being resolved (a merge's, or a stash's) the resolver takes over from the panes below; Discard or Complete brings them back. -->
       <MergeResolver
         v-if="mergeSession && mergeFile"
         :session="mergeSession"
         :file="mergeFile"
         :conflicts-left="mergeConflictsLeft"
-        :completing="runningOperation === 'merge'"
+        :completing="runningOperation === 'merge' || runningOperation === 'stash'"
         @select-file="selectMergeFile"
         @toggle="toggleMergeSide"
         @neither="useNeitherMergeSide"
@@ -448,7 +459,18 @@ onUnmounted(() => {
             @delete="deleteBranch"
             @delete-refused="deleteRefused"
           />
+          <PaneDivider
+            v-if="stashes.length > 0"
+            orientation="horizontal"
+            controls="next"
+            :min="PANE_LIMITS.stashes.min"
+            :reserve="PANE_LIMITS.stashes.reserve"
+            label="Resize the stashes"
+            @resize="setPaneSize('stashes', $event)"
+            @reset="resetPaneSize('stashes')"
+          />
           <StashList
+            :class="paneSizes.stashes !== null && sizedStashes"
             :stashes="stashes"
             :selected-hash="selectedStash?.hash ?? null"
             :now="now"
@@ -623,27 +645,42 @@ onUnmounted(() => {
         @close="closeMergeDialog"
       />
 
-      <!-- Opens over the Merge dialog, which stays as it was if the answer is no. -->
+      <StashReturnDialog
+        :state="stashReturn"
+        :running="runningOperation === 'stash'"
+        @start="startStashReturn"
+        @close="closeStashReturn"
+      />
+
+      <!-- Opens over the dialog that asked, which stays as it was if the answer is no. -->
       <ConfirmDialog
-        :open="mergeReplacePending"
-        title="Replace your saved merge?"
+        :open="replacePending !== null"
+        :title="replacePending?.kind === 'stash' ? 'Replace your saved choices?' : 'Replace your saved merge?'"
         confirm-label="Replace it"
         @confirm="confirmReplaceMerge"
         @cancel="cancelReplaceMerge"
       >
-        The choices you made merging <span class="font-mono text-gm-text">{{ mergeDialog?.waiting?.branch }}</span> into
-        <span class="font-mono text-gm-text">{{ mergeDialog?.waiting?.into }}</span> will be dropped.
+        <template v-if="replacePending?.kind === 'merge'">
+          The choices you made merging <span class="font-mono text-gm-text">{{ replacePending.branch }}</span> into
+          <span class="font-mono text-gm-text">{{ replacePending.into }}</span> will be dropped.
+        </template>
+        <template v-else-if="replacePending">
+          The choices you made for the stash “{{ replacePending.message }}” will be dropped. The stash itself is kept.
+        </template>
       </ConfirmDialog>
 
       <ConfirmDialog
         :open="mergeDiscardPending"
-        title="Discard this merge?"
-        confirm-label="Discard merge"
+        :title="resolving?.leaveTitle ?? ''"
+        :confirm-label="resolving?.leaveConfirm ?? ''"
         @confirm="confirmDiscardMerge"
         @cancel="cancelDiscardMerge"
       >
-        The choices you made are dropped. Nothing on disk has changed, so
-        <span class="font-mono text-gm-text">{{ mergeSession?.into }}</span> stays where it was.
+        <template v-if="mergeSession?.kind === 'merge'">
+          The choices you made are dropped. Nothing on disk has changed, so
+          <span class="font-mono text-gm-text">{{ mergeSession.into }}</span> stays where it was.
+        </template>
+        <template v-else>The choices you made are dropped. Your files haven’t changed, and the stash is still there.</template>
       </ConfirmDialog>
 
       <StashDialog

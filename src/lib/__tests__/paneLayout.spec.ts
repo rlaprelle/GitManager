@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { NO_PANE_SIZES, arrowKeyStep, clampPaneSize, parsePaneSizes, serializePaneSizes, sizeAfterMove } from '../paneLayout'
+import { NO_PANE_SIZES, PANE_LIMITS, arrowKeyStep, clampPaneSize, parsePaneSizes, serializePaneSizes, sizeAfterMove } from '../paneLayout'
 
 describe('clampPaneSize', () => {
   it('keeps a size between the pane’s minimum and what its neighbour leaves', () => {
@@ -12,8 +12,15 @@ describe('clampPaneSize', () => {
     expect(clampPaneSize(240.6, 180, 1000, 720)).toBe(241)
   })
 
-  it('gives the pane its minimum when the container is too small for both', () => {
+  it('gives the pane its minimum when there is too little room for both', () => {
     expect(clampPaneSize(300, 180, 800, 720)).toBe(180)
+  })
+})
+
+describe('PANE_LIMITS', () => {
+  it('gives the three lists of the sidebar one minimum, which is also what Branches, beside each of the others, keeps', () => {
+    const { repositories, stashes } = PANE_LIMITS
+    expect(new Set([repositories.min, repositories.reserve, stashes.min, stashes.reserve]).size).toBe(1)
   })
 })
 
@@ -61,8 +68,8 @@ describe('parsePaneSizes', () => {
   })
 
   it('round-trips through serializePaneSizes, which leaves out unsized panes', () => {
-    const sizes = { ...NO_PANE_SIZES, repositories: 150, fileList: 260 }
-    expect(serializePaneSizes(sizes)).toBe('{"repositories":150,"fileList":260}')
+    const sizes = { ...NO_PANE_SIZES, repositories: 150, stashes: 180, fileList: 260 }
+    expect(serializePaneSizes(sizes)).toBe('{"repositories":150,"stashes":180,"fileList":260}')
     expect(parsePaneSizes(serializePaneSizes(sizes))).toEqual(sizes)
   })
 })

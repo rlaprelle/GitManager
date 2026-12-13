@@ -293,7 +293,7 @@ describe('applyStashEntry and dropStashEntry', () => {
       expect(await readWorkingTree(folder)).toEqual([])
     })
 
-    it('leaves no folder of the stash behind when git refuses the rest, and keeps one that was there', async () => {
+    it('makes no folder of the stash when changes are in its way, and keeps one that was there', async () => {
       const { folder, ref } = await inFolder()
       await writeFile(join(folder, 'notes.txt'), 'local dirty edit\nline 2\nline 3\n')
       await mkdir(join(folder, 'sub'))
@@ -309,6 +309,41 @@ describe('applyStashEntry and dropStashEntry', () => {
       'your changes to notes.txt would be overwritten by bringing the stash back. Commit or stash them first.',
     )
     expect((await readWorkingTree(folder)).map((change) => change.path)).toEqual(['notes.txt'])
+  })
+
+  describe('when git itself refuses, having written the stash’s untracked files first', () => {
+    /** A stash of a new file that was staged (tracked to git, then) and of an untracked one in a folder of its own. */
+    const addsTracked = async (path: string) => {
+      const folder = await repoWithFiles()
+      await mkdir(join(folder, path, '..'), { recursive: true })
+      await writeFile(join(folder, path), 'from stash\n')
+      await gitInFixture(fixtures, folder, 'add', path)
+      await mkdir(join(folder, 'sub', 'deep'), { recursive: true })
+      await writeFile(join(folder, 'sub', 'deep', 'extra.txt'), 'from stash\n')
+      await createStash(folder, { message: 'Set aside', includeUntracked: true })
+      const [stash] = await readStashes(folder)
+      return { folder, ref: { index: 0, hash: stash!.hash } }
+    }
+
+    it('leaves none of them behind, and names the file that is where a folder goes', async () => {
+      const { folder, ref } = await addsTracked('made/added.txt')
+      await writeFile(join(folder, 'made'), 'mine\n')
+      await expect(applyStashEntry(folder, ref, true)).rejects.toThrow('would be overwritten by bringing the stash back')
+      expect(await readFile(join(folder, 'made'), 'utf8')).toBe('mine\n')
+      expect((await readWorkingTree(folder)).map((change) => change.path)).toEqual(['made'])
+      expect(await readdir(folder)).not.toContain('sub')
+      expect(await readStashCount(folder)).toBe(1)
+    })
+
+    it('leaves none of them behind, with git’s own reason, when a folder is where a file goes', async () => {
+      const { folder, ref } = await addsTracked('made')
+      await mkdir(join(folder, 'made'))
+      await writeFile(join(folder, 'made', 'mine.txt'), 'mine\n')
+      await expect(applyStashEntry(folder, ref, true)).rejects.toThrow('made')
+      expect(await readFile(join(folder, 'made', 'mine.txt'), 'utf8')).toBe('mine\n')
+      expect(await readdir(folder)).not.toContain('sub')
+      expect(await readStashCount(folder)).toBe(1)
+    })
   })
 
   it('leaves nothing of the stash behind when git can’t write the index', async () => {
@@ -347,7 +382,7 @@ describe('applyStashEntry and dropStashEntry', () => {
     expect(await readWorkingTree(folder)).toEqual([])
   })
 
-  it('refuses, changing nothing, a conflict git puts in no file: a folder moved to two places at once', async () => {
+  it('brings a new file back where it was when its folder has been split up, which git calls a conflict in no file', async () => {
     const folder = await repoWithFiles()
     await mkdir(join(folder, 'both'))
     await commitInFixture(fixtures, folder, 'both/a.txt', 'a1\na2\na3\na4\n', 'Add a')
@@ -362,10 +397,8 @@ describe('applyStashEntry and dropStashEntry', () => {
     }
     await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Split the folder')
 
-    await expect(applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)).rejects.toThrow(
-      'bringing stash@{0} back would conflict with the files as they are now. Nothing was changed, and the stash is still there.',
-    )
-    expect(await readWorkingTree(folder)).toEqual([])
+    await applyStashEntry(folder, { index: 0, hash: stash!.hash }, true)
+    expect((await readWorkingTree(folder)).map(({ path, staged }) => [path, staged])).toEqual([['both/c.txt', 'all']])
   })
 
   it('needs no name or email of the user’s to bring a stash back', async () => {
@@ -454,15 +487,28 @@ describe('withChangesStashed', () => {
     expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({ kind: 'stuck', reason: STASH_LIST_CHANGED })
   })
 
-  it('leaves the changes stashed, and the files clean, when they would conflict where the move went', async () => {
+  it('leaves the changes stashed, and the files clean, when they would conflict where the move went, and names the stash to resolve', async () => {
     const folder = await edited()
     const move = () => commitInFixture(fixtures, folder, 'notes.txt', 'moved on\nline 2\nline 3\n', 'Moved on')
     expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({
       kind: 'stuck',
       reason: 'bringing them back would conflict in notes.txt',
+      toResolve: { index: 0, hash: (await readStashes(folder))[0]!.hash },
     })
     expect(await readWorkingTree(folder)).toEqual([])
     expect(await readStashCount(folder)).toBe(1)
+  })
+
+  it('offers no stash to resolve when a terminal has to settle the conflict', async () => {
+    const folder = await edited()
+    const move = async () => {
+      await gitInFixture(fixtures, folder, 'rm', '--quiet', 'notes.txt')
+      await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Delete notes')
+    }
+    expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({
+      kind: 'stuck',
+      reason: expect.stringMatching(/^bringing them back would conflict in notes\.txt, which can’t be resolved here/),
+    })
   })
 
   it('names the files when the move fails and the changes would conflict with what it got to', async () => {
