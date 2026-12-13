@@ -161,7 +161,15 @@ It arrives as a Dependabot alert, the day it is published, with no pull request:
 
 For a package that `package.json` names, raise its version there. For an indirect one, `npm update <package>` moves it as far as the packages that use it allow, and changes only `package-lock.json`. If none of the versions they allow has the fix, an `overrides` entry in `package.json` forces one that does. `npm audit` then says whether the fix is in.
 
-An override is a debt: it puts a package under code that never asked for that version, and nothing says when it has stopped being needed. So check by hand what uses the package (for the installer's builder, `npm run dist`). And whenever a pull request raises one of the packages that use it, try without the entry: delete it, run `npm install`, and keep the deletion if `npm audit` lists nothing new. `tar` has one today: `electron-builder`'s packages ask for `tar` 7, and every 7 has a known vulnerability.
+An override is a debt: it puts a package under code that never asked for that version, and nothing says when it has stopped being needed. So check by hand what uses the package (for the installer's builder, `npm run dist`). And whenever a pull request raises one of the packages that use it, try without the entry: delete it, run `npm install`, and keep the deletion if `npm audit` lists nothing new.
+
+These have one today:
+
+| Entry | Forced on | Try without it when |
+|-------|-----------|---------------------|
+| `tar`, `@electron/asar`, `@electron/universal`, and `minimatch` under `app-builder-lib` | `electron-builder`'s packages | `electron-builder` is raised; 27 asks for the fixed versions itself |
+| `rimraf` under `temp` | the Squirrel.Windows part of `electron-builder`, which this project doesn't use and which the entry breaks | the same |
+| `glob` and `editorconfig` under `js-beautify` | `@vue/test-utils` | `@vue/test-utils` is raised |
 
 ### A major version of Electron
 
