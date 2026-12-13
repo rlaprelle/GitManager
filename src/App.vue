@@ -8,7 +8,7 @@ import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
-import { discardSummary } from '@/lib/discard'
+import { discardQuestion, discardRunQuestion } from '@/lib/discard'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
 import { stashRefName } from '@/lib/stash'
@@ -269,14 +269,11 @@ const uncommittedView = computed<UncommittedView | null>(() =>
     : null,
 )
 
-const discardDialog = computed(() => {
+/** What the discard dialog asks, or null while it's closed. */
+const discarding = computed(() => {
   const pending = pendingDiscard.value
   if (!pending) return null
-  if (pending.kind === 'run') {
-    return { title: `Discard block at line ${pending.lineNo}?`, confirmLabel: 'Discard block', files: null }
-  }
-  const summary = discardSummary(pending.changes, pending.all)
-  return { title: summary.title, confirmLabel: summary.confirmLabel, files: summary }
+  return pending.kind === 'run' ? discardRunQuestion(pending.path, pending.lineNo) : discardQuestion(pending.changes, pending.all)
 })
 
 /** Amend… in the header of the checked-out branch's last commit, where the host offers committing; null elsewhere. */
@@ -672,35 +669,18 @@ onUnmounted(() => {
       </ConfirmDialog>
 
       <ConfirmDialog
-        :open="discardDialog !== null"
-        :title="discardDialog?.title ?? ''"
-        :confirm-label="discardDialog?.confirmLabel ?? 'Discard'"
+        :open="discarding !== null"
+        :title="discarding?.title ?? ''"
+        :confirm-label="discarding?.confirmLabel ?? 'Discard'"
         @confirm="confirmDiscard"
         @cancel="cancelDiscard"
       >
-        <template v-if="pendingDiscard?.kind === 'files' && discardDialog?.files">
-          <p class="m-0">
-            <template v-if="discardDialog.files.hasTracked && discardDialog.files.hasUntracked">
-              Tracked files will go back to the last commit{{ discardDialog.files.hasStaged ? ' (including staged changes)' : '' }}, and untracked files will be removed (moved to the Recycle Bin on desktop).
-            </template>
-            <template v-else-if="discardDialog.files.hasUntracked">
-              {{ pendingDiscard.changes.length === 1 ? 'This untracked file' : `These ${pendingDiscard.changes.length} untracked files` }} will be removed (moved to the Recycle Bin on desktop).
-            </template>
-            <template v-else>
-              Changes will be lost{{ discardDialog.files.hasStaged ? ' (including staged changes)' : '' }}, putting {{ pendingDiscard.changes.length === 1 ? 'the file' : 'the files' }} back as in the last commit.
-            </template>
-            This can’t be undone.
-          </p>
+        <template v-if="discarding">
+          <p v-for="effect in discarding.effects" :key="effect" class="m-0">{{ effect }}</p>
           <ul class="mt-2 mb-0 list-disc pl-4 font-mono text-[12px] text-gm-text">
-            <li v-for="name in discardDialog.files.names" :key="name" class="break-all">{{ name }}</li>
-            <li v-if="discardDialog.files.more > 0" class="font-sans text-gm-muted">and {{ discardDialog.files.more }} more</li>
+            <li v-for="name in discarding.names" :key="name" class="break-all">{{ name }}</li>
+            <li v-if="discarding.more > 0" class="font-sans text-gm-muted">and {{ discarding.more }} more</li>
           </ul>
-        </template>
-        <template v-else-if="pendingDiscard?.kind === 'run'">
-          <p class="m-0">
-            The unstaged changes in the block at line {{ pendingDiscard.lineNo }} of
-            <span class="font-mono text-gm-text">{{ pendingDiscard.path }}</span> will be reverted. This can’t be undone.
-          </p>
         </template>
       </ConfirmDialog>
 

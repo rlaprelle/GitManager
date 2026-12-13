@@ -187,7 +187,7 @@ describe('GitCliDataSource talking to a remote', () => {
     expect(await tipOf(folder, 'main')).toBe(before)
   })
 
-  it('reports blocked files when pull would overwrite uncommitted changes, and supports stash-keep, stash-carry, and carry-conflict', async () => {
+  it('names the files in the way of a pull, in words that follow “Failed: ”', async () => {
     const { source, folder, colleague } = await withColleague()
     await commitInFixture(fixtures, colleague, 'README.md', '# Changed upstream\n', 'Edit the readme')
     await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
@@ -197,32 +197,16 @@ describe('GitCliDataSource talking to a remote', () => {
       message: 'your changes to README.md would be overwritten by pulling origin/main. Commit or stash them first.',
       blocked: { files: ['README.md'], untracked: false },
     })
+  })
 
-    // Pull with stash: 'carry' conflicts on README.md -> pulls cleanly, keeps stash, reports conflicts.
-    const conflicted = await source.pull('repo', 'main', { stash: 'carry' })
-    expect(conflicted.stashConflicts).toEqual(['README.md'])
-    expect(conflicted.message).toContain('Pulled 1 commit from origin/main')
-    expect(conflicted.message).toContain('The stash was kept.')
-    expect((await source.getStashes('repo')).length).toBe(1)
-
-    // Clean up conflict, push another upstream commit, and test stash: 'keep' and clean stash: 'carry'.
-    await source.discard('repo', ['README.md'])
-    await commitInFixture(fixtures, colleague, 'README.md', '# Second upstream edit\n', 'Second readme edit')
+  it('gives git’s own words for a pull that failed for another reason, offering no stash', async () => {
+    const { source, folder, colleague } = await withColleague()
+    await commitInFixture(fixtures, colleague, 'README.md', '# Changed upstream\n', 'Edit the readme')
     await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
-    await writeFile(join(folder, 'README.md'), 'local edit 2\n')
-    expect(await source.pull('repo', 'main', { stash: 'keep' })).toEqual({
-      message: 'Pulled 1 commit from origin/main; your changes were left in a stash',
-    })
-    expect((await source.getStashes('repo')).length).toBe(2)
-
-    await commitInFixture(fixtures, colleague, 'other.txt', 'other\n', 'Add other')
-    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
-    await writeFile(join(folder, 'unrelated.txt'), 'keep me\n')
-    expect(await source.pull('repo', 'main', { stash: 'carry' })).toEqual({
-      message: 'Pulled 1 commit from origin/main and brought your stashed changes back',
-    })
-    expect((await source.getWorkingTreeFiles('repo')).map((c) => c.path)).toContain('unrelated.txt')
-    expect((await source.getStashes('repo')).length).toBe(2)
+    const before = await tipOf(folder, 'main')
+    await writeFile(join(folder, '.git', 'index.lock'), '')
+    await expect(source.pull('repo', 'main')).rejects.toThrow('index.lock')
+    expect(await tipOf(folder, 'main')).toBe(before)
   })
 
   it('pulls only into a branch that is checked out, never onto a detached HEAD', async () => {

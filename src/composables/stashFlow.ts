@@ -1,5 +1,4 @@
 import { type ComputedRef, type Ref, ref } from 'vue'
-import { isBlockingUnfinished } from '@/lib/discard'
 import { errorMessage } from '@/lib/errorMessage'
 import { unfinishedStashReason } from '@/lib/stash'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
@@ -33,7 +32,7 @@ export function useStashFlow(host: StashFlowHost) {
   function openStashDialog(): void {
     if (host.operationRunning.value) return
     const unfinished = host.unfinished.value
-    if (isBlockingUnfinished(unfinished)) return report.info(unfinishedStashReason(unfinished))
+    if (unfinished !== null) return report.info(unfinishedStashReason(unfinished))
     stashError.value = null
     stashDialogOpen.value = true
   }

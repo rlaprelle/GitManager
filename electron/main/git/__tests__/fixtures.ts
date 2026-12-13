@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -457,4 +457,17 @@ async function buildStagingRepository(fixtures: Fixtures, name: string): Promise
   await writeFile(join(repo, 'build', 'one.txt'), '1\n')
   await writeFile(join(repo, 'build', 'two.txt'), '2\n')
   return repo
+}
+
+/** Stands in for Windows' Recycle Bin: what is moved to it leaves the disk, and `contents` has it by its path in `repo`. */
+export function recycleBin(repo: string) {
+  const contents: Record<string, string> = {}
+  return {
+    contents,
+    async trashItem(fullPath: string): Promise<void> {
+      const isFolder = (await lstat(fullPath)).isDirectory()
+      contents[relative(repo, fullPath).replaceAll('\\', '/')] = isFolder ? 'folder' : await readFile(fullPath, 'utf8')
+      await rm(fullPath, { recursive: true })
+    },
+  }
 }

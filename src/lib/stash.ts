@@ -1,6 +1,6 @@
 import type { StashEntry, UnfinishedOperation } from '@/types/git'
-import type { BlockingUnfinished } from './discard'
-import { pluralWord } from './format'
+import { fileList } from './overwrite'
+import { UNFINISHED_NAME, unfinishedReason } from './unfinished'
 
 // Stashing uncommitted changes and bringing them back: rules, parsing and wording shared by the UI, the mock
 // and real git, so both backends speak the same words.
@@ -10,23 +10,13 @@ export const ONLY_UNTRACKED_TO_STASH = 'Only untracked files have changed: inclu
 export const NO_COMMIT_TO_STASH = 'There is no commit yet: make an initial commit before stashing'
 export const STASH_LIST_CHANGED = 'The stash list has changed: refresh and try again'
 
-const UNFINISHED_NAME: Record<UnfinishedOperation, string> = {
-  merge: 'A merge',
-  rebase: 'A rebase',
-  'cherry-pick': 'A cherry-pick',
-  revert: 'A revert',
-  conflicts: 'Unresolved conflicts',
-}
-
-/** Why changes can't be stashed while a merge, rebase, cherry-pick or revert is unfinished outside the app. */
-export function unfinishedStashReason(operation: BlockingUnfinished): string {
-  return `${UNFINISHED_NAME[operation]} is in progress here, started outside Git Manager: finish or abort it in a terminal first`
-}
-
-/** Why a stash can't be applied or popped while git is in the middle of an operation or still has unresolved conflicts. */
-export function unfinishedStashApplyReason(operation: UnfinishedOperation): string {
+/**
+ * Why nothing can be stashed, or brought back, while git is in the middle of an operation or conflicts are left
+ * unresolved: git can't write a stash of a conflicted file, and would mix another's changes into it.
+ */
+export function unfinishedStashReason(operation: UnfinishedOperation): string {
   if (operation === 'conflicts') return `${UNFINISHED_NAME.conflicts} are left from outside Git Manager: resolve or discard them first`
-  return `${UNFINISHED_NAME[operation]} is in progress here, started outside Git Manager: finish or abort it in a terminal first`
+  return unfinishedReason(operation)
 }
 
 /** Git's reflog name for a stash entry (`stash@{0}`). */
@@ -68,26 +58,59 @@ export function stashDroppedMessage(entry: Pick<StashEntry, 'index' | 'message'>
   return `Deleted ${stashRefName(entry.index)}: ${entry.message}`
 }
 
-const NAMED_FILES = 3
-
-/** 'a, b and c', or 'a, b, c and 2 more'. */
-export function shortFileList(files: string[]): string {
-  if (files.length <= NAMED_FILES) {
-    return files.length === 1 ? files[0]! : `${files.slice(0, -1).join(', ')} and ${files.at(-1)}`
-  }
-  return `${files.slice(0, NAMED_FILES).join(', ')} and ${files.length - NAMED_FILES} more`
-}
-
 /** Message when applying or popping a stash leaves conflicts: names the files and reassures the user the stash stayed. */
 export function stashApplyConflictMessage(entry: Pick<StashEntry, 'index' | 'message'>, files: string[]): string {
-  const where = files.length > 0 ? ` in ${shortFileList(files)}` : ''
+  const where = files.length > 0 ? ` in ${fileList(files)}` : ''
   return `Bringing back ${stashRefName(entry.index)} had conflicts${where}. The stash was kept.`
 }
 
-/** Message when a stash cannot be applied because local uncommitted changes would be overwritten. */
-export function stashOverwriteRefusal(files: string[], untracked: boolean): string {
-  if (untracked) {
-    return `untracked ${pluralWord(files.length, 'file', 'files')} ${shortFileList(files)} would be overwritten by bringing the stash back. Move or remove ${pluralWord(files.length, 'it', 'them')} first.`
+/** What bringing a stash back is called when it is refused for what it would overwrite. */
+export const BRINGING_STASH_BACK = 'bringing the stash back'
+
+/** What became of the uncommitted changes stashed so that a switch or a pull could go ahead. */
+export type StashedChanges =
+  /** Left in their stash, as asked. */
+  | { kind: 'left' }
+  /** Brought back, and their stash removed. */
+  | { kind: 'back' }
+  /** Brought back with conflicts in these files; the stash was kept. */
+  | { kind: 'conflicts'; files: string[] }
+  /** Not brought back, for this reason; they are all still in the stash. */
+  | { kind: 'stuck'; reason: string }
+
+/** The changes were to come back, and the stash is still needed. */
+export type KeptStash = Extract<StashedChanges, { kind: 'conflicts' | 'stuck' }>
+
+/** Whether the changes were to come back and the stash is still needed: something the user shouldn't miss. */
+export function keptDespiteAsking(stashed: StashedChanges): stashed is KeptStash {
+  return stashed.kind === 'conflicts' || stashed.kind === 'stuck'
+}
+
+/** `done` ('Switched to main', 'Pulled 2 commits from origin/main'), with what became of the changes stashed for it. */
+export function withStashedChanges(done: string, stashed: StashedChanges): string {
+  switch (stashed.kind) {
+    case 'left':
+      return `${done}; your changes were left in a stash`
+    case 'back':
+      return `${done} and brought your stashed changes back`
+    case 'conflicts':
+    case 'stuck':
+      return `${done}, but ${whyKept(stashed)}`
   }
-  return `your changes to ${shortFileList(files)} would be overwritten by bringing the stash back. Commit, stash or discard them first.`
+}
+
+function whyKept(kept: KeptStash): string {
+  return kept.kind === 'conflicts'
+    ? `bringing your stashed changes back had conflicts in ${fileList(kept.files)}. The stash was kept.`
+    : `your changes are still in a stash: ${kept.reason}`
+}
+
+/** Why stashed changes stayed in their stash when these files are where they would go. */
+export function bringingBackWouldOverwrite(files: string[]): string {
+  return `bringing them back would overwrite ${fileList(files)}`
+}
+
+/** A failed switch's or pull's own words, when the changes stashed for it couldn't be put back either, or not cleanly. */
+export function failedWithChangesStashed(failure: string, kept: KeptStash): string {
+  return `${failure.replace(/\.$/, '')}; ${whyKept(kept)}`
 }

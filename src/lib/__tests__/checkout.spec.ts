@@ -4,14 +4,8 @@ import {
   blockedElsewhereMessage,
   destinationOf,
   localNameOf,
-  pulledCarryingStashMessage,
-  pulledKeepingStashMessage,
-  pulledStashConflictMessage,
   remotesToCheckOut,
-  switchedCarryingStashMessage,
-  switchedKeepingStashMessage,
   switchedMessage,
-  switchedStashConflictMessage,
   withHookFailure,
 } from '../checkout'
 
@@ -32,27 +26,21 @@ describe('switchedMessage', () => {
   })
 })
 
-describe('stash-before-switch, pull, and merge wording', () => {
-  it('builds auto-stash messages and outcome messages for carry, keep, and conflict', () => {
+describe('autoStashMessage', () => {
+  it('says what the changes were set aside for', () => {
     expect(autoStashMessage('switching', 'main')).toBe('Auto-stash before switching to main')
     expect(autoStashMessage('pulling', 'origin/main')).toBe('Auto-stash before pulling origin/main')
     expect(autoStashMessage('merging', 'feature/x')).toBe('Auto-stash before merging feature/x')
+  })
+})
 
-    expect(switchedKeepingStashMessage('main')).toBe('Switched to main; your changes were left in a stash')
-    expect(switchedCarryingStashMessage('feature/x', 'origin/feature/x')).toBe(
-      'Switched to a new branch feature/x, tracking origin/feature/x and brought your stashed changes back',
+describe('blockedElsewhereMessage', () => {
+  it('says what was in the way, and where to go on from', () => {
+    expect(blockedElsewhereMessage('storefront-web', { files: ['a.ts'], untracked: false })).toBe(
+      'Pull didn’t go ahead: it would overwrite your changes to a.ts. Open storefront-web and press Pull again to stash them.',
     )
-    expect(switchedStashConflictMessage('main', ['a.ts', 'b.ts'])).toBe(
-      'Switched to main, but bringing your stashed changes back had conflicts in a.ts and b.ts. The stash was kept.',
-    )
-
-    expect(pulledKeepingStashMessage(2, 'origin/main')).toBe('Pulled 2 commits from origin/main; your changes were left in a stash')
-    expect(pulledCarryingStashMessage(1, 'origin/main')).toBe('Pulled 1 commit from origin/main and brought your stashed changes back')
-    expect(pulledStashConflictMessage(1, 'origin/main', ['notes.txt'])).toBe(
-      'Pulled 1 commit from origin/main, but bringing your stashed changes back had conflicts in notes.txt. The stash was kept.',
-    )
-    expect(blockedElsewhereMessage('storefront-web', 'Uncommitted changes would be overwritten by pulling origin/develop')).toBe(
-      'Uncommitted changes would be overwritten by pulling origin/develop. Open storefront-web and press Pull again to stash them.',
+    expect(blockedElsewhereMessage('storefront-web', { files: ['a.ts', 'b.ts'], untracked: true })).toBe(
+      'Pull didn’t go ahead: it would overwrite your untracked a.ts and b.ts. Open storefront-web and press Pull again to stash them.',
     )
   })
 })

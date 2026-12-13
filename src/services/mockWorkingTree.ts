@@ -1,7 +1,7 @@
 import type { SampleFileChange, SampleTexts, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import type { FileDiff, Hunk, RunRequest, StagingGroup } from '@/types/git'
 import { NOTHING_STAGED } from '@/lib/commit'
-import { cannotDiscardUntrackedRun, refusalToDiscard } from '@/lib/discard'
+import { cannotDiscardUntrackedRun, discardWouldOverwrite, refusalToDiscard } from '@/lib/discard'
 import { changeWithRuns, directionFrom, partialHunk, runIn } from '@/lib/partialStaging'
 import { NO_PATHS, halfIn, nothingToStage, nothingToUnstage, refusalToMove, stagedStateOf } from '@/lib/staging'
 import { applyPatchHunk, hunksBetween } from './mockFileTexts'
@@ -85,18 +85,22 @@ export function moveSampleRun(tree: SampleWorkingTreeChange[], request: RunReque
   return tree.map((candidate) => (candidate === change ? moved : candidate))
 }
 
-/** Discards every named path whole (both staged and unstaged changes), refusing submodules and unknown paths. */
+/**
+ * Discards every change of the named paths (both staged and unstaged), refusing submodules, unknown paths, and to put
+ * a moved file back where there is a new one that isn't named too.
+ */
 export function discardSample(tree: SampleWorkingTreeChange[], paths: string[]): SampleWorkingTreeChange[] {
   if (paths.length === 0) throw new Error(NO_PATHS)
-  const drop = new Set(
-    paths.map((path) => {
-      const change = tree.find((candidate) => candidate.path === path)
-      const refusal = refusalToDiscard(change, path)
-      if (refusal !== null) throw new Error(refusal)
-      return change!
-    }),
-  )
-  return tree.filter((candidate) => !drop.has(candidate))
+  for (const path of paths) {
+    const change = tree.find((candidate) => candidate.path === path)
+    const refusal = refusalToDiscard(change, path)
+    if (refusal !== null) throw new Error(refusal)
+    const oldPath = change!.oldPath
+    if (oldPath !== undefined && !paths.includes(oldPath) && tree.some((candidate) => candidate.path === oldPath)) {
+      throw new Error(discardWouldOverwrite(path, oldPath))
+    }
+  }
+  return tree.filter((candidate) => !paths.includes(candidate.path))
 }
 
 /**

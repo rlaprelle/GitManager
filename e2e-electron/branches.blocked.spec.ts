@@ -52,6 +52,27 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await expect(sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(2)
   })
 
+  test('offers only to leave an untracked file in a stash, since it can’t come back where the branch has one', async () => {
+    const repo = await createScratchRepository(fixtures, 'e2e-blocked-untracked')
+    await commitInFixture(fixtures, repo, 'README.md', 'hello\n', 'Base')
+    await gitInFixture(fixtures, repo, 'checkout', '-b', 'other')
+    await commitInFixture(fixtures, repo, 'draft.txt', 'theirs\n', 'Add draft')
+    await gitInFixture(fixtures, repo, 'checkout', 'main')
+    await writeFile(join(repo, 'draft.txt'), 'mine\n')
+
+    await launch([{ id: 'untracked', path: repo }])
+    await branchRow('other').click()
+    await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
+    const dialog = window.getByRole('dialog', { name: 'Stash changes before switching to other?' })
+    await expect(dialog).toContainText('draft.txt')
+    await expect(dialog.getByTestId('blocked-stash-carry')).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Stash and switch' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(status()).toHaveText('Switched to other; your changes were left in a stash')
+    expect(await readFile(join(repo, 'draft.txt'), 'utf8')).toBe('theirs\n')
+    expect(await gitInFixture(fixtures, repo, 'show', 'stash@{0}^3:draft.txt')).toBe('mine\n')
+  })
+
   test('stashes, pulls, and brings changes back cleanly, and unblocks MergeDialog with Stash changes', async () => {
     const origin = join(fixtures.root, 'e2e-blocked-pull-origin.git')
     const repo = await createScratchRepository(fixtures, 'e2e-blocked-pull')

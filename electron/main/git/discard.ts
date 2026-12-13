@@ -1,51 +1,51 @@
-import { lstat, rm } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import {
-  NO_PATHS,
   cannotDiscardUntrackedRun,
+  discardWouldOverwrite,
   discardedMessage,
-  isBlockingUnfinished,
+  notMovedToRecycleBin,
   refusalToDiscard,
   runDiscardedMessage,
-  unfinishedDiscardReason,
 } from '../../../src/lib/discard'
+import { errorMessage } from '../../../src/lib/errorMessage'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import { changeWithRuns, hunkText, partialHunk, patchHeader, runChanged, runIn, sameHunk } from '../../../src/lib/partialStaging'
+import { NO_PATHS } from '../../../src/lib/staging'
+import { isBlockingUnfinished, unfinishedReason } from '../../../src/lib/unfinished'
 import type { Hunk, OperationResult, RunRequest } from '../../../src/types/git'
+import { type PathToRestore, firstInTheWay } from './filesInTheWay'
 import { unfinishedOperation } from './merge'
 import { GitError, runGit } from './runGit'
 import { type ListedChange, exactFileDiff, readWorkingTree, readWorkingTreeEntries, workingTreeDiff } from './workingTree'
 
-// Discarding uncommitted changes: tracked paths go back to HEAD (unstaging them too), untracked and newly
-// staged files go to the Recycle Bin (`trashItem` on desktop; `rm` in headless tests), and a single block of a
-// tracked file's unstaged changes is reversed in the working tree alone.
+// Discarding uncommitted changes: tracked paths go back to HEAD (unstaging them too), files git has no copy of
+// (untracked, or new and staged) go to the Recycle Bin, and a single block of a tracked file's unstaged changes is
+// reversed in the working tree alone.
 
-/** Removes an untracked file or folder (moves it to the Recycle Bin in the desktop app). */
+/** Moves a file or folder to the Recycle Bin. */
 export type TrashItem = (fullPath: string) => Promise<void>
-
-/** Fallback removal for unit tests that don't inject Electron's shell.trashItem. */
-export const removeDirectly: TrashItem = (fullPath) => rm(fullPath, { recursive: true, force: true })
 
 const PATHS_ON_INPUT = ['--pathspec-from-file=-', '--pathspec-file-nul']
 
 /**
- * Discards uncommitted changes for every path in `paths`, putting tracked files back as they were in HEAD and
- * removing untracked files (and newly staged files not in HEAD) through `trashItem`. Refuses, changing nothing,
- * while a merge, rebase, cherry-pick or revert is unfinished, or if any path isn't listed or is a submodule.
+ * Discards every uncommitted change of the paths in `paths` (a path can have two: the file git was told to forget,
+ * and the one still there). Refuses, changing nothing, while a merge, rebase, cherry-pick or revert is unfinished, if
+ * any path isn't listed or is a submodule, or if putting one back would overwrite something that isn't being discarded.
  */
-export async function discardPaths(folder: string, paths: string[], trashItem: TrashItem = removeDirectly): Promise<OperationResult> {
+export async function discardPaths(folder: string, paths: string[], trashItem: TrashItem): Promise<OperationResult> {
   await assertNotBlockedByUnfinished(folder)
   if (paths.length === 0) throw new GitError(NO_PATHS)
+  const unique = [...new Set(paths)]
   const entries = await readWorkingTreeEntries(folder)
-  const selected = paths.map((path) => {
-    const found = entries.find(({ change }) => change.path === path)
-    const refusal = refusalToDiscard(found?.change, path)
+  const selected = unique.flatMap((path) => {
+    const found = entries.filter(({ change }) => change.path === path)
+    const refusal = refusalToDiscard(found[0]?.change, path)
     if (refusal !== null) throw new GitError(refusal)
-    return found!
+    return found
   })
-  const unique = [...new Map(selected.map((entry) => [entry.change.path, entry])).values()]
-  await applyDiscard(folder, unique, trashItem)
-  return { message: discardedMessage(unique.map((entry) => entry.change.path)) }
+  await applyDiscard(folder, planFor(selected), trashItem)
+  return { message: discardedMessage(unique) }
 }
 
 /**
@@ -79,42 +79,46 @@ export async function discardFileRun(folder: string, request: RunRequest, maxDif
 
 async function assertNotBlockedByUnfinished(folder: string): Promise<void> {
   const unfinished = await unfinishedOperation(folder)
-  if (isBlockingUnfinished(unfinished)) throw new GitError(unfinishedDiscardReason(unfinished))
+  if (isBlockingUnfinished(unfinished)) throw new GitError(unfinishedReason(unfinished))
 }
 
-async function applyDiscard(folder: string, entries: ListedChange[], trashItem: TrashItem): Promise<void> {
-  const restoreFromHead: string[] = []
-  const unstageNew: string[] = []
-  const toTrash: string[] = []
+interface DiscardPlan {
+  toTrash: string[]
+  /** New files the index has and HEAD doesn't. */
+  toForget: string[]
+  toRestore: PathToRestore[]
+}
 
-  for (const { change, inHead } of entries) {
-    if (change.untracked) {
-      toTrash.push(change.path)
-    } else if (change.status === 'R' && change.oldPath !== undefined) {
-      restoreFromHead.push(change.oldPath)
-      unstageNew.push(change.path)
-      toTrash.push(change.path)
-    } else if (inHead === null) {
-      unstageNew.push(change.path)
-      toTrash.push(change.path)
-    } else {
-      restoreFromHead.push(change.path)
-    }
+function planFor(entries: ListedChange[]): DiscardPlan {
+  const plan: DiscardPlan = { toTrash: [], toForget: [], toRestore: [] }
+  for (const { change, inHead, inIndex } of entries) {
+    const isMove = change.oldPath !== undefined
+    if (isMove) plan.toRestore.push({ path: change.oldPath!, change: change.path, known: false })
+    else if (inHead !== null) plan.toRestore.push({ path: change.path, change: change.path, known: inIndex !== null || change.conflicted })
+    if (!isMove && inHead !== null) continue
+    plan.toTrash.push(change.path)
+    if (!change.untracked) plan.toForget.push(change.path)
   }
+  return plan
+}
 
-  if (unstageNew.length > 0) {
-    await runGit(folder, ['--literal-pathspecs', 'rm', '--cached', '--force', '--quiet', ...PATHS_ON_INPUT], {
-      input: nulSeparated(unstageNew),
-    })
-  }
-  if (restoreFromHead.length > 0) {
-    await runGit(folder, ['--literal-pathspecs', 'restore', '--source=HEAD', '--staged', '--worktree', ...PATHS_ON_INPUT], {
-      input: nulSeparated(restoreFromHead),
-    })
-  }
+/** The Recycle Bin comes first: a file it refuses then stops everything before anything is lost for good. */
+async function applyDiscard(folder: string, { toTrash, toForget, toRestore }: DiscardPlan, trashItem: TrashItem): Promise<void> {
+  const blocked = await firstInTheWay(folder, toRestore, toTrash)
+  if (blocked) throw new GitError(discardWouldOverwrite(blocked.change, blocked.inTheWay))
+
   for (const path of toTrash) {
     const fullPath = insideRepoPath(folder, path)
-    if (await pathExists(fullPath)) await trashItem(fullPath)
+    if (!(await pathExists(fullPath))) continue
+    await trashItem(fullPath).catch((error: unknown) => {
+      throw new GitError(notMovedToRecycleBin(path, errorMessage(error)))
+    })
+  }
+  const run = (paths: string[], ...command: string[]) =>
+    runGit(folder, ['--literal-pathspecs', ...command, ...PATHS_ON_INPUT], { input: nulSeparated(paths) })
+  if (toForget.length > 0) await run(toForget, 'rm', '--cached', '--force', '--quiet')
+  if (toRestore.length > 0) {
+    await run(toRestore.map(({ path }) => path), 'restore', '--source=HEAD', '--staged', '--worktree')
   }
 }
 
