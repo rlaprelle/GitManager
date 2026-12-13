@@ -215,11 +215,32 @@ export interface BlockedChanges {
   changed: string[]
   /** Untracked files that it would overwrite, so that they couldn't come back afterwards; a name ending in '/' is a folder with some in it. */
   untracked: string[]
-  /**
-   * The files the changes would conflict in if they were stashed and brought back afterwards: null when they'd come
-   * back cleanly, and none when git finds a conflict that is in no one file.
-   */
-  conflictsOnReturn: string[] | null
+  /** What bringing the changes back afterwards would come to, if they were stashed for it. */
+  onReturn: StashReturn
+}
+
+/** What bringing stashed changes back onto other files comes to, worked out in memory as a merge is. */
+export interface StashReturn {
+  /** Files that clash, which the user resolves in the app before anything changes. */
+  conflicts: string[]
+  /** Clashing files the app can't resolve (deleted on one side, binary, a link). */
+  unresolvable: string[]
+  /** Files the user is told the place of beforehand: their folder has moved since they were stashed. */
+  unsurePlaces: UnsurePlace[]
+}
+
+/** What bringing one stash back onto the files as they are now would do. Nothing has changed yet. */
+export interface StashPreview extends StashReturn {
+  /** The files it was worked out against, by the hash of what is in the index; resolutions are refused once it differs. */
+  onto: string
+  /** What is in the way: files with changes not staged that it would change too, and untracked files where its own go. */
+  blockedBy: { changed: string[]; untracked: string[] }
+}
+
+/** The user's text for each file a stash conflicts in, and the `StashPreview.onto` it was chosen against. */
+export interface StashResolutions {
+  onto: string
+  files: MergeResolution[]
 }
 
 export interface PullOptions {
@@ -240,6 +261,8 @@ export interface OperationResult {
    * Set when the changes stashed for this were to come back and their stash is still there. The message says why.
    */
   stashKept?: boolean
+  /** That stash, when all that kept it there are conflicts the user can resolve in the app. */
+  toResolve?: StashRef
 }
 
 /**
@@ -260,7 +283,7 @@ export type MergeOutcome =
 export interface UnsurePlace {
   /** Where its own branch has it. */
   path: string
-  /** Where the merge puts it, when its folder has one new place; null when git couldn't tell, and it stays at `path`. */
+  /** Where the merge puts it, when its folder has one new place; null when it stays at `path`: git couldn't tell, or it is a stash's untracked file. */
   goesTo: string | null
 }
 
@@ -332,7 +355,7 @@ export interface CheckoutOptions {
  * happened yet because uncommitted changes would be overwritten; only a checkout with `stash` stashes them first.
  */
 export type CheckoutResult =
-  | { kind: 'switched'; branch: string; message: string; stashKept?: boolean }
+  | { kind: 'switched'; branch: string; message: string; stashKept?: boolean; toResolve?: StashRef }
   | { kind: 'confirm'; commitsLeft: number }
   | ({ kind: 'blocked' } & BlockedChanges)
 

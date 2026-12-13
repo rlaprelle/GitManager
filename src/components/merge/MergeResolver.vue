@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, onUpdated, ref, watch } from 'vue'
-import type { MergeSession } from '@/composables/mergeFlow'
 import { pluralize } from '@/lib/format'
 import {
   type AlignedChunk,
@@ -10,17 +9,19 @@ import {
   conflictsLeftIn,
 } from '@/lib/mergeChunks'
 import { type Extent, ribbonPath } from '@/lib/mergeRibbon'
+import { type ResolvingSession, resolvingWords } from '@/lib/resolving'
 import GmIcon from '../GmIcon.vue'
 import MergeConflictBlock from './MergeConflictBlock.vue'
 import MergeGutter from './MergeGutter.vue'
 import MergePaneLines from './MergePaneLines.vue'
 
 const props = defineProps<{
-  session: MergeSession
+  /** A merge, or a stash being brought back. */
+  session: ResolvingSession
   file: MergeFile
   /** Conflicts left across every file. */
   conflictsLeft: number
-  /** Complete merge is running. */
+  /** It is being finished. */
   completing: boolean
 }>()
 
@@ -39,7 +40,7 @@ const rows = computed(() => alignedChunks(props.file))
 const conflictRows = computed(() => rows.value.filter((row) => row.chunk.kind === 'conflict'))
 const leftInFile = computed(() => conflictsLeftIn(props.file))
 
-const branchName = computed(() => props.session.request.branch)
+const words = computed(() => resolvingWords(props.session))
 
 /** Which of the file's conflicts ‹ › and the keyboard are on. */
 const currentConflict = ref(0)
@@ -54,7 +55,7 @@ const FINISH_EDIT_FIRST = 'Finish or cancel your edit first'
 
 const completeTitle = computed(() => {
   if (editing.value) return FINISH_EDIT_FIRST
-  return props.conflictsLeft > 0 ? 'Resolve every conflict first' : 'Commit the merge and update your files'
+  return props.conflictsLeft > 0 ? 'Resolve every conflict first' : words.value.completeTitle
 })
 
 watch(
@@ -214,8 +215,8 @@ const sideOnly = 'max-[860px]:hidden'
   <div class="flex min-h-0 flex-auto flex-col" data-testid="merge-resolver">
     <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-gm-line bg-gm-window px-4 py-2">
       <h2 class="m-0 min-w-0 text-[13px] font-normal text-gm-muted [overflow-wrap:anywhere]">
-        Merging <span class="font-mono text-gm-ref-local-text">{{ branchName }}</span> into
-        <span class="font-mono text-gm-text">{{ session.into }}</span>
+        {{ words.heading.doing }} <span class="font-mono text-gm-ref-local-text">{{ words.heading.what }}</span> {{ words.heading.joiner }}
+        <span class="font-mono text-gm-text">{{ words.heading.target }}</span>
       </h2>
       <div class="ml-auto flex gap-2 max-[860px]:ml-0 max-[860px]:w-full">
         <button
@@ -224,7 +225,7 @@ const sideOnly = 'max-[860px]:hidden'
           :disabled="completing"
           @click="emit('discard')"
         >
-          Discard merge
+          {{ words.leave }}
         </button>
         <button
           type="button"
@@ -233,7 +234,7 @@ const sideOnly = 'max-[860px]:hidden'
           :title="completeTitle"
           @click="emit('complete')"
         >
-          {{ completing ? 'Merging…' : 'Complete merge' }}
+          {{ completing ? words.completing : words.complete }}
         </button>
       </div>
     </div>
@@ -316,14 +317,14 @@ const sideOnly = 'max-[860px]:hidden'
           >
             <div :class="[label, sideOnly]" data-testid="merge-label-ours">
               <span class="size-2 flex-none rounded-full bg-gm-ours"></span><strong class="font-semibold text-gm-text">Ours</strong>
-              {{ session.into }} (HEAD) <span class="font-mono text-gm-ref-local-text">{{ session.request.ours.slice(0, 7) }}</span>
+              {{ words.ours.label }} <span v-if="words.ours.hash" class="font-mono text-gm-ref-local-text">{{ words.ours.hash.slice(0, 7) }}</span>
             </div>
             <div :class="[label, sideOnly]" class="!p-0"></div>
-            <div :class="label"><strong class="font-semibold text-gm-text">Result</strong> what will be committed</div>
+            <div :class="label"><strong class="font-semibold text-gm-text">Result</strong> {{ words.result }}</div>
             <div :class="[label, sideOnly]" class="!p-0"></div>
             <div :class="[label, sideOnly]" data-testid="merge-label-theirs">
               <span class="size-2 flex-none rounded-full bg-gm-theirs"></span><strong class="font-semibold text-gm-text">Theirs</strong>
-              {{ branchName }} <span class="font-mono text-gm-ref-local-text">{{ session.request.theirs.slice(0, 7) }}</span>
+              {{ words.theirs.label }} <span v-if="words.theirs.hash" class="font-mono text-gm-ref-local-text">{{ words.theirs.hash.slice(0, 7) }}</span>
             </div>
 
             <!-- Keyed by file too: a conflict in the same place in another file is another conflict, with its own unfolded base. -->
@@ -338,8 +339,8 @@ const sideOnly = 'max-[860px]:hidden'
                   v-if="row.chunk.kind === 'conflict'"
                   :chunk="row.chunk"
                   :number="conflictNumber(row)"
-                  :ours-name="session.into"
-                  :theirs-name="branchName"
+                  :ours-name="words.oursName"
+                  :theirs-name="words.theirsName"
                   :editing="editingChunk === row.index"
                   @toggle="emit('toggle', row.index, $event)"
                   @neither="emit('neither', row.index)"

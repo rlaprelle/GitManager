@@ -34,8 +34,10 @@ import type {
   RunRequest,
   StagingGroup,
   StashEntry,
+  StashPreview,
   StashRef,
   StashRequest,
+  StashResolutions,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
@@ -126,12 +128,20 @@ export class IpcGitDataSource implements GitDataSource {
     return this.git.createStash(repoId, { message, includeUntracked })
   }
 
-  applyStash(repoId: string, { index, hash }: StashRef): Promise<OperationResult> {
-    return this.git.applyStash(repoId, { index, hash })
+  previewStash(repoId: string, { index, hash }: StashRef): Promise<StashPreview> {
+    return this.git.previewStash(repoId, { index, hash })
   }
 
-  popStash(repoId: string, { index, hash }: StashRef): Promise<OperationResult> {
-    return this.git.popStash(repoId, { index, hash })
+  getStashConflicts(repoId: string, { index, hash }: StashRef, onto: string): Promise<ConflictFile[]> {
+    return this.git.getStashConflicts(repoId, { index, hash }, onto)
+  }
+
+  applyStash(repoId: string, { index, hash }: StashRef, resolved?: StashResolutions): Promise<OperationResult> {
+    return this.git.applyStash(repoId, { index, hash }, plainResolved(resolved))
+  }
+
+  popStash(repoId: string, { index, hash }: StashRef, resolved?: StashResolutions): Promise<OperationResult> {
+    return this.git.popStash(repoId, { index, hash }, plainResolved(resolved))
   }
 
   dropStash(repoId: string, { index, hash }: StashRef): Promise<OperationResult> {
@@ -251,8 +261,7 @@ export class IpcGitDataSource implements GitDataSource {
 
   /** Plain copies again: the composable keeps the merge in refs. */
   merge(repoId: string, request: MergeRequest, resolutions: MergeResolution[]): Promise<OperationResult> {
-    const plainResolutions = resolutions.map(({ path, text }) => ({ path, text }))
-    return this.git.merge(repoId, plainMergeRequest(request), plainResolutions)
+    return this.git.merge(repoId, plainMergeRequest(request), plainResolutions(resolutions))
   }
 }
 
@@ -280,4 +289,12 @@ function plainRun({ path, hunk, run }: RunRequest): RunRequest {
     hunk: { oldStart: hunk.oldStart, newStart: hunk.newStart, context: hunk.context, lines: [...hunk.lines] },
     run: { start: run.start, end: run.end },
   }
+}
+
+function plainResolutions(resolutions: MergeResolution[]): MergeResolution[] {
+  return resolutions.map(({ path, text }) => ({ path, text }))
+}
+
+function plainResolved(resolved: StashResolutions | undefined): StashResolutions | undefined {
+  return resolved && { onto: resolved.onto, files: plainResolutions(resolved.files) }
 }

@@ -22,6 +22,8 @@ export const IpcChannel = {
   GetStashFiles: 'git:get-stash-files',
   GetStashFileDiff: 'git:get-stash-file-diff',
   CreateStash: 'git:create-stash',
+  PreviewStash: 'git:preview-stash',
+  GetStashConflicts: 'git:get-stash-conflicts',
   ApplyStash: 'git:apply-stash',
   PopStash: 'git:pop-stash',
   DropStash: 'git:drop-stash',

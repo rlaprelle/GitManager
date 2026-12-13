@@ -23,23 +23,29 @@ import {
   runDiscardedMessage,
 } from '@/lib/discard'
 import {
+  NOTHING_IN_QUESTION,
   NOTHING_TO_STASH,
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
+  STASH_MOVED_SINCE,
   stashAppliedMessage,
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
+  stashWouldConflict,
 } from '@/lib/stash'
 import type {
   CloneProgress,
   Commit,
   CompareSide,
+  ConflictFile,
   Hunk,
+  MergeResolution,
   OperationResult,
   Repository,
   RunRequest,
   StagingGroup,
+  StashEntry,
   StashMode,
   UnsurePlace,
   WorkingTreeChange,
@@ -1008,11 +1014,11 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       attempt: async ({ source, repoId, other }: InTheWaySubject, stash?: StashMode) => {
         const result = await source.checkout(repoId, { local: other }, stash && { stash })
         if (result.kind === 'blocked') {
-          const { changed, untracked, conflictsOnReturn } = result
-          return { blocked: { changed, untracked, conflictsOnReturn } }
+          const { changed, untracked, onReturn } = result
+          return { blocked: { changed, untracked, onReturn } }
         }
         if (result.kind === 'confirm') throw new Error('Nothing is left behind by this switch')
-        return { message: result.message, stashKept: result.stashKept }
+        return { message: result.message, stashKept: result.stashKept, toResolve: result.toResolve }
       },
     },
     {
@@ -1040,7 +1046,7 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       for (const what of ['edit', 'untrackedFile', 'editAndUntrackedFile'] as const) {
         const subject = await createSubject(what)
         const before = await stateOf(subject)
-        expect(await attempt(subject), what).toMatchObject({ blocked: { ...expected[what](subject), conflictsOnReturn: null } })
+        expect(await attempt(subject), what).toMatchObject({ blocked: { ...expected[what](subject), onReturn: NOTHING_IN_QUESTION } })
         expect(await stateOf(subject)).toEqual(before)
       }
     })
@@ -1049,7 +1055,7 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       const subject = await createSubject('conflictingEdit')
       const before = await stateOf(subject)
       expect(await attempt(subject)).toMatchObject({
-        blocked: { changed: [subject.file], untracked: [], conflictsOnReturn: [subject.file] },
+        blocked: { changed: [subject.file], untracked: [], onReturn: { ...NOTHING_IN_QUESTION, conflicts: [subject.file] } },
       })
       expect(await stateOf(subject)).toEqual(before)
     })
@@ -1075,11 +1081,14 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
     })
 
-    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back', async () => {
+    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve', async () => {
       const subject = await createSubject('conflictingEdit')
-      expect(await attempt(subject, 'carry')).toMatchObject({
+      const result = (await attempt(subject, 'carry')) as OperationResult
+      const [{ index, hash }] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      expect(result).toEqual({
         message: `${done(subject)}, but your changes are still in a stash: bringing them back would conflict in ${subject.file}`,
         stashKept: true,
+        toResolve: { index, hash },
       })
       expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
     })
@@ -1087,12 +1096,100 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
     it('goes ahead and keeps the stash when an untracked file can’t come back, rather than say it failed', async () => {
       for (const [what, file] of [['untrackedFile', 'file'], ['editAndUntrackedFile', 'newFile']] as const) {
         const subject = await createSubject(what)
-        expect(await attempt(subject, 'carry')).toMatchObject({
+        const result = (await attempt(subject, 'carry')) as OperationResult
+        expect(result).toMatchObject({
           message: `${done(subject)}, but your changes are still in a stash: bringing them back would overwrite ${subject[file]}`,
           stashKept: true,
         })
+        expect(result.toResolve).toBeUndefined()
         expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
       }
+    })
+  })
+}
+
+function describeResolvingStashRules(name: string, createSubject: (what: InTheWay) => Promise<InTheWaySubject>): void {
+  describe(`${name} follows the GitDataSource contract for resolving a stash’s conflicts`, () => {
+    /** A stash whose only change clashes with the branch now checked out, and a preview of bringing it back. */
+    async function clashing() {
+      const subject = await createSubject('conflictingEdit')
+      const { source, repoId, other, file } = subject
+      await source.checkout(repoId, { local: other }, { stash: 'keep' })
+      const [{ index, hash, message }] = (await source.getStashes(repoId)) as [StashEntry]
+      const stash = { index, hash }
+      const preview = await source.previewStash(repoId, stash)
+      const [versions] = (await source.getStashConflicts(repoId, stash, preview.onto)) as [ConflictFile]
+      const stateOf = async () => ({
+        changes: (await source.getWorkingTreeFiles(repoId)).map(({ path, staged }) => ({ path, staged })),
+        stashes: (await source.getStashes(repoId)).length,
+        commit: (await source.getHistory(repoId, 1)).commits[0]!.hash,
+      })
+      return { source, repoId, file, stash, message, preview, versions, stateOf }
+    }
+
+    it('says what bringing one back comes to, and gives the versions that clash, changing nothing', async () => {
+      const { source, repoId, file, stash, preview, versions, stateOf } = await clashing()
+      expect(preview).toEqual({
+        ...NOTHING_IN_QUESTION,
+        conflicts: [file],
+        onto: expect.stringMatching(/^[0-9a-f]{7,64}$/),
+        blockedBy: { changed: [], untracked: [] },
+      })
+      expect(versions.path).toBe(file)
+      expect(new Set([versions.base, versions.ours, versions.theirs]).size).toBe(3)
+      expect(await stateOf()).toMatchObject({ changes: [], stashes: 1 })
+      // Nothing has changed, so it is worked out the same again.
+      expect(await source.previewStash(repoId, stash)).toEqual(preview)
+    })
+
+    it.each(['apply', 'pop'] as const)('brings it back (%s) uncommitted and not staged, with the text chosen, and no commit', async (how) => {
+      const { source, repoId, file, stash, message, preview, versions, stateOf } = await clashing()
+      const before = await stateOf()
+      const resolved = { onto: preview.onto, files: [{ path: file, text: `settled\n${versions.ours}` }] }
+      const result = how === 'pop' ? await source.popStash(repoId, stash, resolved) : await source.applyStash(repoId, stash, resolved)
+      expect(result.message).toBe((how === 'pop' ? stashPoppedMessage : stashAppliedMessage)({ index: 0, message }))
+      expect(await stateOf()).toEqual({ ...before, changes: [{ path: file, staged: 'none' }], stashes: how === 'pop' ? 0 : 1 })
+      const diff = await source.getWorkingTreeDiff(repoId, file, 'unstaged')
+      if (diff.kind !== 'hunks') throw new Error(`${file} has no lines to show`)
+      expect(diff.hunks.flatMap((hunk) => hunk.lines).filter((line) => !line.startsWith(' '))).toEqual(['+settled'])
+    })
+
+    it('leaves nothing uncommitted when every file is kept as it is now', async () => {
+      const { source, repoId, file, stash, preview, versions, stateOf } = await clashing()
+      await source.popStash(repoId, stash, { onto: preview.onto, files: [{ path: file, text: versions.ours }] })
+      expect(await stateOf()).toMatchObject({ changes: [], stashes: 0 })
+    })
+
+    it('refuses, changing nothing, when a file has no text, when one didn’t clash, and when the files have changed since', async () => {
+      const { source, repoId, file, stash, preview, stateOf } = await clashing()
+      const before = await stateOf()
+      const mine = { path: file, text: 'settled\n' }
+      const pop = (onto: string, files: MergeResolution[]) => source.popStash(repoId, stash, { onto, files })
+      await expect(source.popStash(repoId, stash)).rejects.toThrow(stashWouldConflict({ index: 0 }, [file]))
+      await expect(pop(preview.onto, [])).rejects.toThrow(`${file} still has conflicts to resolve`)
+      await expect(pop(preview.onto, [mine, { path: 'no/such.txt', text: '' }])).rejects.toThrow('Not a conflicted file: no/such.txt')
+      const other = 'a'.repeat(40)
+      await expect(pop(other, [mine])).rejects.toThrow(STASH_MOVED_SINCE)
+      await expect(source.getStashConflicts(repoId, stash, other)).rejects.toThrow(STASH_MOVED_SINCE)
+      expect(await stateOf()).toEqual(before)
+    })
+
+    it('has nothing to resolve in a stash that fits', async () => {
+      const { source, repoId } = await createSubject('edit')
+      await source.createStash(repoId, { message: '', includeUntracked: false })
+      const [{ index, hash }] = (await source.getStashes(repoId)) as [StashEntry]
+      const preview = await source.previewStash(repoId, { index, hash })
+      expect(preview).toMatchObject({ conflicts: [], unresolvable: [], unsurePlaces: [] })
+      expect(await source.getStashConflicts(repoId, { index, hash }, preview.onto)).toEqual([])
+    })
+
+    it('refuses a stash that isn’t there, and an unknown repository', async () => {
+      const { source, repoId, preview } = await clashing()
+      const gone = { index: 0, hash: '0'.repeat(40) }
+      await expect(source.previewStash(repoId, gone)).rejects.toThrow(STASH_LIST_CHANGED)
+      await expect(source.getStashConflicts(repoId, gone, preview.onto)).rejects.toThrow(STASH_LIST_CHANGED)
+      await expect(source.previewStash('no-such-repo', gone)).rejects.toThrow('Unknown repository')
+      await expect(source.getStashConflicts('no-such-repo', gone, preview.onto)).rejects.toThrow('Unknown repository')
     })
   })
 }
@@ -1748,6 +1845,7 @@ export const CONTRACT_GROUPS = {
   staging: (name: string, subjects: ContractSubjects) => describeStagingRules(name, subjects.staging),
   discarding: (name: string, subjects: ContractSubjects) => describeDiscardingRules(name, subjects.staging),
   stashing: (name: string, subjects: ContractSubjects) => describeStashingRules(name, subjects.staging),
+  resolvingStashes: (name: string, subjects: ContractSubjects) => describeResolvingStashRules(name, subjects.inTheWay),
 } as const
 
 export type ContractGroup = keyof typeof CONTRACT_GROUPS

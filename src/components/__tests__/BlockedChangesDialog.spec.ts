@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { PendingBlockedChanges } from '@/composables/useGitManager'
+import { NOTHING_IN_QUESTION } from '@/lib/stash'
 import BlockedChangesDialog from '../BlockedChangesDialog.vue'
 
 beforeEach(() => {
@@ -24,7 +25,7 @@ const CHECKOUT_PENDING: PendingBlockedChanges = {
   leaveCommits: false,
   changed: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'],
   untracked: [],
-  conflictsOnReturn: null,
+  onReturn: NOTHING_IN_QUESTION,
 }
 
 const PULL_PENDING: PendingBlockedChanges = {
@@ -32,7 +33,7 @@ const PULL_PENDING: PendingBlockedChanges = {
   branch: 'main',
   changed: ['notes.txt'],
   untracked: [],
-  conflictsOnReturn: null,
+  onReturn: NOTHING_IN_QUESTION,
 }
 const UNTRACKED = { changed: [], untracked: ['draft.txt'] }
 
@@ -95,18 +96,33 @@ describe('BlockedChangesDialog', () => {
     expect(buttons(wrapper)).toEqual(['Cancel', 'Stash and switch'])
   })
 
-  it('doesn’t offer to bring back changes that would conflict, and says in which files', async () => {
-    const checkout = open({ ...CHECKOUT_PENDING, conflictsOnReturn: ['a.ts', 'b.ts'] })
-    expect(buttons(checkout)).toEqual(['Cancel', 'Stash and switch'])
-    expect(checkout.text()).toContain('Switching to release/1.8 would overwrite uncommitted changes in:')
-    expect(checkout.text()).toContain('Your changes will stay in the stash: bringing them back would conflict in a.ts and b.ts.')
-    await checkout.get('[data-testid="blocked-stash-keep"]').trigger('click')
-    expect(checkout.emitted('choose')).toEqual([['keep']])
+  it('offers to resolve changes that would conflict, saying which and that they stay stashed until then', async () => {
+    const checkout = open({ ...CHECKOUT_PENDING, onReturn: { ...NOTHING_IN_QUESTION, conflicts: ['a.ts', 'b.ts'] } })
+    expect(buttons(checkout)).toEqual(['Cancel', 'Stash and leave stashed', 'Stash, switch, and resolve'])
+    const said = () => checkout.get('[data-testid="blocked-return"]').text().replace(/\s+/g, ' ')
+    expect(said()).toBe(
+      'Bringing your changes back would conflict in a.ts and b.ts. You can choose what to keep in them, and your changes stay in the stash until you have.',
+    )
+    await checkout.get('[data-testid="blocked-stash-carry"]').trigger('click')
+    expect(checkout.emitted('choose')).toEqual([['carry']])
+    await checkout.setProps({ pending: { ...PULL_PENDING, onReturn: { ...NOTHING_IN_QUESTION, conflicts: ['a.ts'] } } })
+    expect(buttons(checkout)).toContain('Stash, pull, and resolve')
+    expect(said()).toContain('would conflict in a.ts. You can choose what to keep in it,')
+  })
 
-    // Git can find a conflict it puts in no file.
-    const pull = open({ ...PULL_PENDING, conflictsOnReturn: [] })
-    expect(buttons(pull)).toEqual(['Cancel', 'Stash and pull'])
-    expect(pull.text()).toContain('bringing them back would conflict with the files there.')
+  it('doesn’t offer to bring back changes that can’t be resolved in the app, and names those files', () => {
+    const wrapper = open({ ...CHECKOUT_PENDING, onReturn: { ...NOTHING_IN_QUESTION, conflicts: ['a.ts'], unresolvable: ['logo.png'] } })
+    expect(buttons(wrapper)).toEqual(['Cancel', 'Stash and switch'])
+    expect(wrapper.text()).toContain('Your changes will stay in the stash: bringing them back would conflict in logo.png, which can’t be resolved here')
+  })
+
+  it('says beforehand where files will go whose folder has moved, unless they aren’t coming back', () => {
+    const unsurePlaces = [{ path: 'utils/money.ts', goesTo: 'lib/money.ts' }]
+    const moved = open({ ...CHECKOUT_PENDING, onReturn: { ...NOTHING_IN_QUESTION, unsurePlaces } })
+    expect(moved.get('[data-testid="blocked-places"]').text()).toBe('utils/ was moved to lib/, so utils/money.ts will go in lib/ too.')
+    expect(buttons(moved)).toContain('Stash, switch, and bring back')
+    const staying = open({ ...CHECKOUT_PENDING, onReturn: { conflicts: [], unresolvable: ['logo.png'], unsurePlaces } })
+    expect(staying.find('[data-testid="blocked-places"]').exists()).toBe(false)
   })
 
   it('closes on Escape, unless the operation is running', async () => {

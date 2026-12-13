@@ -11,6 +11,7 @@ export type PaneStorage = Pick<Storage, 'getItem' | 'setItem'>
 const CSS_VARIABLE: Record<Pane, string> = {
   sidebar: '--gm-sidebar-size',
   repositories: '--gm-repositories-size',
+  stashes: '--gm-stashes-size',
   diff: '--gm-diff-size',
   fileList: '--gm-file-list-size',
 }

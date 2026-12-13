@@ -100,6 +100,9 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'electron/main/git/stash.ts': ['uncommitted', 'branches', 'remote', 'merge'],
   'electron/main/git/settledStash.ts': ['uncommitted', 'branches', 'remote', 'merge'],
   'src/composables/stashFlow.ts': ['uncommitted'],
+  'src/composables/stashReturnFlow.ts': ['uncommitted', 'branches', 'remote', 'merge'],
+  'src/components/StashReturnDialog.vue': ['uncommitted', 'branches', 'remote'],
+  'src/services/mockStash.ts': ['uncommitted', 'branches', 'remote'],
   'src/components/StashList.vue': ['uncommitted'],
   'src/components/StashDialog.vue': ['uncommitted'],
   'src/components/diff/StashDetailsHeader.vue': ['uncommitted'],
@@ -115,13 +118,17 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/AppHeader.vue': ['layout', 'remote', 'merge', 'branches', 'repositories', 'app'],
 
   'src/components/MergeDialog.vue': ['merge'],
-  'src/components/merge/': ['merge'],
+  'src/components/merge/': ['merge', 'uncommitted', 'branches'],
+  'src/components/SavedResolutionNote.vue': ['merge', 'uncommitted'],
+  'src/composables/conflictResolver.ts': ['merge', 'uncommitted', 'branches'],
+  'src/lib/resolving.ts': ['merge', 'uncommitted', 'branches'],
   'src/composables/mergeFlow.ts': ['merge'],
-  'src/composables/mergeDrafts.ts': ['merge'],
-  'src/lib/merge.ts': ['merge'],
+  'src/composables/mergeDrafts.ts': ['merge', 'uncommitted'],
+  'src/lib/merge.ts': ['merge', 'uncommitted', 'branches'],
   'src/lib/mergeChunks.ts': ['merge', 'uncommitted'],
   'src/lib/mergeRibbon.ts': ['merge'],
   'electron/main/git/merge.ts': ['merge'],
+  'electron/main/git/conflicts.ts': ['merge', 'uncommitted', 'branches', 'remote'],
 }
 
 /** What runs a whole suite, whatever else changed: the files every one of its tests stands on. */

@@ -55,7 +55,7 @@ test.describe('merging a real repository', () => {
     await expect(mergeDialog().getByTestId('merge-conflicts')).toHaveText('No conflicts.')
     await expect(mergeDialog().getByTestId('merge-places').getByRole('paragraph')).toHaveText([
       'utils/ was moved to lib/, so utils/money.ts will go in lib/ too.',
-      'Git couldn’t tell where tools/tax.ts belongs, now that the files around it have moved. It will stay where it is.',
+      'The files around tools/tax.ts have moved, but it will stay where it is.',
     ])
     await mergeDialog().getByRole('button', { name: 'Merge', exact: true }).click()
     await expect(status()).toHaveText('Merged feature/money into main (1 commit)')

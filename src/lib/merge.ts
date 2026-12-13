@@ -1,4 +1,4 @@
-import type { MergePreview, UnfinishedOperation, UnsurePlace } from '@/types/git'
+import type { MergePreview, MergeResolution, UnfinishedOperation, UnsurePlace } from '@/types/git'
 import { pluralize, splitPath } from './format'
 import { fileList } from './overwrite'
 import { CONFLICTS_LEFT, UNFINISHED_NAME } from './unfinished'
@@ -70,8 +70,17 @@ export function unresolvableMessage(files: string[]): string {
   return `${files.join(', ')} can’t be resolved here (deleted on one side, binary, not a plain file, or executable on one side only). Merge in a terminal instead`
 }
 
-/** A merge being resolved couldn't be kept for a restart (storage full or unavailable): a warning, once per merge. */
-export const MERGE_NOT_SAVED = 'This merge couldn’t be saved, so closing the app would lose it. Complete or discard it before you close.'
+/**
+ * Why these resolutions can't be used, or null: there must be exactly one per conflicted file, since one missing would
+ * write conflict markers.
+ */
+export function resolutionsProblem(conflicts: string[], resolutions: MergeResolution[]): string | null {
+  const resolved = resolutions.map((resolution) => resolution.path)
+  const missing = conflicts.filter((path) => !resolved.includes(path))
+  if (missing.length > 0) return `${missing.join(', ')} still ${missing.length === 1 ? 'has' : 'have'} conflicts to resolve`
+  const extra = resolved.filter((path, index) => !conflicts.includes(path) || resolved.indexOf(path) !== index)
+  return extra.length > 0 ? `Not a conflicted file: ${extra.join(', ')}` : null
+}
 
 export const MOVED_SINCE = 'a branch has moved since this merge was worked out. Start the merge again'
 
@@ -81,11 +90,13 @@ export function mergeSummary({ branch, into, commits, outcome, conflicts }: Merg
   const result = outcome === 'fast-forward' ? `${into} moves forward to ${branch}; no merge commit.` : `Makes a merge commit on ${into}.`
   return {
     effect: `${brings} ${result}`,
-    conflicts:
-      conflicts.length === 0
-        ? 'No conflicts.'
-        : `Conflicts in ${pluralize(conflicts.length, 'file', 'files')}: ${conflicts.join(', ')}. You’ll choose what to keep before anything changes on disk.`,
+    conflicts: conflicts.length === 0 ? 'No conflicts.' : conflictsNote(conflicts),
   }
+}
+
+/** What a dialog says of the files that clash, before the resolver opens. */
+export function conflictsNote(files: string[]): string {
+  return `Conflicts in ${pluralize(files.length, 'file', 'files')}: ${files.join(', ')}. You’ll choose what to keep before anything changes on disk.`
 }
 
 /** Where the merge puts each file git wasn't sure of, in as few sentences as will say it. */
@@ -110,9 +121,9 @@ export function placeNotes(places: UnsurePlace[]): string[] {
 
 function stayingNote(files: string[]): string {
   if (files.length === 1) {
-    return `Git couldn’t tell where ${files[0]!} belongs, now that the files around it have moved. It will stay where it is.`
+    return `The files around ${files[0]!} have moved, but it will stay where it is.`
   }
-  return `Git couldn’t tell where ${fileList(files)} belong, now that the files around them have moved. They will stay where they are.`
+  return `The files around ${fileList(files)} have moved, but they will stay where they are.`
 }
 
 function folderOf(path: string): string {

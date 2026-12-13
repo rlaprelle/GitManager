@@ -1,4 +1,5 @@
 import { changeFromTexts } from '@/services/mockWorkingTree'
+import type { ConflictFile } from '@/types/git'
 import type { SampleWorkingTreeChange } from './sampleTypes'
 
 // The sample repositories' uncommitted changes, each with the diff the diff area shows for it.
@@ -53,6 +54,20 @@ const CART_DRAWER = {
   head: lines(CART_DRAWER_HEAD),
   index: lines(CART_DRAWER_INDEX),
   workingTree: lines(CART_DRAWER_WORKING_TREE),
+}
+
+/** What feature/cart-redesign made of it: the drawer has a title of its own, and the button says where it goes. */
+const CART_DRAWER_REDESIGNED = CART_DRAWER_HEAD.flatMap((line) => {
+  if (line.includes('<Drawer ')) return ['    <Drawer open={open} onClose={onClose} title="Your basket" side="right">']
+  return line.includes('<button ') ? ['      <button onClick={onClose}>Back to the shop</button>'] : [line]
+})
+
+/** The cart drawer's uncommitted changes brought to feature/cart-redesign: the title clashes, and the note with the button next to it. */
+export const CART_DRAWER_ON_REDESIGN: ConflictFile = {
+  path: 'src/cart/CartDrawer.tsx',
+  base: CART_DRAWER.head,
+  ours: lines(CART_DRAWER_REDESIGNED),
+  theirs: CART_DRAWER.workingTree,
 }
 
 function lines(texts: string[]): string {

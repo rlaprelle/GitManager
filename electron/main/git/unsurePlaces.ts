@@ -19,6 +19,24 @@ export async function unsurePlacesIn(folder: string, { tree, messages }: MergedT
 }
 
 /**
+ * Which of a stash's untracked files go back to a folder that was moved between these two trees. Git has no part in
+ * placing them, so it says nothing of them: they go where they were, making the folder again.
+ */
+export async function untrackedLeftBehind(folder: string, from: string, to: string, untracked: string[]): Promise<UnsurePlace[]> {
+  if (!untracked.some((path) => path.includes('/'))) return []
+  const listing = await runGit(folder, ['diff-tree', '-r', '-z', '--name-status', '-M', '--diff-filter=R', from, to])
+  // Each is three fields: 'R100', the old path, the new one.
+  const leftBy = new Set(listing.split('\0').filter((_, index) => index % 3 === 1).flatMap(foldersAbove))
+  const moved = await Promise.all(
+    [...new Set(untracked.flatMap(foldersAbove))]
+      .filter((path) => leftBy.has(path))
+      .map(async (path) => ((await filesUnder(folder, to, path)).length === 0 ? [path] : [])),
+  )
+  const movedFolders = new Set(moved.flat())
+  return untracked.filter((path) => foldersAbove(path).some((above) => movedFolders.has(above))).map(staying)
+}
+
+/**
  * Whether where this file goes is all that git asks about it. Git lists such a file among the conflicted ones, but its
  * text is merged: had it clashed, or had a side deleted it, git would have a message about that too.
  */
@@ -43,7 +61,13 @@ function conflictKind({ type }: MergeMessage): string | null {
   return /^CONFLICT ?\((.+)\)$/.exec(type)?.[1] ?? null
 }
 
-/** Git names only the folder it couldn't follow. The branch that split it up left nothing in it, so what is there is new. */
+/** 'a/b/c.txt' → ['a', 'a/b'] */
+export function foldersAbove(path: string): string[] {
+  const names = path.split('/')
+  return names.slice(1).map((_, index) => names.slice(0, index + 1).join('/'))
+}
+
+/** For a folder git couldn't follow, which it names alone: the branch that split it up left nothing in it, so what is there is new. */
 async function filesUnder(folder: string, tree: string, path: string): Promise<string[]> {
   const listing = await runGit(folder, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree, '--', `${path}/`])
   return listing.split('\0').filter(Boolean)

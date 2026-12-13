@@ -1053,22 +1053,29 @@ describe('App', () => {
     const divider = (wrapper: Awaited<ReturnType<typeof mountApp>>, label: string) =>
       wrapper.findAllComponents(PaneDivider).find((d) => d.props('label') === label)!
 
-    it('has a divider for each of the four pane boundaries', async () => {
-      const labels = (await mountApp()).findAllComponents(PaneDivider).map((d) => d.props('label'))
-      expect(labels).toEqual([
-        'Resize the repository list',
-        'Resize the sidebar',
-        'Resize the diff panel',
-        'Resize the file list',
-      ])
+    const openStorefront = async (wrapper: Awaited<ReturnType<typeof mountApp>>) => {
+      await wrapper.findAll('[aria-label="Repositories"] button').find((b) => b.text().startsWith('storefront-web'))!.trigger('click')
+      await flushPromises()
+    }
+
+    it('has a divider for each pane boundary, the one above Stashes only while there are stashes', async () => {
+      const wrapper = await mountApp()
+      const labels = () => wrapper.findAllComponents(PaneDivider).map((d) => d.props('label'))
+      const others = ['Resize the sidebar', 'Resize the diff panel', 'Resize the file list']
+      expect(labels()).toEqual(['Resize the repository list', ...others])
+
+      await openStorefront(wrapper)
+      expect(labels()).toEqual(['Resize the repository list', 'Resize the stashes', ...others])
     })
 
     it('sizes each pane from its divider, remembers it, and puts it back on reset', async () => {
       const wrapper = await mountApp()
+      await openStorefront(wrapper)
       const root = wrapper.get('div')
       const panes = [
         ['Resize the sidebar', '--gm-sidebar-size', wrapper.get('nav')],
         ['Resize the repository list', '--gm-repositories-size', wrapper.get('nav section')],
+        ['Resize the stashes', '--gm-stashes-size', wrapper.get('[aria-label="Stashes"]')],
         ['Resize the diff panel', '--gm-diff-size', wrapper.get('[aria-label="Diff viewer"]')],
         ['Resize the file list', '--gm-file-list-size', wrapper.get('[aria-label="Diff viewer"] .border-r')],
       ] as const
@@ -1082,6 +1089,7 @@ describe('App', () => {
       expect(JSON.parse(localStorage.getItem(PANE_SIZES_KEY)!)).toEqual({
         sidebar: 333,
         repositories: 333,
+        stashes: 333,
         diff: 333,
         fileList: 333,
       })
@@ -1324,6 +1332,72 @@ describe('App showing a commit’s details', () => {
       expect(history.findAll('[role="option"][tabindex="0"]')).toHaveLength(1)
       await press(wrapper, 'stash-apply')
       expect(statusText(wrapper)).toBe('Applied stash@{0} (stash kept): Checkout promo code input')
+    })
+
+    describe('whose changes conflict', () => {
+      const PROMO_INPUT = 'src/checkout/PromoCodeInput.tsx'
+
+      afterEach(() => localStorage.clear())
+
+      /** storefront-web with two stashes, each of which clashes in one line. */
+      async function withConflictingStashes() {
+        const repositories = structuredClone(sampleRepositories)
+        const storefront = repositories.find((repo) => repo.id === 'storefront')!
+        const [stash] = storefront.stashes!
+        stash!.onReturn = { conflicts: [{ path: PROMO_INPUT, base: 'a\nb\nc\n', ours: 'a\nours\nc\n', theirs: 'a\ntheirs\nc\n' }] }
+        storefront.stashes!.push({ ...structuredClone(stash!), hash: '9'.repeat(40), message: 'Older' })
+        return { storefront, wrapper: await onStorefront({ source: new MockGitDataSource(repositories, 0) }) }
+      }
+
+      async function resolvePop(wrapper: Wrapper, index = 0) {
+        await stashRows(wrapper)[index]!.trigger('click')
+        await flushPromises()
+        await press(wrapper, 'stash-pop')
+        await openDialog(wrapper)!.get('form').trigger('submit')
+        await flushPromises()
+      }
+
+      it('asks, resolves them where a merge’s are, and brings them back', async () => {
+        const { wrapper } = await withConflictingStashes()
+        await resolvePop(wrapper)
+        const resolver = wrapper.get('[data-testid="merge-resolver"]')
+        expect(resolver.get('h2').text()).toBe('Bringing back Checkout promo code input onto develop')
+        await resolver.get('[aria-label="Bring in theirs for conflict 1"]').trigger('click')
+        await buttonByText(wrapper, 'Pop stash').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-testid="merge-resolver"]').exists()).toBe(false)
+        expect(statusText(wrapper)).toBe('Applied and removed stash@{0}: Checkout promo code input')
+        expect(stashRows(wrapper)).toHaveLength(1)
+      })
+
+      it('can be left stashed, after asking in words about the stash', async () => {
+        const { wrapper } = await withConflictingStashes()
+        await resolvePop(wrapper)
+        await wrapper.get('[aria-label="Bring in theirs for conflict 1"]').trigger('click')
+        await buttonByText(wrapper, 'Leave stashed').trigger('click')
+        expect(openDialog(wrapper)!.get('h2').text()).toBe('Leave these changes stashed?')
+        expect(openDialog(wrapper)!.text()).toContain('Your files haven’t changed, and the stash is still there.')
+        await answer(wrapper, 'Drop my choices')
+        expect(wrapper.find('[data-testid="merge-resolver"]').exists()).toBe(false)
+        expect(stashRows(wrapper)).toHaveLength(2)
+      })
+
+      it('asks before another stash’s choices are replaced', async () => {
+        const { storefront, wrapper } = await withConflictingStashes()
+        await resolvePop(wrapper)
+        // Another branch is checked out in a terminal, so those choices wait.
+        wrapper.unmount()
+        storefront.currentBranch = 'main'
+        const repositories = [storefront, ...structuredClone(sampleRepositories).filter((repo) => repo.id !== 'storefront')]
+        const again = await onStorefront({ source: new MockGitDataSource(repositories, 0) })
+        await resolvePop(again, 1)
+        const question = again.findAll('dialog').find((dialog) => dialog.text().includes('Replace your saved choices?'))!
+        expect((question.element as HTMLDialogElement).open).toBe(true)
+        expect(question.text()).toContain('The choices you made for the stash “Checkout promo code input” will be dropped. The stash itself is kept.')
+        await question.findAll('button').find((button) => button.text() === 'Replace it')!.trigger('click')
+        await flushPromises()
+        expect(again.get('[data-testid="merge-resolver"] h2').text()).toBe('Bringing back Older onto main')
+      })
     })
 
     it('asks before deleting a stash', async () => {

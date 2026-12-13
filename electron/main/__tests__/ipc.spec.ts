@@ -524,6 +524,8 @@ describe('registerIpcHandlers', () => {
       getStashFiles: (...args: unknown[]) => (received.push(['getStashFiles', ...args]), Promise.resolve([])),
       getStashFileDiff: (...args: unknown[]) => (received.push(['getStashFileDiff', ...args]), Promise.resolve([])),
       createStash: (...args: unknown[]) => record('createStash', ...args),
+      previewStash: (...args: unknown[]) => record('previewStash', ...args),
+      getStashConflicts: (...args: unknown[]) => record('getStashConflicts', ...args),
       applyStash: (...args: unknown[]) => record('applyStash', ...args),
       popStash: (...args: unknown[]) => record('popStash', ...args),
       dropStash: (...args: unknown[]) => record('dropStash', ...args),
@@ -541,23 +543,42 @@ describe('registerIpcHandlers', () => {
     expect(await invoke(IpcChannel.ApplyStash, 'storefront', 'stash@{0}')).toEqual({ ok: false, message: 'Expected a stash: { index, hash }' })
     expect(await invoke(IpcChannel.PopStash, 'storefront', { index: 0, hash: '' })).toEqual({ ok: false, message: 'Not a commit hash: ' })
     expect(await invoke(IpcChannel.DropStash, 'storefront', { index: 1.5, hash: 'a1b2c3d' })).toEqual({ ok: false, message: 'Expected a whole number, 0 or more' })
+    expect(await invoke(IpcChannel.PreviewStash, 'storefront', undefined)).toEqual({ ok: false, message: 'Expected a stash: { index, hash }' })
+    const stash = { index: 0, hash: 'a1b2c3d' }
+    expect(await invoke(IpcChannel.GetStashConflicts, 'storefront', stash, '--all')).toEqual({ ok: false, message: 'Not a commit hash: --all' })
+    for (const channel of [IpcChannel.ApplyStash, IpcChannel.PopStash]) {
+      const refusalOf = async (resolved: unknown) => ((await invoke(channel, 'storefront', stash, resolved)) as { message: string }).message
+      expect(await refusalOf(null)).toBe('Expected a stash’s resolved files: { onto, files }')
+      expect(await refusalOf({ onto: 'HEAD', files: [] })).toBe('Not a commit hash: HEAD')
+      expect(await refusalOf({ onto: 'f00d123' })).toBe('Expected a list of resolved files: [{ path, text }]')
+      expect(await refusalOf({ onto: 'f00d123', files: [{ path: 'a.ts', text: 1 }] })).toBe('Expected text, got number')
+    }
     expect(received).toEqual([])
 
     const ref = { index: 0, hash: 'a1b2c3d', extra: true }
+    const resolved = { onto: 'f00d123', files: [{ path: 'a.ts', text: 'both', extra: 1 }], extra: 1 }
     await invoke(IpcChannel.GetStashes, 'storefront')
     await invoke(IpcChannel.GetStashFiles, 'storefront', ref)
     await invoke(IpcChannel.GetStashFileDiff, 'storefront', ref, 'src/a.ts')
     await invoke(IpcChannel.CreateStash, 'storefront', { message: 'WIP', includeUntracked: false, extra: 1 })
     await invoke(IpcChannel.ApplyStash, 'storefront', ref)
     await invoke(IpcChannel.PopStash, 'storefront', ref)
+    await invoke(IpcChannel.PreviewStash, 'storefront', ref)
+    await invoke(IpcChannel.GetStashConflicts, 'storefront', ref, 'f00d123')
+    await invoke(IpcChannel.ApplyStash, 'storefront', ref, resolved)
+    await invoke(IpcChannel.PopStash, 'storefront', ref, resolved)
     await invoke(IpcChannel.DropStash, 'storefront', ref)
     expect(received).toEqual([
       ['getStashes', 'storefront'],
       ['getStashFiles', 'storefront', { index: 0, hash: 'a1b2c3d' }],
       ['getStashFileDiff', 'storefront', { index: 0, hash: 'a1b2c3d' }, 'src/a.ts'],
       ['createStash', 'storefront', { message: 'WIP', includeUntracked: false }],
-      ['applyStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
-      ['popStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
+      ['applyStash', 'storefront', { index: 0, hash: 'a1b2c3d' }, undefined],
+      ['popStash', 'storefront', { index: 0, hash: 'a1b2c3d' }, undefined],
+      ['previewStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
+      ['getStashConflicts', 'storefront', { index: 0, hash: 'a1b2c3d' }, 'f00d123'],
+      ['applyStash', 'storefront', { index: 0, hash: 'a1b2c3d' }, { onto: 'f00d123', files: [{ path: 'a.ts', text: 'both' }] }],
+      ['popStash', 'storefront', { index: 0, hash: 'a1b2c3d' }, { onto: 'f00d123', files: [{ path: 'a.ts', text: 'both' }] }],
       ['dropStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
     ])
   })

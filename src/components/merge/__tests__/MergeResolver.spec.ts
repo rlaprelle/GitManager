@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type VueWrapper, mount } from '@vue/test-utils'
-import type { MergeSession } from '@/composables/mergeFlow'
+import type { MergeSession, StashSession } from '@/lib/resolving'
 import { type MergeFile, editConflict, toMergeFile, toggleSide, useNeitherSide } from '@/lib/mergeChunks'
 import { ribbonPath } from '@/lib/mergeRibbon'
 import { stubResizeObserver } from '../../__tests__/resizeObserverStub'
@@ -18,6 +18,7 @@ let wrapper: VueWrapper
 
 function mountResolver(files: MergeFile[] = [fileA(), fileB()], more: { conflictsLeft?: number; completing?: boolean } = {}) {
   const session: MergeSession = {
+    kind: 'merge',
     request: { branch: 'feature/login', into: 'main', ours: 'a'.repeat(40), theirs: 'b'.repeat(40) },
     into: 'main',
     commits: 2,
@@ -26,6 +27,26 @@ function mountResolver(files: MergeFile[] = [fileA(), fileB()], more: { conflict
   }
   wrapper = mount(MergeResolver, {
     props: { session, file: files[0]!, conflictsLeft: more.conflictsLeft ?? 1, completing: more.completing ?? false },
+    attachTo: document.body,
+  })
+  return wrapper
+}
+
+/** The resolver for a stash of fileA's changes, coming back on main unless said otherwise. */
+function mountStash(more: Partial<StashSession> = {}, props: { conflictsLeft?: number; completing?: boolean } = {}) {
+  const file = fileA()
+  const session: StashSession = {
+    kind: 'stash',
+    stash: { hash: 'c'.repeat(40), message: 'Cart cleanup' },
+    onto: 'd'.repeat(40),
+    pop: true,
+    into: 'main',
+    files: [file],
+    path: file.path,
+    ...more,
+  }
+  wrapper = mount(MergeResolver, {
+    props: { session, file, conflictsLeft: props.conflictsLeft ?? 0, completing: props.completing ?? false },
     attachTo: document.body,
   })
   return wrapper
@@ -50,6 +71,32 @@ describe('MergeResolver', () => {
     expect(wrapper.get('[data-testid="merge-label-ours"]').text()).toContain('Ours')
     expect(wrapper.get('[data-testid="merge-label-ours"]').text()).toContain('main (HEAD) aaaaaaa')
     expect(wrapper.get('[data-testid="merge-label-theirs"]').text()).toContain('feature/login bbbbbbb')
+  })
+
+  it('says which stash is being brought back onto what, and that finishing commits nothing', () => {
+    mountStash()
+    expect(wrapper.get('h2').text()).toBe('Bringing back Cart cleanup onto main')
+    expect(wrapper.get('[data-testid="merge-label-ours"]').text()).toContain('main, as your files are now')
+    expect(wrapper.get('[data-testid="merge-label-theirs"]').text()).toContain('your stashed changes ccccccc')
+    expect(wrapper.text()).toContain('what your file will have, uncommitted')
+    expect(wrapper.text()).not.toContain('will be committed')
+    expect(button('Pop stash').attributes('title')).toBe('Bring the changes back, uncommitted, and remove the stash')
+    expect(button('Leave stashed').exists()).toBe(true)
+  })
+
+  it('names the files as yours with no branch checked out, and keeps the stash when it is applied', () => {
+    mountStash({ into: null, pop: false })
+    expect(wrapper.get('h2').text()).toBe('Bringing back Cart cleanup onto your files')
+    expect(wrapper.get('[data-testid="merge-label-ours"]').text()).toContain('your files as they are now')
+    expect(button('Apply stash').attributes('title')).toBe('Bring the changes back, uncommitted, and keep the stash')
+  })
+
+  it.each([
+    [true, 'Popping…'],
+    [false, 'Applying…'],
+  ])('says it is under way while the stash comes back (pop: %s)', (pop, label) => {
+    mountStash({ pop }, { completing: true })
+    expect(button(label).attributes('disabled')).toBeDefined()
   })
 
   it('lines up the three versions, numbering each', () => {
@@ -99,7 +146,7 @@ describe('MergeResolver', () => {
   it('shows a conflict’s base and what each branch did', () => {
     mountResolver()
     const base = wrapper.get('[data-testid="merge-base"]').text()
-    expect(base).toContain('Before either branch changed it')
+    expect(base).toContain('Before either side changed it')
     expect(base).toContain('d')
     expect(base).toContain('main changed this line.')
     expect(base).toContain('feature/login changed this line and added 1 line.')
