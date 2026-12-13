@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in the app doesn't work as it should
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - The installed desktop app
+        - The desktop app, run from source (npm run dev:app)
+        - The browser version
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: git
+    attributes:
+      label: git --version
+      placeholder: git version 2.47.1.windows.1
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Shown in Windows' Installed apps list. Leave it empty if you run from source.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: The steps that show the bug, from opening the app.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What the screen, the status bar or a notification said. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true

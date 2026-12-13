@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -358,6 +358,30 @@ async function buildMergeRepository(fixtures: Fixtures, name: string): Promise<s
   return repo
 }
 
+/**
+ * Moves two folders on main, the checked-out branch, after `feature/money` has started adding to them: `utils` becomes
+ * `lib`, where its new utils/money.ts should follow; `tools` is split evenly between `dates` and `strings`, so nothing
+ * says where its new tools/tax.ts belongs.
+ */
+export async function moveFoldersInFixture(fixtures: Fixtures, repo: string): Promise<void> {
+  const files = ['utils/round.ts', 'utils/sum.ts', 'tools/day.ts', 'tools/month.ts', 'tools/trim.ts', 'tools/join.ts']
+  for (const path of files) {
+    await mkdir(join(repo, path, '..'), { recursive: true })
+    await writeFile(join(repo, path), `export const name = '${path}'\n`)
+  }
+  await userGit(fixtures, repo, 'add', '--all')
+  await userGit(fixtures, repo, 'commit', '--quiet', '-m', 'Add utils and tools')
+  await userGit(fixtures, repo, 'switch', '--quiet', '-c', 'feature/money')
+  await writeFile(join(repo, 'utils/money.ts'), 'export const money = 1\n')
+  await commitInFixture(fixtures, repo, 'tools/tax.ts', 'export const tax = 2\n', 'Add money and tax')
+  await userGit(fixtures, repo, 'switch', '--quiet', 'main')
+  for (const folder of ['dates', 'strings']) await mkdir(join(repo, folder))
+  await userGit(fixtures, repo, 'mv', 'utils', 'lib')
+  await userGit(fixtures, repo, 'mv', 'tools/day.ts', 'tools/month.ts', 'dates')
+  await userGit(fixtures, repo, 'mv', 'tools/trim.ts', 'tools/join.ts', 'strings')
+  await userGit(fixtures, repo, 'commit', '--quiet', '-m', 'Sort the helpers into folders')
+}
+
 /** Creates and checks out a branch, as the user would. */
 export async function switchToNewBranchInFixture(fixtures: Fixtures, repo: string, branch: string): Promise<void> {
   await userGit(fixtures, repo, 'switch', '--quiet', '-c', branch)
@@ -457,4 +481,17 @@ async function buildStagingRepository(fixtures: Fixtures, name: string): Promise
   await writeFile(join(repo, 'build', 'one.txt'), '1\n')
   await writeFile(join(repo, 'build', 'two.txt'), '2\n')
   return repo
+}
+
+/** Stands in for Windows' Recycle Bin: what is moved to it leaves the disk, and `contents` has it by its path in `repo`. */
+export function recycleBin(repo: string) {
+  const contents: Record<string, string> = {}
+  return {
+    contents,
+    async trashItem(fullPath: string): Promise<void> {
+      const isFolder = (await lstat(fullPath)).isDirectory()
+      contents[relative(repo, fullPath).replaceAll('\\', '/')] = isFolder ? 'folder' : await readFile(fullPath, 'utf8')
+      await rm(fullPath, { recursive: true })
+    },
+  }
 }

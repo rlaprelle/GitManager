@@ -109,6 +109,12 @@ const inventoryService: SampleRepository = {
   workingTree: [],
   lastFetch: minutesAgo(12),
   mergeConflicts: { main: MAIN_INTO_RESERVATIONS },
+  mergeUnsurePlaces: {
+    'origin/main': [
+      { path: 'docs/stock/counting.md', goesTo: 'docs/inventory/counting.md' },
+      { path: 'scripts/reorder.sql', goesTo: null },
+    ],
+  },
   localBranches: [
     { name: 'feature/stock-reservations', ahead: 2, behind: 0, tipHash: '9f3a1c2', upstream: origin('feature/stock-reservations') },
     { name: 'main', ahead: 0, behind: 0, tipHash: 'c81f5a3', upstream: origin('main') },
@@ -335,15 +341,50 @@ const storefrontWeb: SampleRepository = {
   path: 'C:\\dev\\storefront-web',
   currentBranch: 'develop',
   workingTree: storefrontWorkingTree,
+  stashes: [
+    {
+      hash: 'e71a9b4c2d8f03146a9b1e2c5d7f8a0b3c4e6f12',
+      message: 'Checkout promo code input',
+      branch: 'develop',
+      date: minutesAgo(125),
+      files: [
+        {
+          path: 'src/checkout/PromoCodeInput.tsx',
+          status: 'A',
+          hunks: [
+            {
+              oldStart: 0,
+              newStart: 1,
+              context: '',
+              lines: [
+                '+export function PromoCodeInput({ onApply }: { onApply: (code: string) => void }) {',
+                '+  return <input type="text" placeholder="Promo code" onBlur={(e) => onApply(e.target.value)} />',
+                '+}',
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
   lastFetch: minutesAgo(12),
   localBranches: [
     { name: 'develop', ahead: 1, behind: 0, tipHash: '5f8c2a4', upstream: origin('develop') },
     { name: 'main', ahead: 0, behind: 0, tipHash: '92d0f6c', upstream: origin('main') },
+    { name: 'release/1.8', ahead: 0, behind: 0, tipHash: 'b3e7d10', upstream: null },
+    { name: 'feature/cart-redesign', ahead: 0, behind: 0, tipHash: '92d0f6c', upstream: null },
   ],
   remoteBranches: [
     { name: 'origin/develop', tipHash: 'b3e7d10' },
     { name: 'origin/main', tipHash: '92d0f6c', isDefault: true },
   ],
+  checkoutBlockedBy: {
+    'release/1.8': { changed: ['src/cart/CartDrawer.tsx', 'src/styles/theme.css'] },
+    'feature/cart-redesign': { changed: ['src/cart/CartDrawer.tsx'], conflictsOnReturn: ['src/cart/CartDrawer.tsx'] },
+  },
+  mergeBlockedBy: {
+    develop: ['src/cart/CartDrawer.tsx'],
+  },
   commits: linearHistory([
     {
       hash: '5f8c2a4',

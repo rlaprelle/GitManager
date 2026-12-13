@@ -1,4 +1,4 @@
-import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, WorkingTreeChange } from '@/types/git'
+import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, UnsurePlace, WorkingTreeChange } from '@/types/git'
 
 // The sample data is stored whole, the way a design mock-up reads; MockGitDataSource
 // serves it piece by piece through the GitDataSource contract.
@@ -42,17 +42,50 @@ export interface SampleTexts {
   workingTree: string
 }
 
+/** One stash in a sample repository, with its files/diffs and optional working-tree entries to restore on apply/pop. */
+export interface SampleStash {
+  hash: string
+  message: string
+  branch: string | null
+  date: string
+  files: SampleFileChange[]
+  /** Working-tree changes restored when this stash is applied; derived from `files` when omitted. */
+  workingTree?: SampleWorkingTreeChange[]
+  /** Paths that would conflict, so that bringing this stash back is refused. */
+  conflictFiles?: string[]
+}
+
+/** Simulated uncommitted-file blockers for switching, pulling or merging in browser mode. */
+export interface SampleBlockedChanges {
+  /** Files with uncommitted changes in the way. */
+  changed?: string[]
+  /** Untracked files in the way, which can't come back afterwards. */
+  untracked?: string[]
+  /** Files that would conflict when bringing the auto-stash back (`carry`), so that it stays stashed. */
+  conflictsOnReturn?: string[]
+}
+
 /**
  * Sample repositories are always readable, so they have no `problem`; the mock adds it. Their `changedFileCount`
- * is their working tree's length, which the mock counts.
+ * and `stashCount` are counted from their lists.
  */
-export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount'> {
+export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount'> {
   /** What differs from the last commit; empty when nothing does. */
   workingTree: SampleWorkingTreeChange[]
+  /** Stashes, newest first; absent or empty when none. */
+  stashes?: SampleStash[]
   localBranches: Branches['local']
   remoteBranches: Branches['remote']
   /** Newest first. */
   commits: SampleCommit[]
   /** The samples store no file contents, so a merge's conflicts are written out, by branch merged in. */
   mergeConflicts?: Record<string, ConflictFile[]>
+  /** The files a merge can't be sure where to put, by branch merged in. */
+  mergeUnsurePlaces?: Record<string, UnsurePlace[]>
+  /** Branches whose checkout is blocked by uncommitted changes while `workingTree` is non-empty. */
+  checkoutBlockedBy?: Record<string, SampleBlockedChanges>
+  /** Uncommitted files blocking a fast-forward pull while `workingTree` is non-empty. */
+  pullBlockedBy?: SampleBlockedChanges
+  /** Branches whose merge preview reports `blockedBy` while `workingTree` is non-empty. */
+  mergeBlockedBy?: Record<string, string[]>
 }

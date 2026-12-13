@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitCliDataSource } from '../GitCliDataSource'
 import { cloneOriginInFixture, commitInFixture, fixtureGit, gitInFixture, originOf } from './fixtures'
@@ -47,27 +47,28 @@ describe('GitCliDataSource checking out branches', () => {
     expect(await headOf(folder)).toBe('main')
   })
 
-  it('refuses, naming the files, when changes would be overwritten', async () => {
-    const { source, folder } = await checkoutRepository()
-    await commitInFixture(fixtures, folder, 'shared.txt', 'on main\n', 'Add shared on main')
-    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'feature/local')
-    await commitInFixture(fixtures, folder, 'shared.txt', 'on feature\n', 'Add shared on feature')
-    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
-    await writeFile(join(folder, 'shared.txt'), 'edited\n')
-
-    await expect(source.checkout('repo', { local: 'feature/local' })).rejects.toThrow(
-      'your changes to shared.txt would be overwritten by switching to feature/local. Commit or stash them first.',
-    )
-    expect(await headOf(folder)).toBe('main')
-  })
-
-  it('refuses, naming the file, when an untracked file would be overwritten', async () => {
+  // What is in the way, and what becomes of it with a stash, are the contract's rules; these are real git's own cases.
+  it('puts the changes back when the switch they were stashed for fails', async () => {
     const { source, folder } = await checkoutRepository()
     await writeFile(join(folder, 'local.txt'), 'mine\n')
-    await expect(source.checkout('repo', { local: 'feature/local' })).rejects.toThrow(
-      'untracked file local.txt would be overwritten by switching to feature/local. Move or remove it first.',
-    )
+    // Git won't check out a branch that another worktree has.
+    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', `${folder}-elsewhere`, 'feature/local')
+    await expect(source.checkout('repo', { local: 'feature/local' }, { stash: 'carry' })).rejects.toThrow(/feature\/local' is already/)
     expect(await headOf(folder)).toBe('main')
+    expect((await source.getWorkingTreeFiles('repo')).map((change) => change.path)).toEqual(['local.txt'])
+    expect(await source.getStashes('repo')).toEqual([])
+  })
+
+  it('brings stashed changes to a new branch from a remote one, whose post-checkout hook’s complaint is passed on', async () => {
+    const { source, folder } = await checkoutRepository()
+    await writeFile(join(folder, 'local.txt'), 'mine\n')
+    await failingPostCheckoutHook(folder, 'echo "run npm install" >&2')
+    expect(await source.checkout('repo', { remote: 'origin/feature/remote' }, { stash: 'carry' })).toEqual({
+      kind: 'switched',
+      branch: 'feature/remote',
+      message:
+        'Switched to a new branch feature/remote, tracking origin/feature/remote and brought your stashed changes back; the repository’s post-checkout hook failed: run npm install',
+    })
   })
 
   it('asks before leaving commits that no branch contains, and switches once told to', async () => {
@@ -107,6 +108,21 @@ describe('GitCliDataSource checking out branches', () => {
       message: 'Switched to feature/local; the repository’s post-checkout hook failed: lint: command not found',
     })
     expect(await headOf(folder)).toBe('feature/local')
+  })
+
+  // Git doesn't name the file here, only the folder, under a heading of its own.
+  it('says an untracked file is in the way when the branch has a file where its folder is, and can stash it and switch', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '-c', 'docs-file')
+    await commitInFixture(fixtures, folder, 'docs', 'a file now\n', 'Make docs a file')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+    await mkdir(join(folder, 'docs'))
+    await writeFile(join(folder, 'docs', 'draft.txt'), 'mine\n')
+
+    expect(await source.checkout('repo', { local: 'docs-file' })).toMatchObject({ kind: 'blocked', changed: [], untracked: ['docs/'] })
+    expect(await source.checkout('repo', { local: 'docs-file' }, { stash: 'keep' })).toMatchObject({ kind: 'switched' })
+    expect(await readFile(join(folder, 'docs'), 'utf8')).toBe('a file now\n')
+    expect(await fixtureGit(folder, 'show', 'stash@{0}^3:docs/draft.txt')).toBe('mine\n')
   })
 })
 

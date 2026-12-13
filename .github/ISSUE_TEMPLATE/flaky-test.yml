@@ -1,0 +1,33 @@
+name: Flaky test
+description: A test that fails only now and then, and whose cause couldn't be found
+title: "Flaky test: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        File this only after reading the failure's trace and running the test with
+        `--repeat-each 20`, ideally while the machine is busy, when it neither fails
+        again nor shows a cause.
+  - type: input
+    id: test
+    attributes:
+      label: Test
+      description: The spec file and the test's title.
+      placeholder: e2e-electron/history.spec.ts › copies a commit's hash
+    validations:
+      required: true
+  - type: input
+    id: run
+    attributes:
+      label: Failed run
+      description: A link to the GitHub Actions run; it keeps the trace.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried
+      description: Re-runs, --repeat-each, what the trace showed.
+    validations:
+      required: true

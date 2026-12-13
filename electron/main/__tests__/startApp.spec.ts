@@ -1,9 +1,11 @@
 // @vitest-environment node
+import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IpcChannel, IpcEvent } from '../../shared/channels'
 import { type AppLike, startApp } from '../startApp'
@@ -57,6 +59,7 @@ function fakeElectron({ isPackaged = false } = {}) {
     Menu: { setApplicationMenu: vi.fn<(menu: null) => void>() },
     dialog: { showOpenDialog: vi.fn(async (..._args: unknown[]) => PICKER_CANCELLED) },
     ipcMain: { handle: (channel: string, listener: Handler) => void handlers.set(channel, listener) },
+    shell: { trashItem: vi.fn(async (_path: string) => {}) },
   }
   return {
     electron,
@@ -205,6 +208,22 @@ describe('startApp, once Electron is ready', () => {
       title: 'Add repository',
       properties: ['openDirectory', 'createDirectory'],
     })
+  })
+
+  it('puts an untracked file the page discards in Electron’s Recycle Bin, and nowhere else', async () => {
+    const fake = fakeElectron()
+    const repo = join(root, 'repository')
+    const draft = join(repo, 'draft.txt')
+    await mkdir(repo)
+    await promisify(execFile)('git', ['init', '--quiet', repo])
+    await writeFile(draft, 'mine')
+    await saveRepositoryList(join(root, 'data'), [{ id: 'repo', path: repo }])
+    await startAndBecomeReady(fake, { GIT_MANAGER_USER_DATA: join(root, 'data') })
+
+    expect(await fake.invoke(IpcChannel.Discard, 'repo', ['draft.txt'])).toEqual({ ok: true, value: { message: 'Discarded draft.txt' } })
+    expect(fake.electron.shell.trashItem.mock.calls).toEqual([[draft]])
+    // This Recycle Bin does nothing, so the file would be gone only if the app had removed it itself.
+    expect(await readFile(draft, 'utf8')).toBe('mine')
   })
 
   it('asks the user for a file over the app window when the page compares one from disk', async () => {

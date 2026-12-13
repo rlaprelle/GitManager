@@ -13,6 +13,8 @@ import {
   pushedAmendWarning,
   unfinishedCommitReason,
 } from '@/lib/commit'
+import { NOTHING_TO_DISCARD_ALL, cannotDiscardSubmodule } from '@/lib/discard'
+import { unfinishedReason } from '@/lib/unfinished'
 import { NO_BRANCH_CHECKED_OUT, divergedPushNote } from '@/lib/remoteButtons'
 import { NOTHING_TO_STAGE_ALL, changesInsideSubmodule } from '@/lib/staging'
 import type { GitDataSource } from '@/services/GitDataSource'
@@ -935,5 +937,114 @@ describe('amending', () => {
       await gm.amendLastCommit()
       expect(gm.uncommittedSelected.value).toBe(false)
     })
+  })
+})
+
+describe('discarding', () => {
+  const CART = 'src/cart/CartDrawer.tsx'
+  const THEME = 'src/styles/theme.css'
+
+  it('asks first, naming the file, and discards nothing when the answer is no', async () => {
+    const gm = await onStorefront()
+    gm.askDiscardFile(indexOf(gm, 'unstaged', THEME))
+    expect(gm.pendingDiscard.value).toMatchObject({ kind: 'files', changes: [{ path: THEME }], all: false })
+    gm.cancelDiscard()
+    expect(gm.pendingDiscard.value).toBeNull()
+    expect(gm.status.value).toBe('Nothing was discarded')
+    expect(rows(gm)).toContain(`- ${THEME}`)
+  })
+
+  it('discards both halves of a partly staged file, whichever row was asked about', async () => {
+    const gm = await onStorefront()
+    gm.askDiscardFile(indexOf(gm, 'unstaged', CART))
+    await gm.confirmDiscard()
+    expect(gm.status.value).toBe(`Discarded ${CART}`)
+    expect(rows(gm).filter((row) => row.endsWith(CART))).toEqual([])
+    expect(gm.repository.value!.changedFileCount).toBe(6)
+  })
+
+  it('asks about both changes of a path git was told to forget and that is still there', async () => {
+    const { source } = sampleSource({
+      change: (storefront) => {
+        const theme = storefront.workingTree.find((change) => change.path === THEME)!
+        const forgotten: SampleWorkingTreeChange = { ...theme, status: 'D', staged: 'all', stagedHalf: { status: 'D' }, unstagedHalf: null }
+        const stillThere: SampleWorkingTreeChange = { ...theme, status: 'A', untracked: true, unstagedHalf: { status: 'A' } }
+        storefront.workingTree = [forgotten, stillThere]
+      },
+    })
+    const gm = await onStorefront(source)
+    gm.askDiscardFile(0)
+    expect(gm.pendingDiscard.value).toMatchObject({ changes: [{ status: 'D' }, { status: 'A', untracked: true }] })
+  })
+
+  it('discards one block of the selected file', async () => {
+    const gm = await onStorefront()
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    expect(gm.canDiscardSelectedRun.value).toBe(true)
+    const before = runCount(gm.activeHunks.value)
+    gm.askDiscardRun(0, changeRuns(gm.activeHunks.value[0]!)[0]!)
+    expect(gm.pendingDiscard.value).toMatchObject({ kind: 'run', path: CART })
+    await gm.confirmDiscard()
+    expect(gm.status.value).toBe(`Discarded a block of ${CART}`)
+    expect(runCount(gm.activeHunks.value)).toBe(before - 1)
+  })
+
+  it('discards everything but a submodule, and then says there is nothing left to', async () => {
+    const gm = await onStorefront()
+    gm.askDiscardAll()
+    expect(gm.pendingDiscard.value).toMatchObject({ kind: 'files', all: true })
+    await gm.confirmDiscard()
+    expect(rows(gm)).toEqual(['- vendor/design-tokens'])
+    gm.askDiscardAll()
+    expect(gm.pendingDiscard.value).toBeNull()
+    expect(gm.status.value).toBe(NOTHING_TO_DISCARD_ALL)
+  })
+
+  it('says why a submodule can’t be discarded here', async () => {
+    const gm = await onStorefront()
+    gm.askDiscardFile(indexOf(gm, 'unstaged', 'vendor/design-tokens'))
+    expect(gm.pendingDiscard.value).toBeNull()
+    expect(gm.status.value).toBe(cannotDiscardSubmodule('vendor/design-tokens'))
+  })
+
+  it('asks nothing in the middle of a merge, and says why', async () => {
+    const { source } = sampleSource()
+    source.getUnfinishedOperation = async () => 'merge'
+    const gm = await onStorefront(source)
+    await gm.selectFile(indexOf(gm, 'unstaged', CART))
+    const run = changeRuns(gm.activeHunks.value[0]!)[0]!
+    for (const ask of [() => gm.askDiscardFile(0), () => gm.askDiscardAll(), () => gm.askDiscardRun(0, run)]) {
+      gm.status.value = ''
+      ask()
+      expect(gm.pendingDiscard.value).toBeNull()
+      expect(gm.status.value).toBe(unfinishedReason('merge'))
+    }
+  })
+
+  it('asks nothing about a row, a block or an answer there isn’t', async () => {
+    const gm = await onStorefront()
+    const before = gm.status.value
+    gm.askDiscardFile(99)
+    gm.askDiscardRun(99, { start: 0, end: 1 })
+    expect(gm.pendingDiscard.value).toBeNull()
+    await gm.confirmDiscard()
+    gm.cancelDiscard()
+    expect(gm.status.value).toBe(before)
+  })
+
+  it('says why it couldn’t, and reads again what is there', async () => {
+    const { source } = sampleSource()
+    const discard = source.discard.bind(source)
+    source.discard = async (repoId, paths) => {
+      await discard(repoId, paths)
+      throw new Error('couldn’t move a.ts to the Recycle Bin: in use')
+    }
+    const gm = await onStorefront(source)
+    gm.askDiscardFile(indexOf(gm, 'unstaged', THEME))
+    await gm.confirmDiscard()
+    expect(gm.toasts.value).toMatchObject([
+      { kind: 'failure', message: 'Failed: couldn’t move a.ts to the Recycle Bin: in use', context: 'storefront-web' },
+    ])
+    expect(rows(gm)).not.toContain(`- ${THEME}`)
   })
 })

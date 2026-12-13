@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gitInFixture } from './fixtures'
 import { fixtures, useRealGit } from './realGit'
@@ -94,6 +94,123 @@ describe('GitCliDataSource merging files that aren’t simple edits', () => {
     await source.merge('repo', preview, [{ path: 'new.txt', text: edited('settled') }])
     expect(await readFile(join(folder, 'new.txt'), 'utf8')).toBe(edited('settled'))
     expect(await git(folder, 'ls-files')).not.toContain('old.txt')
+  })
+
+  describe('a file the other branch put in a folder this one moved', () => {
+    const LINES = Array.from({ length: 12 }, (_, i) => `line ${i}`)
+    const text = (first: string, last: string) => [first, ...LINES.slice(1, -1), last].join('\n') + '\n'
+    const mv = (repo: string, from: string, to: string) => gitInFixture(fixtures, repo, 'mv', from, to).then(() => {})
+    const start = async (repo: string) => {
+      await mkdir(join(repo, 'utils'))
+      await put(repo, 'utils/round.ts', 'round\n')
+      await put(repo, 'utils/sum.ts', 'sum\n')
+      await put(repo, 'notes.txt', text('first', 'last'))
+    }
+    /** Theirs moves notes.txt into utils, which ours has moved to lib: both may have edited it too. */
+    const movedInAndEdited = (ours: string, theirs: string) =>
+      diverged(
+        start,
+        async (repo) => {
+          await mv(repo, 'utils', 'lib')
+          await put(repo, 'notes.txt', ours)
+        },
+        async (repo) => {
+          await mv(repo, 'notes.txt', 'utils/notes.txt')
+          await put(repo, 'utils/notes.txt', theirs)
+        },
+      )
+
+    it('follows the folder, whichever branch moved it, and says so', async () => {
+      const { folder, source } = await diverged(
+        start,
+        (repo) => put(repo, 'utils/money café.ts', 'money\n'),
+        (repo) => mv(repo, 'utils', 'lib'),
+      )
+      const preview = await source.previewMerge('repo', 'theirs')
+      expect(preview).toMatchObject({
+        conflicts: [],
+        unresolvable: [],
+        unsurePlaces: [{ path: 'utils/money café.ts', goesTo: 'lib/money café.ts' }],
+      })
+      await source.merge('repo', preview, [])
+      expect(await readFile(join(folder, 'lib/money café.ts'), 'utf8')).toBe('money\n')
+      expect(await git(folder, 'status', '--porcelain=v1')).toBe('')
+    })
+
+    it('merges edits both branches made to it when they don’t clash', async () => {
+      const { folder, source } = await movedInAndEdited(text('first', 'OURS'), text('THEIRS', 'last'))
+      const preview = await source.previewMerge('repo', 'theirs')
+      expect(preview).toMatchObject({ conflicts: [], unresolvable: [], unsurePlaces: [{ path: 'utils/notes.txt', goesTo: 'lib/notes.txt' }] })
+      await source.merge('repo', preview, [])
+      expect(await readFile(join(folder, 'lib/notes.txt'), 'utf8')).toBe(text('THEIRS', 'OURS'))
+    })
+
+    it('still asks about its text when the edits clash, and never commits conflict markers', async () => {
+      const { folder, source } = await movedInAndEdited(text('OURS', 'last'), text('THEIRS', 'last'))
+      const preview = await source.previewMerge('repo', 'theirs')
+      expect(preview).toMatchObject({
+        conflicts: ['lib/notes.txt'],
+        unresolvable: [],
+        unsurePlaces: [{ path: 'utils/notes.txt', goesTo: 'lib/notes.txt' }],
+      })
+      await expect(source.merge('repo', preview, [])).rejects.toThrow('lib/notes.txt still has conflicts to resolve')
+      await source.merge('repo', preview, [{ path: 'lib/notes.txt', text: text('BOTH', 'last') }])
+      expect(await readFile(join(folder, 'lib/notes.txt'), 'utf8')).toBe(text('BOTH', 'last'))
+    })
+
+    it('is left to a terminal when this branch deleted it', async () => {
+      const { source } = await diverged(
+        start,
+        async (repo) => {
+          await mv(repo, 'utils', 'lib')
+          await rm(join(repo, 'notes.txt'))
+        },
+        (repo) => mv(repo, 'notes.txt', 'utils/notes.txt'),
+      )
+      expect(await source.previewMerge('repo', 'theirs')).toMatchObject({ conflicts: [], unresolvable: ['lib/notes.txt'] })
+    })
+
+    it('stays where it is when its own branch has another file where it would go', async () => {
+      const { folder, source } = await diverged(
+        start,
+        (repo) => mv(repo, 'utils', 'lib'),
+        async (repo) => {
+          await mkdir(join(repo, 'lib'))
+          await put(repo, 'lib/money.ts', 'in the way\n')
+          await put(repo, 'utils/money.ts', 'money\n')
+        },
+      )
+      const preview = await source.previewMerge('repo', 'theirs')
+      expect(preview).toMatchObject({ conflicts: [], unresolvable: [], unsurePlaces: [{ path: 'utils/money.ts', goesTo: null }] })
+      await source.merge('repo', preview, [])
+      expect(await readFile(join(folder, 'utils/money.ts'), 'utf8')).toBe('money\n')
+      expect(await readFile(join(folder, 'lib/money.ts'), 'utf8')).toBe('in the way\n')
+    })
+
+    it('stays where it is when two folders became one and each has a new file of that name', async () => {
+      const { source } = await diverged(
+        async (repo) => {
+          await start(repo)
+          await mkdir(join(repo, 'helpers'))
+          await put(repo, 'helpers/trim.ts', 'trim\n')
+          await put(repo, 'helpers/join.ts', 'join\n')
+        },
+        async (repo) => {
+          await mv(repo, 'utils', 'lib')
+          for (const name of ['trim.ts', 'join.ts']) await mv(repo, `helpers/${name}`, `lib/${name}`)
+        },
+        async (repo) => {
+          await put(repo, 'utils/money.ts', 'one\n')
+          await put(repo, 'helpers/money.ts', 'another\n')
+        },
+      )
+      const preview = await source.previewMerge('repo', 'theirs')
+      expect(preview).toMatchObject({ conflicts: [], unresolvable: [] })
+      expect(preview.unsurePlaces).toEqual([
+        { path: 'helpers/money.ts', goesTo: null },
+        { path: 'utils/money.ts', goesTo: null },
+      ])
+    })
   })
 
   it('leaves a file each branch renamed differently to a terminal', async () => {

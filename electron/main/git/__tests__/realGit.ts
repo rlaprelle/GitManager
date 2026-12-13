@@ -2,19 +2,21 @@ import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { ContractGroup, ContractSubjects } from '../../../../src/services/__tests__/gitDataSourceContract'
+import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
 import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import {
   type Fixtures,
   commitInFixture,
   createFixtures,
   createMergeRepository,
+  moveFoldersInFixture,
   createRepositoryWithRemote,
   createScratchRepository,
   addMovedSubmoduleInFixture,
   createStagingRepository,
   gitInFixture,
   originOf,
+  recycleBin,
   removeFixtures,
   renameInFixture,
 } from './fixtures'
@@ -102,8 +104,11 @@ export function sourceFor(...repositories: StoredRepository[]): GitCliDataSource
 }
 
 export function choosing(chosenFolder: string | null, ...repositories: StoredRepository[]): GitCliDataSource {
-  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder)
+  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder, trashItem)
 }
+
+/** The Recycle Bin of a source whose test doesn't look in it. */
+export const trashItem = (path: string) => recycleBin(fixtures.root).trashItem(path)
 
 /** A working-tree file of a listed repository, as one side of a comparison. */
 export const working = (repoId: string, path: string) => ({ kind: 'repository' as const, repoId, branch: null, path })
@@ -171,16 +176,72 @@ export const realGitSubjects: ContractSubjects = {
       clean: 'feature/apart',
       upToDate: 'feature/old',
       fastForward: async () => 'feature/ahead',
+      movedFolders: async () => {
+        await moveFoldersInFixture(fixtures, folder)
+        return {
+          branch: 'feature/money',
+          places: [
+            { path: 'utils/money.ts', goesTo: 'lib/money.ts' },
+            { path: 'tools/tax.ts', goesTo: null },
+          ],
+        }
+      },
     }
   },
-  staging: async ({ identity, submodule }) => {
+  staging: async ({ identity, submodule, movedAndReplaced }) => {
     // Without an identity, the contract saves one in the global config.
     if (!identity) await useOwnGlobalConfig()
     const folder = await createStagingRepository(fixtures, `staging-contract-${++stagingRepositories}`, { identity })
     await changeInRuns(folder)
     if (submodule) await addMovedSubmoduleInFixture(fixtures, folder)
+    if (movedAndReplaced) await moveAndReplace(folder)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', pushed: () => pushToNewOrigin(folder) }
   },
+  inTheWay: async (what) => {
+    const folder = await repositoryWithChangesInTheWay(what)
+    return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', other: 'other', file: 'shared.txt', newFile: 'new.txt' }
+  },
+}
+
+let blockedRepositories = 0
+
+/**
+ * A repository on main with an uncommitted shared.txt; origin/main, which main tracks, and the branch other are both
+ * one commit further on, where shared.txt's first line is changed (or where the file is added, when it is untracked here),
+ * and new.txt added when there is one here too.
+ */
+async function repositoryWithChangesInTheWay(what: InTheWay): Promise<string> {
+  const folder = await createScratchRepository(fixtures, `in-the-way-${++blockedRepositories}`)
+  const write = (...lines: string[]) => writeFile(join(folder, 'shared.txt'), lines.map((line) => `${line}\n`).join(''))
+  const writeNew = async (text: string) => {
+    if (what === 'editAndUntrackedFile') await writeFile(join(folder, 'new.txt'), text)
+  }
+  const commit = (message: string) =>
+    gitInFixture(fixtures, folder, 'add', '.').then(() => gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', message))
+  if (what !== 'untrackedFile') {
+    await write('1', '2', '3', '4', '5')
+    await commit('Share a file')
+  }
+  const behind = (await gitInFixture(fixtures, folder, 'rev-parse', 'HEAD')).trim()
+  await write('theirs', '2', '3', '4', '5')
+  await writeNew('theirs\n')
+  await commit('Change the shared file')
+  await gitInFixture(fixtures, folder, 'branch', 'other')
+  await pushToNewOrigin(folder)
+  await gitInFixture(fixtures, folder, 'reset', '--quiet', '--hard', behind)
+  if (what === 'edit' || what === 'editAndUntrackedFile') await write('1', '2', '3', '4', 'mine')
+  else await write('mine', '2', '3', '4', '5')
+  await writeNew('mine\n')
+  return folder
+}
+
+/** home.txt, committed, then moved to moved.txt (staged), with a new home.txt in its place. */
+async function moveAndReplace(folder: string): Promise<void> {
+  await writeFile(join(folder, 'home.txt'), 'first here\n')
+  await gitInFixture(fixtures, folder, 'add', 'home.txt')
+  await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Add home', '--', 'home.txt')
+  await gitInFixture(fixtures, folder, 'mv', 'home.txt', 'moved.txt')
+  await writeFile(join(folder, 'home.txt'), 'new here\n')
 }
 
 /**

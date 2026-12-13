@@ -60,19 +60,16 @@ test.describe('with git installed', () => {
     }
   })
 
-  test('refuses to check out a branch that would overwrite uncommitted changes, naming the file', async () => {
+  test('offers to stash changes when checking out a branch that would overwrite uncommitted changes, and Cancel leaves everything as it was', async () => {
     // The sample has README.md edited but not committed, and feature/search has another README.
     await branchRow('feature/search').click()
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
-    const refusal = 'Failed: your changes to README.md would be overwritten by switching to feature/search. Commit or stash them first.'
-    await expect(status()).toHaveText(refusal)
-    // A failure is too easy to miss in the status bar alone: it is a notification too, until dismissed.
-    const failure = window.getByTestId('toasts').getByRole('alert')
-    await expect(failure.getByRole('paragraph')).toHaveText(refusal)
-    await expect(failure.getByTestId('toast-context')).toHaveText('sample')
-    await failure.getByRole('button', { name: 'Dismiss' }).click()
-    await expect(failure).toHaveCount(0)
-    await expect(status()).toHaveText(refusal)
+    const dialog = window.getByRole('dialog', { name: 'Stash changes before switching to feature/search?' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText('README.md')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(status()).toHaveText('Checkout cancelled; nothing changed')
     await expect(window.getByTestId('header-branch')).toHaveText('main')
     expect((await fixtureGit(fixtures.sample, 'symbolic-ref', '--short', 'HEAD')).trim()).toBe('main')
   })

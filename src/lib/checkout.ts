@@ -1,5 +1,6 @@
-import type { Branches, CheckoutTarget } from '@/types/git'
+import type { BlockedChanges, Branches, CheckoutTarget } from '@/types/git'
 import { pluralize } from './format'
+import { fileList } from './overwrite'
 import { splitRemoteBranch } from './refs'
 
 /** What a successful checkout tells the user; both data sources word it the same way. */
@@ -8,6 +9,22 @@ export function switchedMessage(branch: string, changesCarried: number, tracking
   if (changesCarried === 0) return switched
   const changes = pluralize(changesCarried, 'uncommitted change', 'uncommitted changes')
   return `${switched}; ${changes} came along`
+}
+
+/** The message of the stash the app makes to let something go ahead, so that it is known in the list afterwards. */
+export function autoStashMessage(action: 'switching' | 'pulling' | 'merging', target: string): string {
+  if (action === 'switching') return `Auto-stash before switching to ${target}`
+  if (action === 'pulling') return `Auto-stash before pulling ${target}`
+  return `Auto-stash before merging ${target}`
+}
+
+/** A pull couldn't go ahead because of these files, and the user has opened another repository since. */
+export function blockedElsewhereMessage(repoName: string, { changed, untracked }: BlockedChanges): string {
+  const inTheWay = [
+    ...(changed.length > 0 ? [`your changes to ${fileList(changed)}`] : []),
+    ...(untracked.length > 0 ? [`your untracked ${fileList(untracked)}`] : []),
+  ].join(' and ')
+  return `Pull didn’t go ahead: it would overwrite ${inTheWay}. Open ${repoName} and press Pull again to stash them.`
 }
 
 /**

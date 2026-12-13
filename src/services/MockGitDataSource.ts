@@ -1,7 +1,7 @@
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { sampleCompareDiff } from '@/data/sampleDiffs'
-import type { SampleCommit, SampleRepository } from '@/data/sampleTypes'
-import { localNameOf, switchedMessage } from '@/lib/checkout'
+import type { SampleBlockedChanges, SampleCommit, SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import { autoStashMessage, localNameOf, switchedMessage } from '@/lib/checkout'
 import { checkedOutRefusal, defaultBranchRefusal, deletedMessage, movedSincePreview } from '@/lib/deleteBranch'
 import { branchNameProblem, createdBranchMessage } from '@/lib/newBranch'
 import { CLONE_CANCELLED, cloneUrlProblem, folderNameProblem } from '@/lib/clone'
@@ -26,6 +26,28 @@ import {
 import { untrackedOn } from '@/lib/tracking'
 import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
+import { discardedMessage, runDiscardedMessage } from '@/lib/discard'
+import { overwriteRefusal } from '@/lib/overwrite'
+import {
+  BRINGING_STASH_BACK,
+  NOTHING_TO_STASH,
+  NO_COMMIT_TO_STASH,
+  ONLY_UNTRACKED_TO_STASH,
+  STASH_LIST_CHANGED,
+  type StashedChanges,
+  bringingBackWouldConflict,
+  bringingBackWouldOverwrite,
+  keptDespiteAsking,
+  stashAppliedMessage,
+  stashCreatedMessage,
+  stashDroppedMessage,
+  stashPoppedMessage,
+  stashRefName,
+  stashWouldConflict,
+  unfinishedStashReason,
+  withStashedChanges,
+} from '@/lib/stash'
+import { isBlockingUnfinished, unfinishedReason } from '@/lib/unfinished'
 import { runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import {
   IDENTITY_MISSING,
@@ -41,6 +63,7 @@ import { layoutLanes, primaryBranchTip } from '@/lib/laneLayout'
 import type {
   AddRepositoryResult,
   AmendPreview,
+  BlockedChanges,
   Branches,
   CheckoutOptions,
   CheckoutResult,
@@ -71,17 +94,22 @@ import type {
   MergeResolution,
   OperationResult,
   PickedFile,
+  PullOptions,
   RemoteBranch,
   Repository,
   Signature,
   RunRequest,
   StagingGroup,
+  StashEntry,
+  StashMode,
+  StashRef,
+  StashRequest,
   TrackedBranch,
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
 import type { GitDataSource } from './GitDataSource'
-import { commitSample, moveSampleRun, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
+import { commitSample, discardSample, discardSampleRun, moveSampleRun, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
 const SAMPLE_REMOTE = 'origin'
@@ -137,6 +165,8 @@ export class MockGitDataSource implements GitDataSource {
   private merges = 0
 
   private commitsMade = 0
+
+  private stashesMade = 0
 
   async listRepositories(): Promise<Repository[]> {
     return this.listed().map(summaryOf)
@@ -275,6 +305,138 @@ export class MockGitDataSource implements GitDataSource {
     return { message: runUnstagedMessage(request.path) }
   }
 
+  async discard(repoId: string, paths: string[]): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    const unfinished = await this.getUnfinishedOperation(repoId)
+    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedReason(unfinished))
+    repo.workingTree = discardSample(repo.workingTree, paths)
+    return { message: discardedMessage([...new Set(paths)]) }
+  }
+
+  async discardRun(repoId: string, request: RunRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    const unfinished = await this.getUnfinishedOperation(repoId)
+    if (isBlockingUnfinished(unfinished)) throw new Error(unfinishedReason(unfinished))
+    repo.workingTree = discardSampleRun(repo.workingTree, request)
+    return { message: runDiscardedMessage(request.path) }
+  }
+
+  async getStashes(repoId: string): Promise<StashEntry[]> {
+    const repo = this.repository(repoId)
+    return (repo.stashes ?? []).map(({ hash, message, branch, date }, index) => ({ index, hash, message, branch, date }))
+  }
+
+  async getStashFiles(repoId: string, stash: StashRef): Promise<FileChange[]> {
+    const entry = this.verifiedStash(this.repository(repoId), stash)
+    return entry.files.map(({ path, status, oldPath }) => (oldPath === undefined ? { path, status } : { path, status, oldPath }))
+  }
+
+  async getStashFileDiff(repoId: string, stash: StashRef, path: string): Promise<Hunk[]> {
+    const entry = this.verifiedStash(this.repository(repoId), stash)
+    const file = entry.files.find((candidate) => candidate.path === path)
+    if (!file) throw new Error(`${path} is not in ${stashRefName(stash.index)}`)
+    return structuredClone(file.hunks)
+  }
+
+  async createStash(repoId: string, { message, includeUntracked }: StashRequest): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    const unfinished = await this.getUnfinishedOperation(repoId)
+    if (unfinished !== null) throw new Error(unfinishedStashReason(unfinished))
+    if (repo.commits.length === 0) throw new Error(NO_COMMIT_TO_STASH)
+    const stashable = repo.workingTree.filter((change) => change.kind !== 'submodule')
+    if (stashable.length === 0) throw new Error(NOTHING_TO_STASH)
+    const toStash = includeUntracked ? stashable : stashable.filter((change) => !change.untracked)
+    if (toStash.length === 0) throw new Error(ONLY_UNTRACKED_TO_STASH)
+
+    const trimmed = message.trim()
+    const hash = `57a50${String(++this.stashesMade).padStart(35, '0')}`
+    const head = repo.commits[0]!
+    const defaultMessage = `${head.hash.slice(0, 7)} ${head.message}`
+    const files: SampleFileChange[] = toStash.flatMap((change) => stashFilesFromChange(change))
+    const created: SampleStash = {
+      hash,
+      message: trimmed || defaultMessage,
+      branch: repo.currentBranch,
+      date: new Date().toISOString(),
+      files,
+      workingTree: structuredClone(toStash),
+    }
+    repo.stashes = [created, ...(repo.stashes ?? [])]
+    repo.workingTree = repo.workingTree.filter((change) => !toStash.includes(change))
+    return { message: stashCreatedMessage(trimmed, repo.currentBranch) }
+  }
+
+  async applyStash(repoId: string, stash: StashRef): Promise<OperationResult> {
+    return this.bringBackStash(repoId, stash, false)
+  }
+
+  async popStash(repoId: string, stash: StashRef): Promise<OperationResult> {
+    return this.bringBackStash(repoId, stash, true)
+  }
+
+  async dropStash(repoId: string, stash: StashRef): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    const entry = this.verifiedStash(repo, stash)
+    repo.stashes = repo.stashes!.filter((_, index) => index !== stash.index)
+    return { message: stashDroppedMessage({ index: stash.index, message: entry.message }) }
+  }
+
+  private async bringBackStash(repoId: string, stash: StashRef, dropAfter: boolean): Promise<OperationResult> {
+    const repo = this.repository(repoId)
+    const unfinished = await this.getUnfinishedOperation(repoId)
+    if (unfinished !== null) throw new Error(unfinishedStashReason(unfinished))
+    const entry = this.verifiedStash(repo, stash)
+    const info = { index: stash.index, message: entry.message }
+    if (entry.conflictFiles) throw new Error(stashWouldConflict(info, entry.conflictFiles))
+    const incoming = entry.workingTree ? structuredClone(entry.workingTree) : entry.files.map(workingTreeChangeFromStashFile)
+    const existingPaths = new Set(repo.workingTree.map((change) => change.path))
+    const overlappingChanges = incoming.filter((change) => existingPaths.has(change.path))
+    if (overlappingChanges.length > 0) {
+      const overlapping = (untracked: boolean) =>
+        overlappingChanges.filter((change) => change.untracked === untracked).map((change) => change.path)
+      throw new Error(overwriteRefusal({ changed: overlapping(false), untracked: overlapping(true) }, BRINGING_STASH_BACK))
+    }
+    repo.workingTree.push(...incoming)
+    if (dropAfter) {
+      repo.stashes = repo.stashes!.filter((_, index) => index !== stash.index)
+      return { message: stashPoppedMessage(info) }
+    }
+    return { message: stashAppliedMessage(info) }
+  }
+
+  /**
+   * Makes a switch or a pull (`move`) with the uncommitted changes stashed first, and answers what became of them, as
+   * real git's source does; null when there was nothing to stash. `blocker` is what was in the way, if anything.
+   */
+  private async withChangesStashed(
+    repoId: string,
+    message: string,
+    mode: StashMode,
+    blocker: SampleBlockedChanges | undefined,
+    move: () => void,
+  ): Promise<StashedChanges | null> {
+    const repo = this.repository(repoId)
+    if (!repo.workingTree.some((change) => change.kind !== 'submodule')) {
+      move()
+      return null
+    }
+    await this.createStash(repoId, { message, includeUntracked: true })
+    const stash = repo.stashes![0]!
+    if (blocker?.conflictsOnReturn) stash.conflictFiles = [...blocker.conflictsOnReturn]
+    move()
+    if (mode === 'keep') return { kind: 'left' }
+    if (blocker?.untracked) return { kind: 'stuck', reason: bringingBackWouldOverwrite(blocker.untracked) }
+    if (blocker?.conflictsOnReturn) return { kind: 'stuck', reason: bringingBackWouldConflict(blocker.conflictsOnReturn) }
+    await this.popStash(repoId, { index: 0, hash: stash.hash })
+    return { kind: 'back' }
+  }
+
+  private verifiedStash(repo: SampleRepository, stash: StashRef): SampleStash {
+    const entry = (repo.stashes ?? [])[stash.index]
+    if (!entry || entry.hash !== stash.hash) throw new Error(STASH_LIST_CHANGED)
+    return entry
+  }
+
   async getCommitIdentity(repoId: string): Promise<IdentityCheck> {
     this.repository(repoId)
     return { ready: this.identity !== null, name: this.identity?.name ?? '', email: this.identity?.email ?? '' }
@@ -411,22 +573,43 @@ export class MockGitDataSource implements GitDataSource {
     return `${side.repoId}|${side.branch}|${side.path}`
   }
 
-  /** The samples have no detached HEAD, so there are never commits to leave and `options` changes nothing. */
-  async checkout(repoId: string, target: CheckoutTarget, _options?: CheckoutOptions): Promise<CheckoutResult> {
+  /** Switches to a local or remote branch, supporting blocked-changes offers (`options.stash`) like real git. */
+  async checkout(repoId: string, target: CheckoutTarget, options: CheckoutOptions = {}): Promise<CheckoutResult> {
     const repo = this.repository(repoId)
+    let branch: string
+    let remoteToTrack: RemoteBranch | null = null
     if ('local' in target) {
-      if (!repo.localBranches.some((branch) => branch.name === target.local)) throw new Error(`Unknown branch: ${target.local}`)
-      repo.currentBranch = target.local
-      return { kind: 'switched', branch: target.local, message: switchedMessage(target.local, repo.workingTree.length) }
+      if (!repo.localBranches.some((candidate) => candidate.name === target.local)) throw new Error(`Unknown branch: ${target.local}`)
+      branch = target.local
+    } else {
+      const remote = repo.remoteBranches.find((candidate) => candidate.name === target.remote)
+      if (!remote) throw new Error(`Unknown branch: ${target.remote}`)
+      const name = localNameOf(remote.name, SAMPLE_REMOTES)
+      if (name === null) throw new Error(`${remote.name} belongs to no remote`)
+      if (repo.localBranches.some((candidate) => candidate.name === name)) throw new Error(`A local branch ${name} already exists`)
+      branch = name
+      remoteToTrack = remote
     }
-    const remote = repo.remoteBranches.find((branch) => branch.name === target.remote)
-    if (!remote) throw new Error(`Unknown branch: ${target.remote}`)
-    const name = localNameOf(remote.name, SAMPLE_REMOTES)
-    if (name === null) throw new Error(`${remote.name} belongs to no remote`)
-    if (repo.localBranches.some((branch) => branch.name === name)) throw new Error(`A local branch ${name} already exists`)
-    repo.localBranches.push({ name, ahead: 0, behind: 0, tipHash: remote.tipHash, upstream: tracking(remote.name) })
-    repo.currentBranch = name
-    return { kind: 'switched', branch: name, message: switchedMessage(name, repo.workingTree.length, remote.name) }
+    const candidate = repo.checkoutBlockedBy?.[branch]
+    const blocker = candidate && isInTheWay(repo.workingTree, candidate) ? candidate : undefined
+    if (blocker && !options.stash) {
+      return { kind: 'blocked', ...blockedChangesOf(blocker) }
+    }
+    const tracking = remoteToTrack?.name
+    const applySwitch = () => {
+      if (remoteToTrack) {
+        repo.localBranches.push({ name: branch, ahead: 0, behind: 0, tipHash: remoteToTrack.tipHash, upstream: { name: remoteToTrack.name, kind: 'remote', gone: false } })
+      }
+      repo.currentBranch = branch
+    }
+    const stashed =
+      options.stash && (await this.withChangesStashed(repoId, autoStashMessage('switching', branch), options.stash, blocker, applySwitch))
+    if (!stashed) {
+      if (!options.stash) applySwitch()
+      return { kind: 'switched', branch, message: switchedMessage(branch, repo.workingTree.length, tracking) }
+    }
+    const message = withStashedChanges(switchedMessage(branch, 0, tracking), stashed)
+    return { kind: 'switched', branch, message, ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**
@@ -487,8 +670,8 @@ export class MockGitDataSource implements GitDataSource {
     return { message: fetchedMessage({ updated: 0, added: 0, removed: 0 }) }
   }
 
-  /** The sample remote has no commits of its own, so a pull only clears the behind count. */
-  async pull(repoId: string, branch: string): Promise<OperationResult> {
+  /** The sample remote has no commits of its own, so a pull only clears the behind count (or offers stash when blocked). */
+  async pull(repoId: string, branch: string, options: PullOptions = {}): Promise<OperationResult> {
     const repo = this.repository(repoId)
     if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
     if (repo.currentBranch !== branch) throw new Error(`${branch} isn’t checked out; ${repo.currentBranch} is`)
@@ -501,9 +684,25 @@ export class MockGitDataSource implements GitDataSource {
     if (local.ahead > 0 && local.behind > 0) {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
     }
+    const candidate = local.behind > 0 ? repo.pullBlockedBy : undefined
+    const blocker = candidate && isInTheWay(repo.workingTree, candidate) ? candidate : undefined
+    if (blocker && !options.stash) {
+      const blocked = blockedChangesOf(blocker)
+      return {
+        message: overwriteRefusal(blocked, `pulling ${upstream.name}`),
+        blocked,
+      }
+    }
     const pulled = local.behind
-    local.behind = 0
-    return { message: pulledMessage(pulled, upstream.name) }
+    const fastForward = () => void (local.behind = 0)
+    const message = pulledMessage(pulled, upstream.name)
+    if (!options.stash || pulled === 0) {
+      fastForward()
+      return { message }
+    }
+    const stashed = await this.withChangesStashed(repoId, autoStashMessage('pulling', upstream.name), options.stash, blocker, fastForward)
+    if (stashed === null) return { message }
+    return { message: withStashedChanges(message, stashed), ...(keptDespiteAsking(stashed) && { stashKept: true }) }
   }
 
   /**
@@ -548,7 +747,9 @@ export class MockGitDataSource implements GitDataSource {
     const oursOnly = [...oursHistory].filter((hash) => !theirsHistory.has(hash)).length
     const outcome: MergeOutcome = commits === 0 ? 'up-to-date' : oursOnly === 0 ? 'fast-forward' : 'merge-commit'
     const conflicts = outcome === 'merge-commit' ? (repo.mergeConflicts?.[branch] ?? []).map((file) => file.path) : []
-    return { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable: [], blockedBy: [] }
+    const unsurePlaces = outcome === 'merge-commit' ? structuredClone(repo.mergeUnsurePlaces?.[branch] ?? []) : []
+    const blockedBy = (repo.mergeBlockedBy?.[branch] ?? []).filter((path) => repo.workingTree.some((change) => change.path === path))
+    return { branch, into, ours, theirs, commits, outcome, conflicts, unresolvable: [], unsurePlaces, blockedBy }
   }
 
   async getMergeConflicts(repoId: string, request: MergeRequest): Promise<ConflictFile[]> {
@@ -622,8 +823,65 @@ function sampleEmail(name: string): string {
   return `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@example.com`
 }
 
-function summaryOf({ id, name, path, currentBranch, workingTree, lastFetch }: SampleRepository): Repository {
-  return { id, name, path, currentBranch, changedFileCount: workingTree.length, lastFetch, problem: null }
+function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFetch }: SampleRepository): Repository {
+  return {
+    id,
+    name,
+    path,
+    currentBranch,
+    changedFileCount: workingTree.length,
+    stashCount: stashes?.length ?? 0,
+    lastFetch,
+    problem: null,
+  }
+}
+
+/** What a blocked switch or pull answers with, as real git's source does. */
+function blockedChangesOf({ changed = [], untracked = [], conflictsOnReturn }: SampleBlockedChanges): BlockedChanges {
+  return { changed: [...changed], untracked: [...untracked], conflictsOnReturn: conflictsOnReturn ? [...conflictsOnReturn] : null }
+}
+
+/** Whether any of what `blocker` names is still uncommitted, and so in the way. */
+function isInTheWay(tree: SampleWorkingTreeChange[], { changed = [], untracked = [] }: SampleBlockedChanges): boolean {
+  return hasAnyPath(tree, [...changed, ...untracked])
+}
+
+function hasAnyPath(tree: SampleWorkingTreeChange[], paths: string[]): boolean {
+  return paths.some((path) => tree.some((change) => change.path === path))
+}
+
+function stashFilesFromChange(change: SampleWorkingTreeChange): SampleFileChange[] {
+  if (change.kind === 'folder' && change.folderFiles) {
+    return Object.entries(change.folderFiles).map(([path, diff]) => ({
+      path,
+      status: 'A',
+      hunks: diff.kind === 'hunks' ? structuredClone(diff.hunks) : [],
+    }))
+  }
+  return [
+    {
+      path: change.path,
+      status: change.status,
+      ...(change.oldPath === undefined ? {} : { oldPath: change.oldPath }),
+      hunks: change.diff.kind === 'hunks' ? structuredClone(change.diff.hunks) : [],
+    },
+  ]
+}
+
+function workingTreeChangeFromStashFile(file: SampleFileChange): SampleWorkingTreeChange {
+  const untracked = file.status === 'A'
+  return {
+    path: file.path,
+    status: file.status,
+    ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
+    kind: 'file',
+    untracked,
+    staged: 'none',
+    stagedHalf: null,
+    unstagedHalf: { status: file.status, ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }) },
+    conflicted: false,
+    diff: { kind: 'hunks', hunks: structuredClone(file.hunks) },
+  }
 }
 
 /** A sample repository's newest `limit` commits, laid out with the same function the real git source uses. */

@@ -1,4 +1,4 @@
-import { pluralWord } from '../../../src/lib/format'
+import { type OverwrittenFiles, overwriteRefusal } from '../../../src/lib/overwrite'
 import { divergedPushRefusal } from '../../../src/lib/remoteButtons'
 import type { BranchLists, CommitDetails, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
@@ -197,62 +197,52 @@ function fileStatus(code: string): Exclude<FileStatus, 'R'> {
   return code === 'A' || code === 'D' ? code : 'M'
 }
 
-/** How many file names a refusal lists before "and N more": it has to fit the status bar. */
-const NAMED_FILES = 3
-
 /**
  * Git's refusal to switch branches because files would be overwritten, as one line for the
  * status bar (the composable puts "Failed: " in front). Null for any other error, whose first
  * line already says enough. Git lists the files one per tab-indented line after its heading.
  */
 export function checkoutRefusal(stderr: string, branch: string): string | null {
-  return overwriteRefusal(stderr, 'checkout', `switching to ${branch}`)
+  return overwriteRefusalIn(stderr, 'checkout', `switching to ${branch}`)
 }
 
 /** Git's refusal to fast-forward because files would be overwritten, worded like checkoutRefusal. */
 export function pullRefusal(stderr: string, upstream: string): string | null {
-  return overwriteRefusal(stderr, 'merge', `pulling ${upstream}`)
+  return overwriteRefusalIn(stderr, 'merge', `pulling ${upstream}`)
 }
 
 /** The same refusal when moving a branch to a merge the app made. */
 export function mergeOverwriteRefusal(stderr: string, branch: string): string | null {
-  return overwriteRefusal(stderr, 'merge', `merging ${branch}`)
+  return overwriteRefusalIn(stderr, 'merge', `merging ${branch}`)
 }
 
 /** `command` is the word git ends its heading with ("would be overwritten by merge:"); `doing` is ours. */
-function overwriteRefusal(stderr: string, command: string, doing: string): string | null {
+function overwriteRefusalIn(stderr: string, command: string, doing: string): string | null {
   const overwritten = overwrittenFiles(stderr, command)
-  if (!overwritten) return null
-  return overwritten.untracked ? untrackedFilesRefusal(overwritten.files, doing) : changesRefusal(overwritten.files, doing)
+  return overwritten && overwriteRefusal(overwritten, doing)
 }
 
-/** The files git's refusal lists, and whether they're untracked files rather than uncommitted changes. */
-interface OverwrittenFiles {
-  files: string[]
-  untracked: boolean
-}
-
-function overwrittenFiles(stderr: string, command: string): OverwrittenFiles | null {
+/**
+ * The files git's refusal lists, or null when its output is no such refusal. Git gives each kind of file in the way a
+ * heading of its own, and one refusal may hold them all.
+ */
+export function overwrittenFiles(stderr: string, command: string): OverwrittenFiles | null {
   const lines = stderr.split(/\r?\n/)
-  const heading = lines.findIndex((line) => line.endsWith(`would be overwritten by ${command}:`))
-  if (heading === -1) return null
-  return { files: indentedLinesAfter(lines, heading), untracked: lines[heading]!.includes('untracked working tree files') }
+  const changed = indentedLinesAfter(lines, `local changes to the following files would be overwritten by ${command}:`)
+  const untracked = indentedLinesAfter(lines, `untracked working tree files would be overwritten by ${command}:`)
+  // Folders that are a file on the other side: git names the folder, not what is in it, and not the command.
+  const folders = indentedLinesAfter(lines, 'Updating the following directories would lose untracked files in them:')
+  if (changed.length + untracked.length + folders.length === 0) return null
+  return { changed, untracked: [...untracked, ...folders.map((folder) => `${folder}/`)] }
 }
 
-/** The tab-indented lines straight after `heading`, without the tab. */
-function indentedLinesAfter(lines: string[], heading: number): string[] {
-  const after = lines.slice(heading + 1)
+/** The tab-indented lines straight after the one that ends with `heading`, without the tab; none without that line. */
+function indentedLinesAfter(lines: string[], heading: string): string[] {
+  const at = lines.findIndex((line) => line.endsWith(heading))
+  if (at === -1) return []
+  const after = lines.slice(at + 1)
   const end = after.findIndex((line) => !line.startsWith(TAB))
   return after.slice(0, end === -1 ? after.length : end).map((line) => line.slice(TAB.length))
-}
-
-function untrackedFilesRefusal(files: string[], doing: string): string {
-  const count = files.length
-  return `untracked ${pluralWord(count, 'file', 'files')} ${fileList(files)} would be overwritten by ${doing}. Move or remove ${pluralWord(count, 'it', 'them')} first.`
-}
-
-function changesRefusal(files: string[], doing: string): string {
-  return `your changes to ${fileList(files)} would be overwritten by ${doing}. Commit or stash them first.`
 }
 
 /**
@@ -353,12 +343,4 @@ function remoteHasMore({ branch, upstream, onto }: RefusablePush): string {
     case 'untracked':
       return `${upstream} has commits that ${branch} doesn’t have, and ${branch} doesn’t track it yet. Fetch, merge ${upstream} into ${branch}, then push again.`
   }
-}
-
-/** 'a, b and c', or 'a, b, c and 4 more'. */
-function fileList(files: string[]): string {
-  if (files.length <= NAMED_FILES) {
-    return files.length === 1 ? files[0]! : `${files.slice(0, -1).join(', ')} and ${files.at(-1)}`
-  }
-  return `${files.slice(0, NAMED_FILES).join(', ')} and ${files.length - NAMED_FILES} more`
 }

@@ -79,9 +79,12 @@ test.describe('staging part of a file', () => {
       const fits = await button.evaluate((element) => {
         const box = element.getBoundingClientRect()
         const row = element.parentElement!.getBoundingClientRect()
-        const text = [...element.parentElement!.children].filter((child) => child !== element).at(-1)!
+        const children = [...element.parentElement!.children]
+        const buttons = children.filter((child) => child.tagName === 'BUTTON').map((b) => b.getBoundingClientRect())
+        const buttonsSpan = Math.max(...buttons.map((b) => b.right)) - Math.min(...buttons.map((b) => b.left))
+        const text = children.filter((child) => child.tagName !== 'BUTTON').at(-1)!
         const clear = parseFloat(getComputedStyle(text).paddingRight)
-        return { inRow: box.left >= row.left && box.right <= row.right, clearOfText: clear >= box.width }
+        return { inRow: box.left >= row.left && box.right <= row.right, clearOfText: clear >= buttonsSpan }
       })
       expect(fits).toEqual({ inRow: true, clearOfText: true })
     }

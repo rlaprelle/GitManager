@@ -14,8 +14,12 @@ import type {
   ListedBranch,
   MergeRequest,
   MergeResolution,
+  PullOptions,
   RunRequest,
   StagingGroup,
+  StashMode,
+  StashRef,
+  StashRequest,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
 import { COMMIT_HASH } from './git/GitCliDataSource'
@@ -68,6 +72,15 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.Unstage, (repoId, paths) => source.unstage(text(repoId), texts(paths)))
   handle(IpcChannel.StageRun, (repoId, request) => source.stageRun(text(repoId), runRequest(request)))
   handle(IpcChannel.UnstageRun, (repoId, request) => source.unstageRun(text(repoId), runRequest(request)))
+  handle(IpcChannel.Discard, (repoId, paths) => source.discard(text(repoId), texts(paths)))
+  handle(IpcChannel.DiscardRun, (repoId, request) => source.discardRun(text(repoId), runRequest(request)))
+  handle(IpcChannel.GetStashes, (repoId) => source.getStashes(text(repoId)))
+  handle(IpcChannel.GetStashFiles, (repoId, stash) => source.getStashFiles(text(repoId), stashRef(stash)))
+  handle(IpcChannel.GetStashFileDiff, (repoId, stash, path) => source.getStashFileDiff(text(repoId), stashRef(stash), text(path)))
+  handle(IpcChannel.CreateStash, (repoId, request) => source.createStash(text(repoId), stashRequest(request)))
+  handle(IpcChannel.ApplyStash, (repoId, stash) => source.applyStash(text(repoId), stashRef(stash)))
+  handle(IpcChannel.PopStash, (repoId, stash) => source.popStash(text(repoId), stashRef(stash)))
+  handle(IpcChannel.DropStash, (repoId, stash) => source.dropStash(text(repoId), stashRef(stash)))
   handle(IpcChannel.GetCommitIdentity, (repoId) => source.getCommitIdentity(text(repoId)))
   handle(IpcChannel.SetCommitIdentity, (repoId, identity) => source.setCommitIdentity(text(repoId), commitIdentity(identity)))
   handle(IpcChannel.Commit, (repoId, request) => source.commit(text(repoId), commitRequest(request)))
@@ -97,7 +110,9 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.PreviewDelete, (repoId, branch) => source.previewDelete(text(repoId), listedBranch(branch)))
   handle(IpcChannel.DeleteBranch, (repoId, request) => source.deleteBranch(text(repoId), deleteBranchRequest(request)))
   handle(IpcChannel.Fetch, (repoId) => source.fetch(text(repoId)))
-  handle(IpcChannel.Pull, (repoId, branch) => source.pull(text(repoId), text(branch)))
+  handle(IpcChannel.Pull, (repoId, branch, options) =>
+    options === undefined ? source.pull(text(repoId), text(branch)) : source.pull(text(repoId), text(branch), pullOptions(options)),
+  )
   handle(IpcChannel.Push, (repoId, branch) => source.push(text(repoId), text(branch)))
   handle(IpcChannel.GetUnfinishedOperation, (repoId) => source.getUnfinishedOperation(text(repoId)))
   handle(IpcChannel.PreviewMerge, (repoId, branch) => source.previewMerge(text(repoId), text(branch)))
@@ -217,13 +232,30 @@ function checkoutTarget(value: unknown): CheckoutTarget {
   throw new Error(NOT_A_CHECKOUT_TARGET)
 }
 
+function isStashMode(value: unknown): value is StashMode {
+  return value === 'carry' || value === 'keep'
+}
+
 /** Only the options the source knows, so nothing else rides along to it. */
 function checkoutOptions(value: unknown): CheckoutOptions {
   if (value === undefined) return {}
-  const { leaveCommits, ...rest } = plainObject(value) ?? { unexpected: value }
-  const valid = Object.keys(rest).length === 0 && (leaveCommits === undefined || typeof leaveCommits === 'boolean')
-  if (!valid) throw new Error('Expected checkout options: { leaveCommits?: boolean }')
-  return leaveCommits === undefined ? {} : { leaveCommits }
+  const { leaveCommits, stash, ...rest } = plainObject(value) ?? { unexpected: value }
+  const valid =
+    Object.keys(rest).length === 0 &&
+    (leaveCommits === undefined || typeof leaveCommits === 'boolean') &&
+    (stash === undefined || isStashMode(stash))
+  if (!valid) throw new Error('Expected checkout options: { leaveCommits?: boolean, stash?: "carry" | "keep" }')
+  return {
+    ...(leaveCommits === undefined ? {} : { leaveCommits }),
+    ...(stash === undefined ? {} : { stash }),
+  }
+}
+
+function pullOptions(value: unknown): PullOptions {
+  const { stash, ...rest } = plainObject(value) ?? { unexpected: value }
+  const valid = Object.keys(rest).length === 0 && (stash === undefined || isStashMode(stash))
+  if (!valid) throw new Error('Expected pull options: { stash?: "carry" | "keep" }')
+  return stash === undefined ? {} : { stash }
 }
 
 /** Exactly a name, a start and whether to check it out; the source checks what the name and start say. */
@@ -275,6 +307,20 @@ function mergeResolutions(value: unknown): MergeResolution[] {
     if (resolution === null) throw new Error('Expected a resolved file: { path, text }')
     return { path: text(resolution['path']), text: text(resolution['text']) }
   })
+}
+
+function stashRef(value: unknown): StashRef {
+  const ref = plainObject(value)
+  if (ref === null) throw new Error('Expected a stash: { index, hash }')
+  return { index: lineNumber(ref['index']), hash: commitHash(ref['hash']) }
+}
+
+function stashRequest(value: unknown): StashRequest {
+  const request = plainObject(value)
+  if (request === null || typeof request['includeUntracked'] !== 'boolean') {
+    throw new Error('Expected a stash request: { message, includeUntracked: boolean }')
+  }
+  return { message: text(request['message']), includeUntracked: request['includeUntracked'] }
 }
 
 function plainObject(value: unknown): Record<string, unknown> | null {

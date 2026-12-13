@@ -24,6 +24,7 @@ describe('GitCliDataSource working out a merge', () => {
       outcome: 'merge-commit',
       conflicts: ['session.ts'],
       unresolvable: [],
+      unsurePlaces: [],
       blockedBy: [],
     })
     expect(preview.ours).toBe(before.head)
@@ -96,6 +97,17 @@ describe('GitCliDataSource working out a merge', () => {
     const { folder, source } = await mergeRepository()
     await gitInFixture(fixtures, folder, 'merge', '--quiet', 'feature/login').catch(() => {})
     await expect(source.previewMerge('repo', 'feature/apart')).rejects.toThrow(/already in progress/)
+  })
+
+  it('refuses while conflicts a terminal left are unresolved, without calling them a merge', async () => {
+    const { folder, source } = await mergeRepository()
+    await writeFile(join(folder, 'session.ts'), 'stashed\n')
+    await gitInFixture(fixtures, folder, 'stash', '--quiet')
+    await commitInFixture(fixtures, folder, 'session.ts', 'committed\n', 'Change the session')
+    await gitInFixture(fixtures, folder, 'stash', 'apply', '--quiet').catch(() => {})
+    await expect(source.previewMerge('repo', 'feature/apart')).rejects.toThrow(
+      'Unresolved conflicts are left from outside Git Manager: resolve or discard them first',
+    )
   })
 })
 
@@ -187,7 +199,27 @@ describe('parseMergeTree', () => {
         { mode: '100644', oid: 'b'.repeat(40), stage: 2, path: 'docs/read me.md' },
         { mode: '100755', oid: 'c'.repeat(40), stage: 3, path: 'docs/read me.md' },
       ],
+      messages: [],
     })
+  })
+
+  it('reads what git said about which paths, with conflicted files and without', () => {
+    const stage = `100644 ${'b'.repeat(40)} 3\tlib/money.ts`
+    const said = ['2', 'lib/money.ts', 'utils/money.ts', 'CONFLICT (directory rename suggested)', 'CONFLICT (file location): …\n']
+    const alsoSaid = ['1', 'tools', 'CONFLICT(directory rename unclear split)', 'CONFLICT (directory rename split): …\n']
+    const messages = [
+      { paths: ['lib/money.ts', 'utils/money.ts'], type: 'CONFLICT (directory rename suggested)' },
+      { paths: ['tools'], type: 'CONFLICT(directory rename unclear split)' },
+    ]
+    expect(parseMergeTree([tree, stage, '', ...said, ...alsoSaid, ''].join('\0'))).toMatchObject({ stages: [{ path: 'lib/money.ts' }], messages })
+    expect(parseMergeTree([tree, '', ...alsoSaid, ''].join('\0'))).toEqual({ tree, stages: [], messages: [messages[1]] })
+  })
+
+  it('refuses a message it can’t read, rather than miss what it says', () => {
+    expect(() => parseMergeTree([tree, '', 'no count', 'tools', 'a type', 'a message', ''].join('\0'))).toThrow(
+      'git merge-tree said something unexpected: no count',
+    )
+    expect(() => parseMergeTree([tree, '', '3', 'tools', 'a type', ''].join('\0'))).toThrow('git merge-tree said something unexpected: 3')
   })
 
   it('refuses output that doesn’t start with a tree', () => {

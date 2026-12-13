@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { destinationOf, localNameOf, remotesToCheckOut, switchedMessage, withHookFailure } from '../checkout'
+import {
+  autoStashMessage,
+  blockedElsewhereMessage,
+  destinationOf,
+  localNameOf,
+  remotesToCheckOut,
+  switchedMessage,
+  withHookFailure,
+} from '../checkout'
 
 describe('switchedMessage', () => {
   it('names the branch', () => {
@@ -14,6 +22,28 @@ describe('switchedMessage', () => {
   it('names the remote branch a new branch tracks', () => {
     expect(switchedMessage('feature/x', 2, 'origin/feature/x')).toBe(
       'Switched to a new branch feature/x, tracking origin/feature/x; 2 uncommitted changes came along',
+    )
+  })
+})
+
+describe('autoStashMessage', () => {
+  it('says what the changes were set aside for', () => {
+    expect(autoStashMessage('switching', 'main')).toBe('Auto-stash before switching to main')
+    expect(autoStashMessage('pulling', 'origin/main')).toBe('Auto-stash before pulling origin/main')
+    expect(autoStashMessage('merging', 'feature/x')).toBe('Auto-stash before merging feature/x')
+  })
+})
+
+describe('blockedElsewhereMessage', () => {
+  it('says what was in the way, and where to go on from', () => {
+    expect(blockedElsewhereMessage('storefront-web', { changed: ['a.ts'], untracked: [], conflictsOnReturn: null })).toBe(
+      'Pull didn’t go ahead: it would overwrite your changes to a.ts. Open storefront-web and press Pull again to stash them.',
+    )
+    expect(blockedElsewhereMessage('storefront-web', { changed: [], untracked: ['a.ts', 'b.ts'], conflictsOnReturn: null })).toBe(
+      'Pull didn’t go ahead: it would overwrite your untracked a.ts and b.ts. Open storefront-web and press Pull again to stash them.',
+    )
+    expect(blockedElsewhereMessage('storefront-web', { changed: ['a.ts'], untracked: ['b.ts'], conflictsOnReturn: null })).toBe(
+      'Pull didn’t go ahead: it would overwrite your changes to a.ts and your untracked b.ts. Open storefront-web and press Pull again to stash them.',
     )
   })
 })

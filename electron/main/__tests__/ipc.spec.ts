@@ -209,7 +209,7 @@ describe('registerIpcHandlers', () => {
     ])
 
     const target = 'Expected a branch to check out: { local } or { remote }'
-    const options = 'Expected checkout options: { leaveCommits?: boolean }'
+    const options = 'Expected checkout options: { leaveCommits?: boolean, stash?: "carry" | "keep" }'
     for (const [badTarget, badOptions, message] of [
       ['main', undefined, target],
       [{}, undefined, target],
@@ -219,6 +219,7 @@ describe('registerIpcHandlers', () => {
       [['main'], undefined, target],
       [null, undefined, target],
       [{ local: 'main' }, { leaveCommits: 'yes' }, options],
+      [{ local: 'main' }, { stash: 'drop' }, options],
       [{ local: 'main' }, { leaveCommits: true, force: true }, options],
       [{ local: 'main' }, true, options],
     ] as const) {
@@ -229,6 +230,18 @@ describe('registerIpcHandlers', () => {
     }
     expect(await invoke(IpcChannel.Checkout, 3, { local: 'main' })).toEqual({ ok: false, message: 'Expected text, got number' })
     expect(received).toHaveLength(3)
+
+    expect(await invoke(IpcChannel.Checkout, 'inventory', { local: 'main' }, { stash: 'carry' })).toMatchObject({ ok: true })
+    expect(await invoke(IpcChannel.Pull, 'inventory', 'feature/stock-reservations', { stash: 'bad' })).toEqual({
+      ok: false,
+      message: 'Expected pull options: { stash?: "carry" | "keep" }',
+    })
+    expect(await invoke(IpcChannel.Pull, 'inventory', 'feature/stock-reservations', true)).toEqual({
+      ok: false,
+      message: 'Expected pull options: { stash?: "carry" | "keep" }',
+    })
+    expect(await invoke(IpcChannel.Pull, 'inventory', 'feature/stock-reservations', {})).toMatchObject({ ok: true })
+    expect(await invoke(IpcChannel.Pull, 'inventory', 'feature/stock-reservations', { stash: 'keep' })).toMatchObject({ ok: true })
   })
 
   it('creates a branch', async () => {
@@ -499,6 +512,53 @@ describe('registerIpcHandlers', () => {
       ['storefront', { name: 'Ada', email: 'ada@example.com' }],
       ['storefront', { message: 'Fix', branch: 'develop' }],
       ['storefront', { message: 'Fix', branch: 'develop', amend: 'a1b2c3d' }],
+    ])
+  })
+
+  it('validates stash requests and stash refs before they reach the data source', async () => {
+    const received: unknown[][] = []
+    const record = (...args: unknown[]) => (received.push(args), Promise.resolve({ message: 'ok' }))
+    const source = {
+      ...new MockGitDataSource(),
+      getStashes: (...args: unknown[]) => (received.push(['getStashes', ...args]), Promise.resolve([])),
+      getStashFiles: (...args: unknown[]) => (received.push(['getStashFiles', ...args]), Promise.resolve([])),
+      getStashFileDiff: (...args: unknown[]) => (received.push(['getStashFileDiff', ...args]), Promise.resolve([])),
+      createStash: (...args: unknown[]) => record('createStash', ...args),
+      applyStash: (...args: unknown[]) => record('applyStash', ...args),
+      popStash: (...args: unknown[]) => record('popStash', ...args),
+      dropStash: (...args: unknown[]) => record('dropStash', ...args),
+    } as unknown as GitDataSource
+    const invoke = registeredHandlers(source)
+
+    expect(await invoke(IpcChannel.GetStashes, 7)).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.GetStashFiles, 'storefront', null)).toEqual({ ok: false, message: 'Expected a stash: { index, hash }' })
+    expect(await invoke(IpcChannel.GetStashFiles, 'storefront', { index: -1, hash: 'a1b2c3d' })).toEqual({ ok: false, message: 'Expected a whole number, 0 or more' })
+    expect(await invoke(IpcChannel.GetStashFiles, 'storefront', { index: 0, hash: 'not-a-hash' })).toEqual({ ok: false, message: 'Not a commit hash: not-a-hash' })
+    expect(await invoke(IpcChannel.GetStashFileDiff, 'storefront', { index: 0, hash: 'a1b2c3d' }, 5)).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.CreateStash, 'storefront', null)).toEqual({ ok: false, message: 'Expected a stash request: { message, includeUntracked: boolean }' })
+    expect(await invoke(IpcChannel.CreateStash, 'storefront', { message: 1, includeUntracked: true })).toEqual({ ok: false, message: 'Expected text, got number' })
+    expect(await invoke(IpcChannel.CreateStash, 'storefront', { message: 'WIP', includeUntracked: 'yes' })).toEqual({ ok: false, message: 'Expected a stash request: { message, includeUntracked: boolean }' })
+    expect(await invoke(IpcChannel.ApplyStash, 'storefront', 'stash@{0}')).toEqual({ ok: false, message: 'Expected a stash: { index, hash }' })
+    expect(await invoke(IpcChannel.PopStash, 'storefront', { index: 0, hash: '' })).toEqual({ ok: false, message: 'Not a commit hash: ' })
+    expect(await invoke(IpcChannel.DropStash, 'storefront', { index: 1.5, hash: 'a1b2c3d' })).toEqual({ ok: false, message: 'Expected a whole number, 0 or more' })
+    expect(received).toEqual([])
+
+    const ref = { index: 0, hash: 'a1b2c3d', extra: true }
+    await invoke(IpcChannel.GetStashes, 'storefront')
+    await invoke(IpcChannel.GetStashFiles, 'storefront', ref)
+    await invoke(IpcChannel.GetStashFileDiff, 'storefront', ref, 'src/a.ts')
+    await invoke(IpcChannel.CreateStash, 'storefront', { message: 'WIP', includeUntracked: false, extra: 1 })
+    await invoke(IpcChannel.ApplyStash, 'storefront', ref)
+    await invoke(IpcChannel.PopStash, 'storefront', ref)
+    await invoke(IpcChannel.DropStash, 'storefront', ref)
+    expect(received).toEqual([
+      ['getStashes', 'storefront'],
+      ['getStashFiles', 'storefront', { index: 0, hash: 'a1b2c3d' }],
+      ['getStashFileDiff', 'storefront', { index: 0, hash: 'a1b2c3d' }, 'src/a.ts'],
+      ['createStash', 'storefront', { message: 'WIP', includeUntracked: false }],
+      ['applyStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
+      ['popStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
+      ['dropStash', 'storefront', { index: 0, hash: 'a1b2c3d' }],
     ])
   })
 })
