@@ -7,19 +7,30 @@ import { headLabel, pluralize } from './format'
 /** How much a row shows: one line, or three with the folder and the stashes. */
 export type RepositoryView = 'compact' | 'detailed'
 
+/** By name, or the one opened last first. */
+export type RepositoryOrder = 'name' | 'recent'
+
 /** What is remembered about the list. Repositories are named by id, so one that has left the list costs nothing. */
 export interface ListRecord {
   /** When each repository was last opened, in milliseconds; one that never was has no entry. */
   openedAt: Readonly<Record<string, number>>
   view: RepositoryView
+  order: RepositoryOrder
+  /** The repositories kept on top, by id. */
+  pinned: readonly string[]
 }
 
-export const NO_LIST_RECORD: ListRecord = { openedAt: {}, view: 'compact' }
+export const NO_LIST_RECORD: ListRecord = { openedAt: {}, view: 'compact', order: 'name', pinned: [] }
 
 /** Reads a saved record, taking the default for whatever is missing, damaged, or another version's. */
 export function parseListRecord(text: string | null): ListRecord {
   const saved = parsed(text)
-  return { openedAt: timesIn(saved['openedAt']), view: saved['view'] === 'detailed' ? 'detailed' : NO_LIST_RECORD.view }
+  return {
+    openedAt: timesIn(saved['openedAt']),
+    view: saved['view'] === 'detailed' ? 'detailed' : 'compact',
+    order: saved['order'] === 'recent' ? 'recent' : 'name',
+    pinned: textsIn(saved['pinned']),
+  }
 }
 
 function parsed(text: string | null): Record<string, unknown> {
@@ -39,6 +50,10 @@ function timesIn(value: unknown): Record<string, number> {
   return Object.fromEntries(times)
 }
 
+function textsIn(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
 /** The record once a repository has been opened: always later than every other, whatever the clock says. */
 export function withOpened(record: ListRecord, id: string, now: number): ListRecord {
   const latest = Math.max(0, ...Object.values(record.openedAt))
@@ -48,7 +63,13 @@ export function withOpened(record: ListRecord, id: string, now: number): ListRec
 /** The record once a repository has left the list. */
 export function withoutRepository(record: ListRecord, id: string): ListRecord {
   const { [id]: _forgotten, ...openedAt } = record.openedAt
-  return { ...record, openedAt }
+  return { ...record, openedAt, pinned: record.pinned.filter((pinned) => pinned !== id) }
+}
+
+/** The record once a repository has been pinned, or unpinned if it was. */
+export function withPinToggled(record: ListRecord, id: string): ListRecord {
+  const others = record.pinned.filter((pinned) => pinned !== id)
+  return { ...record, pinned: others.length < record.pinned.length ? others : [...others, id] }
 }
 
 /** The repository opened most recently; undefined when none has been. */
@@ -71,6 +92,26 @@ const NAMES = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true 
 /** Names as people sort them: capitals make no difference, and numbers go by their size ('api-2' before 'api-10'). */
 export function compareNames(a: string, b: string): number {
   return NAMES.compare(a, b)
+}
+
+/** By name, and repositories of the same name by folder. */
+export function byName(a: Repository, b: Repository): number {
+  return compareNames(a.name, b.name) || compareNames(a.path, b.path)
+}
+
+/**
+ * The repositories as the list shows them: the pinned ones first, and both groups in the order chosen. `openedAt` is when
+ * each was opened as far as the order goes, which falls behind the record on purpose (`settleOrder` in
+ * repositoryListMemory.ts); one never opened comes after those that were, by name.
+ */
+export function arrange(
+  repositories: readonly Repository[],
+  { order, pinned, openedAt }: Pick<ListRecord, 'order' | 'pinned' | 'openedAt'>,
+): Repository[] {
+  const lastFirst = (a: Repository, b: Repository) => (openedAt[b.id] ?? 0) - (openedAt[a.id] ?? 0) || byName(a, b)
+  const sorted = [...repositories].sort(order === 'recent' ? lastFirst : byName)
+  const isPinned = (repo: Repository) => pinned.includes(repo.id)
+  return [...sorted.filter(isPinned), ...sorted.filter((repo) => !isPinned(repo))]
 }
 
 /** A row as a screen reader names it, in either view: 'storefront-web on develop, 7 changed'. */

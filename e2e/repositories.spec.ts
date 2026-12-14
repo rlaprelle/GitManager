@@ -63,6 +63,7 @@ test.describe('the two views of the list', () => {
     await page.mouse.move(700, 500)
     await expect(row.getByTestId('changed-count')).toBeVisible()
     await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
     await expect(remove).toBeFocused()
     await expect(row.getByTestId('changed-count')).toBeHidden()
     expect(await name.boundingBox()).toEqual(before)
@@ -72,29 +73,30 @@ test.describe('the two views of the list', () => {
     const button = sidebar(page).getByRole('button', { name: 'List options' })
     const menu = page.getByRole('menu', { name: 'List options' })
     const choice = (name: string) => menu.getByRole('menuitemradio', { name })
-    await rows(page).getByRole('button', { name: /^dotfiles/ }).click()
+    await rows(page).getByRole('button', { name: /^storefront-web/ }).click()
     await button.click()
     await expect(choice('Compact')).toBeChecked()
     await choice('Detailed').click()
     await expect(menu).toBeHidden()
     await expect(button).toBeFocused()
-    await expect(rows(page).first()).toContainText('C:\\dev\\inventory-service')
+    await expect(rows(page).first()).toContainText('C:\\dev\\build-tools')
     // The open one is the last of five, which no longer all fit: it is brought into sight.
     await expect(rows(page).last()).toBeInViewport({ ratio: 0.9 })
 
     await page.reload()
-    await expect(rows(page).first()).toContainText('C:\\dev\\inventory-service')
+    await expect(rows(page).first()).toContainText('C:\\dev\\build-tools')
     await button.focus()
     await page.keyboard.press('Enter')
-    await expect(choice('Compact')).toBeFocused()
+    await expect(choice('Name')).toBeFocused()
     await page.keyboard.press('ArrowUp')
     await expect(choice('Detailed')).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(menu).toBeHidden()
     await expect(button).toBeFocused()
-    await page.keyboard.press('ArrowDown')
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown']) await page.keyboard.press(key)
+    await expect(choice('Compact')).toBeFocused()
     await page.keyboard.press('Enter')
-    await expect(rows(page).first()).not.toContainText('C:\\dev\\inventory-service')
+    await expect(rows(page).first()).not.toContainText('C:\\dev\\build-tools')
 
     await button.click()
     await page.mouse.click(700, 500)
@@ -102,10 +104,60 @@ test.describe('the two views of the list', () => {
   })
 })
 
+test.describe('the order of the list', () => {
+  const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const expectOrder = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  /** The window loses the focus, as when the user goes to another app. */
+  const leaveTheWindow = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('blur')))
+
+  test('is by name, or by what was opened last, which is worked out only as the window loses the focus', async ({ page }) => {
+    await expectOrder(page, 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web')
+    await sidebar(page).getByRole('button', { name: 'List options' }).click()
+    await page.getByRole('menuitemradio', { name: 'Recently opened' }).click()
+    const before = ['inventory-service', 'build-tools', 'dotfiles', 'pricing-api', 'storefront-web']
+    await expectOrder(page, ...before)
+
+    await row(page, 'pricing-api').click()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-api')
+    await expectOrder(page, ...before)
+    await leaveTheWindow(page)
+    const after = ['pricing-api', 'inventory-service', 'build-tools', 'dotfiles', 'storefront-web']
+    await expectOrder(page, ...after)
+    // The row moved; the keyboard is still on it, and goes on from where it is now.
+    await expect(row(page, 'pricing-api')).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'inventory-service')).toBeFocused()
+
+    await page.reload()
+    await expect(rows(page)).toHaveCount(5)
+    await expect(sidebar(page).getByRole('button', { pressed: true }).first()).toBeVisible()
+  })
+
+  test('a pinned repository goes above a line at the top, with the keyboard still on its Pin, and stays there', async ({ page }) => {
+    const lines = () => rows(page).evaluateAll((all) => all.map((each) => getComputedStyle(each, '::before').height).filter((height) => height === '1px').length)
+    expect(await lines()).toBe(0)
+    await row(page, 'storefront-web').focus()
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Enter')
+    await expectOrder(page, 'storefront-web', 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api')
+    await expect(rows(page).getByRole('button', { name: 'Unpin storefront-web' })).toBeFocused()
+    expect(await lines()).toBe(1)
+
+    await page.reload()
+    await expectOrder(page, 'storefront-web', 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api')
+    await rows(page).first().hover()
+    await rows(page).getByRole('button', { name: 'Unpin storefront-web' }).click()
+    await expectOrder(page, 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web')
+    expect(await lines()).toBe(0)
+  })
+})
+
 test.describe('moving through the repositories and the branches with the keyboard', () => {
   const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
   const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })
   const removeOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Remove ${name} from the list` })
+  const pinOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Pin ${name}`, exact: true })
   const localBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Local branches' })
   const remoteBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Remote branches' })
   const branch = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true })
@@ -125,33 +177,40 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
 
     // Tapped past two repositories to a third: that one is opened.
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('ArrowDown')
+    for (const key of ['ArrowUp', 'ArrowUp', 'ArrowUp']) await page.keyboard.press(key)
     await expect(repository(page, 'build-tools')).toBeFocused()
     await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
     await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
     await expect(status(page)).toHaveText('Opened build-tools, in C:\\dev\\build-tools')
 
     await page.keyboard.press('End')
-    await expect(repository(page, 'dotfiles')).toBeFocused()
+    await expect(repository(page, 'storefront-web')).toBeFocused()
     await page.keyboard.press('Home')
+    await expect(repository(page, 'build-tools')).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
     await expect(repository(page, 'inventory-service')).toBeFocused()
     await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
     await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
   })
 
-  test('a repository’s Remove is reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
+  test('a repository’s Pin and Remove are reached with Right, and with Tab before Tab leaves the list', async ({ page }) => {
     await repository(page, 'inventory-service').focus()
     await page.keyboard.press('ArrowDown')
-    await expect(repositories(page).locator('button[tabindex="0"]')).toHaveCount(2)
+    await expect(repositories(page).locator('button[tabindex="0"]')).toHaveCount(3)
 
+    await page.keyboard.press('ArrowRight')
+    await expect(pinOf(page, 'pricing-api')).toBeFocused()
     await page.keyboard.press('ArrowRight')
     await expect(removeOf(page, 'pricing-api')).toBeFocused()
     // It is hidden until the mouse or the keyboard is on its row.
     await expect(removeOf(page, 'pricing-api')).toHaveCSS('opacity', '1')
     await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
     await expect(repository(page, 'pricing-api')).toBeFocused()
 
+    await page.keyboard.press('Tab')
+    await expect(pinOf(page, 'pricing-api')).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(removeOf(page, 'pricing-api')).toBeFocused()
     await page.keyboard.press('Tab')
@@ -174,19 +233,20 @@ test.describe('moving through the repositories and the branches with the keyboar
     await repository(page, 'inventory-service').focus()
 
     await page.keyboard.press('End')
-    await expect(repository(page, 'dotfiles')).toBeFocused()
-    await expect(repository(page, 'inventory-service')).not.toBeInViewport()
+    await expect(repository(page, 'storefront-web')).toBeFocused()
+    await expect(repository(page, 'build-tools')).not.toBeInViewport()
     await expect(heading).toBeInViewport({ ratio: 1 })
     await expect(add).toBeInViewport({ ratio: 1 })
 
     // Nothing is below the last row: the focus stays on its Remove.
     await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
     await page.keyboard.press('ArrowDown')
-    await expect(removeOf(page, 'dotfiles')).toBeFocused()
+    await expect(removeOf(page, 'storefront-web')).toBeFocused()
 
     await page.keyboard.press('Home')
-    await expect(repository(page, 'inventory-service')).toBeFocused()
-    await expect(repository(page, 'inventory-service')).toBeInViewport({ ratio: 1 })
+    await expect(repository(page, 'build-tools')).toBeFocused()
+    await expect(repository(page, 'build-tools')).toBeInViewport({ ratio: 1 })
     await expect(heading).toBeInViewport({ ratio: 1 })
   })
 

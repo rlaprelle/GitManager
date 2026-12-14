@@ -728,7 +728,7 @@ describe('useGitManager', () => {
       const gm = await loadedManager(source)
       await source.removeRepository('inventory')
       await gm.refresh()
-      expect(gm.repository.value?.name).toBe('pricing-api')
+      expect(gm.repository.value?.name).toBe('build-tools')
     })
 
     it('says so when asked (F5), and stays quiet otherwise', async () => {
@@ -900,7 +900,7 @@ describe('useGitManager', () => {
       expect(adding.status.value).toBe('storefront-web is already in the list')
     })
 
-    it('adds a new repository to the end of the list and opens it', async () => {
+    it('adds a new repository to the list and opens it', async () => {
       const source = new MockGitDataSource()
       const listRepositories = source.listRepositories.bind(source)
       source.listRepositories = async () => (await listRepositories()).filter((repo) => repo.id !== 'dotfiles')
@@ -910,7 +910,7 @@ describe('useGitManager', () => {
       })
       const adding = await loadedManager(source)
       await adding.addRepository()
-      expect(adding.repositories.value.map((repo) => repo.id).at(-1)).toBe('dotfiles')
+      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront'])
       expect(adding.repository.value?.name).toBe('dotfiles')
       expect(adding.status.value).toBe('Added dotfiles')
     })
@@ -953,10 +953,10 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Removed pricing-api from the list')
     })
 
-    it('removing the open repository opens the first one left', async () => {
+    it('removing the open repository opens the first one left in the list', async () => {
       await gm.removeRepository('inventory')
-      expect(gm.repository.value?.name).toBe('pricing-api')
-      expect(gm.commit.value?.hash).toBe('7c1d2e0')
+      expect(gm.repository.value?.name).toBe('build-tools')
+      expect(gm.commit.value?.hash).toBe(gm.commits.value[0]!.hash)
     })
 
     it('removing the last repository leaves nothing open', async () => {

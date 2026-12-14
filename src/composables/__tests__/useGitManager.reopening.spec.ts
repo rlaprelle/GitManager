@@ -66,28 +66,92 @@ describe('opening the app again', () => {
       const list = source.listRepositories.bind(source)
       source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'pricing')
     })
-    expect(reopened.repository.value?.name).toBe('inventory-service')
+    expect(reopened.repository.value?.name).toBe('build-tools')
   })
 
   it('opens the first one that can be read when the folder of the one that was open has gone', async () => {
     const { gm, storage } = await start()
     await gm.selectRepository('storefront')
-    const { gm: reopened } = await start(storage, withoutFolders('storefront', 'inventory'))
-    expect(reopened.repository.value?.name).toBe('pricing-api')
+    const { gm: reopened } = await start(storage, withoutFolders('storefront', 'buildtools'))
+    expect(reopened.repository.value?.name).toBe('dotfiles')
   })
 
-  it('opens the first one when none can be read', async () => {
+  it('opens the first one shown when none can be read', async () => {
     const everyId = sampleRepositories.map((repo) => repo.id)
     const { gm } = await start(memoryStorage(), withoutFolders(...everyId))
-    expect(gm.repository.value?.name).toBe('inventory-service')
+    expect(gm.repository.value?.name).toBe('build-tools')
   })
 
   it('replaces the open repository, when it is removed, by the first that can be read, and forgets it', async () => {
-    const { gm, storage } = await start(memoryStorage(), withoutFolders('inventory'))
+    const { gm, storage } = await start(memoryStorage(), withoutFolders('buildtools'))
     await gm.selectRepository('storefront')
     await gm.removeRepository('storefront')
-    expect(gm.repository.value?.name).toBe('pricing-api')
-    expect((await start(storage)).gm.repository.value?.name).toBe('pricing-api')
+    expect(gm.repository.value?.name).toBe('dotfiles')
+    expect((await start(storage)).gm.repository.value?.name).toBe('dotfiles')
+  })
+})
+
+describe('the order of the list', () => {
+  const shown = (gm: ReturnType<typeof useGitManager>) => gm.shownRepositories.value.map((repo) => repo.id)
+  const BY_NAME = ['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront']
+
+  it('is by name until another is picked', async () => {
+    const { gm } = await start()
+    expect(gm.repositoryOrder.value).toBe('name')
+    expect(shown(gm)).toEqual(BY_NAME)
+  })
+
+  it('is by when each was last opened, moving nothing as repositories are opened until it is settled', async () => {
+    const { gm, storage } = await start()
+    gm.setRepositoryOrder('recent')
+    const before = ['inventory', 'buildtools', 'dotfiles', 'pricing', 'storefront']
+    expect(shown(gm)).toEqual(before)
+    await gm.selectRepository('storefront')
+    await gm.selectRepository('pricing')
+    expect(shown(gm)).toEqual(before)
+
+    gm.settleRepositoryOrder()
+    expect(shown(gm)).toEqual(['pricing', 'storefront', 'inventory', 'buildtools', 'dotfiles'])
+    await gm.selectRepository('dotfiles')
+
+    // Starting the app settles it too.
+    expect(shown((await start(storage)).gm)).toEqual(['dotfiles', 'pricing', 'storefront', 'inventory', 'buildtools'])
+  })
+
+  it('puts a repository added by itself in its place at once, while the others keep theirs', async () => {
+    const { gm } = await start(memoryStorage(), (source) => {
+      const list = source.listRepositories.bind(source)
+      source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'dotfiles')
+      source.addRepository = async () => ({ repository: (await list()).find((repo) => repo.id === 'dotfiles')!, message: 'Added dotfiles' })
+    })
+    gm.setRepositoryOrder('recent')
+    await gm.selectRepository('storefront')
+    await gm.addRepository()
+    expect(shown(gm)).toEqual(['dotfiles', 'inventory', 'buildtools', 'pricing', 'storefront'])
+  })
+
+  it('moves nothing when a repository already listed is added again', async () => {
+    const { gm } = await start(memoryStorage(), (source) => {
+      const list = source.listRepositories.bind(source)
+      source.addRepository = async () => ({ repository: (await list()).find((repo) => repo.id === 'storefront')!, message: 'Listed' })
+    })
+    gm.setRepositoryOrder('recent')
+    await gm.addRepository()
+    expect(gm.repository.value?.id).toBe('storefront')
+    expect(shown(gm)[0]).toBe('inventory')
+  })
+
+  it('keeps the pinned ones on top, at once and after a restart, and forgets a pin with its repository', async () => {
+    const { gm, storage } = await start()
+    gm.togglePinnedRepository('storefront')
+    gm.togglePinnedRepository('pricing')
+    const pinnedFirst = ['pricing', 'storefront', 'buildtools', 'dotfiles', 'inventory']
+    expect(shown(gm)).toEqual(pinnedFirst)
+    expect(shown((await start(storage)).gm)).toEqual(pinnedFirst)
+
+    gm.togglePinnedRepository('pricing')
+    await gm.removeRepository('storefront')
+    expect(gm.pinnedRepositories.value).toEqual([])
   })
 })
 

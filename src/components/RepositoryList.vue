@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { nextTick, onMounted, watch } from 'vue'
+import { nextTick, onBeforeUpdate, onMounted, onUpdated, watch } from 'vue'
 import type { Repository } from '@/types/git'
 import { useListKeys } from '@/composables/useListKeys'
-import type { RepositoryView } from '@/lib/repositoryList'
+import type { RepositoryOrder, RepositoryView } from '@/lib/repositoryList'
 import GmIcon from './GmIcon.vue'
 import RepositoryListMenu from './RepositoryListMenu.vue'
 import RepositoryRow from './RepositoryRow.vue'
 
 const props = withDefaults(
   defineProps<{
+    /** In the order to show them: the pinned ones first. */
     repositories: Repository[]
     selectedId: string | undefined
     /** False hides Clone (a host that can't clone). */
     canClone?: boolean
     view?: RepositoryView
+    order?: RepositoryOrder
+    /** The ids of the pinned ones. */
+    pinned?: readonly string[]
   }>(),
-  { canClone: true, view: 'compact' },
+  { canClone: true, view: 'compact', order: 'name', pinned: () => [] },
 )
 
 const emit = defineEmits<{
@@ -27,6 +31,8 @@ const emit = defineEmits<{
   clone: []
   remove: [id: string]
   view: [view: RepositoryView]
+  order: [order: RepositoryOrder]
+  togglePin: [id: string]
 }>()
 
 /**
@@ -40,15 +46,42 @@ const { onKeydown, scroller, tabindexOf, onFocusin, onFocusout } = useListKeys({
   move: (index) => emit('move', props.repositories[index]!.id),
 })
 
-/** Brings the open repository's row into sight; a list in which it is in sight already doesn't move. */
-async function showSelected(): Promise<void> {
+/** Brings a repository's row into sight, once it is drawn; a list in which it is in sight already doesn't move. */
+async function show(id: string | undefined): Promise<void> {
   await nextTick()
-  scroller.value?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest' })
+  const row = scroller.value?.querySelectorAll('[data-list-row]')[props.repositories.findIndex((repo) => repo.id === id)]
+  row?.scrollIntoView?.({ block: 'nearest' })
 }
 
-// Not for a refresh, which comes with every return to the window: the user may have scrolled away on purpose.
-onMounted(showSelected)
-watch(() => [props.selectedId, props.view], showSelected)
+// Not for a refresh, or an order settled as the user leaves the window: they may have scrolled away on purpose.
+onMounted(() => show(props.selectedId))
+watch(() => [props.selectedId, props.view, props.order], () => show(props.selectedId))
+
+function togglePin(id: string): void {
+  emit('togglePin', id)
+  void show(id)
+}
+
+// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. Losing it
+// can update the list again before `onUpdated` runs, so the button is forgotten only there, not when nothing has the focus.
+let focusedBefore: HTMLElement | null = null
+onBeforeUpdate(() => {
+  const focused = document.activeElement
+  if (focused instanceof HTMLElement && scroller.value?.contains(focused)) focusedBefore = focused
+})
+onUpdated(() => {
+  // Only a focus that went nowhere: one that has gone to something else, such as a dialog, is wanted there.
+  if (focusedBefore?.isConnected && document.activeElement === document.body) focusedBefore.focus({ preventScroll: true })
+  focusedBefore = null
+})
+
+/** A thin line above the first repository that isn't pinned, when others are. It belongs to the row: a grid holds only rows. */
+function startsUnpinned(index: number): boolean {
+  const isPinned = (at: number) => props.pinned.includes(props.repositories[at]!.id)
+  return index > 0 && isPinned(index - 1) && !isPinned(index)
+}
+const LINE_ABOVE =
+  "mt-3 before:absolute before:inset-x-2.5 before:-top-[6px] before:h-px before:bg-gm-line-strong before:content-['']"
 
 const headerButton =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover'
@@ -60,7 +93,7 @@ const headerButton =
     <div class="flex flex-none items-center justify-between px-4 pb-2">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
       <div class="flex items-center gap-0.5">
-        <RepositoryListMenu :view="view" @view="$emit('view', $event)" />
+        <RepositoryListMenu :view="view" :order="order" @view="$emit('view', $event)" @order="$emit('order', $event)" />
         <button
           v-if="canClone"
           type="button"
@@ -97,9 +130,12 @@ const headerButton =
           :key="repo.id"
           :repository="repo"
           :selected="repo.id === selectedId"
+          :pinned="pinned.includes(repo.id)"
           :view="view"
+          :class="startsUnpinned(index) && LINE_ABOVE"
           :tabindex="tabindexOf(index)"
           @select="$emit('select', repo.id)"
+          @toggle-pin="togglePin(repo.id)"
           @remove="$emit('remove', repo.id)"
         />
       </div>

@@ -30,7 +30,7 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
-import { lastOpenedId, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
+import { arrange, lastOpenedId, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -226,6 +226,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   const repository = computed<Repository | undefined>(
     () => repositories.value.find((r) => r.id === selectedRepoId.value),
+  )
+
+  /** The repositories in the order the list shows them. */
+  const shownRepositories = computed(() =>
+    arrange(repositories.value, { ...listMemory.record.value, openedAt: listMemory.settledOpenedAt.value }),
   )
 
   const branches = computed(() => branchesLoad.value.value)
@@ -1190,7 +1195,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   async function listAdded(added: Repository[]): Promise<void> {
     for (const repo of added) list(repo)
-    if (!repository.value && added[0]) await openRepository(repositoryWithId(added[0].id)!)
+    if (!repository.value) await openRepositoryOrClose()
   }
 
   // ---- cloning ----
@@ -1261,7 +1266,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** Puts a repository the source just added on the list (once) and opens it. */
   async function listAndOpen(added: Repository): Promise<void> {
+    const isNew = !repositoryWithId(added.id)
     list(added)
+    if (isNew) listMemory.addedToOpen(added.id)
     await openRepository(repositoryWithId(added.id)!)
   }
 
@@ -1289,7 +1296,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** Opens the repository wanted, or the one to open in its place (`repositoryToOpen`), or shows none when the list is empty. */
   async function openRepositoryOrClose(wantedId?: string): Promise<void> {
-    const repo = repositoryToOpen(repositories.value, wantedId)
+    const repo = repositoryToOpen(shownRepositories.value, wantedId)
     if (repo) await openRepository(repo)
     else closeRepository()
   }
@@ -1755,8 +1762,14 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     untickAllFound: adding.untickAllFound,
     addTickedRepositories: adding.addTicked,
     closeFolderSearch: adding.closeFolderSearch,
+    shownRepositories,
     repositoryView: computed(() => listMemory.record.value.view),
+    repositoryOrder: computed(() => listMemory.record.value.order),
+    pinnedRepositories: computed(() => listMemory.record.value.pinned),
     setRepositoryView: listMemory.setView,
+    setRepositoryOrder: listMemory.setOrder,
+    togglePinnedRepository: listMemory.togglePin,
+    settleRepositoryOrder: listMemory.settleOrder,
     removeRepository,
     newBranchDialogOpen,
     newBranchError,

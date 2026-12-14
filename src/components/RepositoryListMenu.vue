@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
-import type { RepositoryView } from '@/lib/repositoryList'
+import type { RepositoryOrder, RepositoryView } from '@/lib/repositoryList'
 import GmIcon from './GmIcon.vue'
 
-const props = defineProps<{ view: RepositoryView }>()
-const emit = defineEmits<{ view: [view: RepositoryView] }>()
+const props = defineProps<{ order: RepositoryOrder; view: RepositoryView }>()
+const emit = defineEmits<{ order: [order: RepositoryOrder]; view: [view: RepositoryView] }>()
 
 interface Choice {
   label: string
@@ -14,10 +14,18 @@ interface Choice {
 
 const groups = computed<{ label: string; choices: Choice[] }[]>(() => [
   {
+    label: 'Sort by',
+    choices: [orderChoice('Name', 'name'), orderChoice('Recently opened', 'recent')],
+  },
+  {
     label: 'View',
     choices: [viewChoice('Compact', 'compact'), viewChoice('Detailed', 'detailed')],
   },
 ])
+
+function orderChoice(label: string, order: RepositoryOrder): Choice {
+  return { label, chosen: props.order === order, choose: () => emit('order', order) }
+}
 
 function viewChoice(label: string, view: RepositoryView): Choice {
   return { label, chosen: props.view === view, choose: () => emit('view', view) }

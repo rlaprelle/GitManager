@@ -16,8 +16,8 @@ const WEB: Repository = {
 }
 const GONE: Repository = { ...WEB, currentBranch: null, changedFileCount: 0, stashCount: 0, problem: 'Folder not found' }
 
-function mountRow(repository: Repository = WEB, view: RepositoryView = 'compact') {
-  return mount(RepositoryRow, { props: { repository, view, selected: false, tabindex: 0 } })
+function mountRow(repository: Repository = WEB, view: RepositoryView = 'compact', pinned = false) {
+  return mount(RepositoryRow, { props: { repository, view, pinned, selected: false, tabindex: 0 } })
 }
 
 const own = (row: ReturnType<typeof mountRow>) => row.get('button[aria-pressed]')
@@ -51,6 +51,15 @@ describe('RepositoryRow', () => {
     expect(remove(row).classes()).toContain('opacity-100')
     expect(remove(row).classes()).not.toContain('opacity-0')
     expect(remove(mountRow()).classes()).toContain('opacity-0')
+  })
+
+  it('has a button that pins the repository, or unpins one that is pinned', async () => {
+    const row = mountRow()
+    await row.get('button[aria-label="Pin storefront-web"]').trigger('click')
+    expect(row.emitted('togglePin')).toHaveLength(1)
+    const pinned = mountRow(WEB, 'compact', true)
+    await pinned.get('button[aria-label="Unpin storefront-web"]').trigger('click')
+    expect(pinned.emitted('togglePin')).toHaveLength(1)
   })
 
   it('emits select and remove, each from its own button', async () => {

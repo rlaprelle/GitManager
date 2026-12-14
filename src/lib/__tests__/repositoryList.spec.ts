@@ -3,6 +3,7 @@ import type { Repository } from '@/types/git'
 import {
   type ListRecord,
   NO_LIST_RECORD,
+  arrange,
   lastOpenedId,
   parseListRecord,
   repositoryDetails,
@@ -10,6 +11,7 @@ import {
   repositoryRowName,
   repositoryToOpen,
   withOpened,
+  withPinToggled,
   withoutRepository,
 } from '../repositoryList'
 
@@ -19,7 +21,7 @@ function repository(id: string, more: Partial<Repository> = {}): Repository {
 
 describe('parseListRecord', () => {
   it('reads back what was saved', () => {
-    const record: ListRecord = { ...withOpened(withOpened(NO_LIST_RECORD, 'a', 100), 'b', 200), view: 'detailed' }
+    const record: ListRecord = { ...withOpened(withOpened(NO_LIST_RECORD, 'a', 100), 'b', 200), view: 'detailed', order: 'recent', pinned: ['b', 'a'] }
     expect(parseListRecord(JSON.stringify(record))).toEqual(record)
   })
 
@@ -31,12 +33,47 @@ describe('parseListRecord', () => {
     ['another version’s openedAt', '{"openedAt":"yesterday"}'],
     ['an openedAt that is a list', '{"openedAt":[5]}'],
     ['a view it doesn’t know', '{"view":"tiles"}'],
+    ['an order it doesn’t know', '{"order":"size"}'],
+    ['pins that aren’t a list', '{"pinned":"a"}'],
   ])('answers the defaults for %s', (_what, text) => {
     expect(parseListRecord(text)).toEqual(NO_LIST_RECORD)
   })
 
   it('keeps the times it can read when one of them is damaged', () => {
     expect(parseListRecord('{"openedAt":{"a":100,"b":"soon","c":null}}').openedAt).toEqual({ a: 100 })
+    expect(parseListRecord('{"pinned":["a",5,null]}').pinned).toEqual(['a'])
+  })
+})
+
+describe('pinning', () => {
+  it('pins a repository, and unpins one that is pinned', () => {
+    const pinned = withPinToggled(withPinToggled(NO_LIST_RECORD, 'a'), 'b')
+    expect(pinned.pinned).toEqual(['a', 'b'])
+    expect(withPinToggled(pinned, 'a').pinned).toEqual(['b'])
+  })
+
+  it('is forgotten with the repository', () => {
+    expect(withoutRepository(withPinToggled(NO_LIST_RECORD, 'a'), 'a').pinned).toEqual([])
+  })
+})
+
+describe('arrange', () => {
+  const ids = (repositories: Repository[]) => repositories.map((repo) => repo.id)
+  const named = (id: string, name: string, folder = 'dev') => repository(id, { name, path: `C:\\${folder}\\${name}` })
+  const list = [named('1', 'web'), named('2', 'API-10'), named('3', 'api-2'), named('4', 'web', 'archive')]
+
+  it('sorts by name, whatever the capitals, numbers by their size, and the same name by folder', () => {
+    expect(ids(arrange(list, NO_LIST_RECORD))).toEqual(['3', '2', '4', '1'])
+    expect(ids(list)).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('sorts by the one opened last, then by name those that never were', () => {
+    expect(ids(arrange(list, { order: 'recent', pinned: [], openedAt: { 1: 100, 2: 300 } }))).toEqual(['2', '1', '3', '4'])
+  })
+
+  it('puts the pinned ones first, in the same order, and passes over one that isn’t listed', () => {
+    expect(ids(arrange(list, { order: 'name', pinned: ['1', 'gone', '2'], openedAt: {} }))).toEqual(['2', '1', '3', '4'])
+    expect(ids(arrange(list, { order: 'recent', pinned: ['1', '4'], openedAt: { 3: 5, 4: 9 } }))).toEqual(['4', '1', '3', '2'])
   })
 })
 

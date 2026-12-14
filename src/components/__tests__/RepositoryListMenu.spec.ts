@@ -9,7 +9,7 @@ describe('RepositoryListMenu', () => {
 
   /** In the document, where focus is real. */
   function mountMenu() {
-    return mount(RepositoryListMenu, { props: { view: 'compact' }, attachTo: document.body })
+    return mount(RepositoryListMenu, { props: { order: 'name', view: 'compact' }, attachTo: document.body })
   }
   type Menu = ReturnType<typeof mountMenu>
 
@@ -37,16 +37,28 @@ describe('RepositoryListMenu', () => {
       ['Compact', 'true'],
       ['Detailed', 'false'],
     ])
-    expect(focused()).toBe('Compact')
+    const order = wrapper.get('[role="group"][aria-label="Sort by"]').findAll('[role="menuitemradio"]')
+    expect(order.map((item) => [item.text(), item.attributes('aria-checked')])).toEqual([
+      ['Name', 'true'],
+      ['Recently opened', 'false'],
+    ])
+    expect(focused()).toBe('Name')
   })
 
   it('makes a choice, closes, and gives the focus back to its button', async () => {
     const wrapper = await opened()
     await key(wrapper, 'ArrowDown')
     await wrapper.get('[role="menu"] :focus').trigger('click')
-    expect(wrapper.emitted('view')).toEqual([['detailed']])
+    expect(wrapper.emitted('order')).toEqual([['recent']])
     expect(isOpen(wrapper)).toBe(false)
     expect(document.activeElement).toBe(button(wrapper).element)
+  })
+
+  it('makes a choice of view with a click', async () => {
+    const wrapper = await opened()
+    await wrapper.findAll('[role="menuitemradio"]').at(-1)!.trigger('click')
+    expect(wrapper.emitted('view')).toEqual([['detailed']])
+    expect(wrapper.emitted('order')).toBeUndefined()
   })
 
   it('goes round its choices with the arrow keys, and to its ends with Home and End', async () => {
@@ -56,13 +68,13 @@ describe('RepositoryListMenu', () => {
       await key(wrapper, name)
       visited.push(focused())
     }
-    expect(visited).toEqual(['Detailed', 'Compact', 'Detailed', 'Compact'])
+    expect(visited).toEqual(['Detailed', 'Name', 'Detailed', 'Name'])
     await key(wrapper, 'x')
-    expect(focused()).toBe('Compact')
+    expect(focused()).toBe('Name')
   })
 
   it('opens from the keyboard at its first choice with Down, and at its last with Up', async () => {
-    for (const [name, choice] of [['ArrowDown', 'Compact'], ['ArrowUp', 'Detailed']] as const) {
+    for (const [name, choice] of [['ArrowDown', 'Name'], ['ArrowUp', 'Detailed']] as const) {
       const wrapper = mountMenu()
       await button(wrapper).trigger('keydown', { key: name })
       await wrapper.vm.$nextTick()

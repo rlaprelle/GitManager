@@ -8,6 +8,7 @@ import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
+import { byName } from '@/lib/repositoryList'
 import { discardQuestion, discardRunQuestion } from '@/lib/discard'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
@@ -149,6 +150,12 @@ const {
   closeFolderSearch,
   repositoryView,
   setRepositoryView,
+  shownRepositories,
+  repositoryOrder,
+  setRepositoryOrder,
+  settleRepositoryOrder,
+  pinnedRepositories,
+  togglePinnedRepository,
   cloneDialogOpen,
   cloneFolder,
   cloneProgress,
@@ -319,7 +326,7 @@ const compareView = computed(() => ({
   rightSide: rightSide.value,
   leftBranches: leftBranches.value,
   rightBranches: rightBranches.value,
-  repositories: repositories.value.filter((repo) => repo.problem === null).map(({ id, name }) => ({ id, name })),
+  repositories: repositories.value.filter((repo) => repo.problem === null).sort(byName).map(({ id, name }) => ({ id, name })),
   openRepoId: repository.value?.id ?? '',
   canChooseFiles: props.canChooseFiles,
 }))
@@ -362,11 +369,14 @@ function refreshOnF5(event: KeyboardEvent): void {
 onMounted(() => {
   void load()
   window.addEventListener('focus', refreshOnFocus)
+  // The list's order is brought up to date while nobody is about to click a row in it.
+  window.addEventListener('blur', settleRepositoryOrder)
   window.addEventListener('keydown', refreshOnF5)
 })
 
 onUnmounted(() => {
   window.removeEventListener('focus', refreshOnFocus)
+  window.removeEventListener('blur', settleRepositoryOrder)
   window.removeEventListener('keydown', refreshOnF5)
 })
 </script>
@@ -430,7 +440,7 @@ onUnmounted(() => {
         >
           <RepositoryList
             :class="paneSizes.repositories !== null && sizedRepositories"
-            :repositories="repositories"
+            :repositories="shownRepositories"
             :selected-id="repository.id"
             :can-clone="canClone"
             @select="selectRepository"
@@ -439,7 +449,11 @@ onUnmounted(() => {
             @clone="openCloneDialog"
             :view="repositoryView"
             @remove="removeRepository"
+            :order="repositoryOrder"
+            :pinned="pinnedRepositories"
             @view="setRepositoryView"
+            @order="setRepositoryOrder"
+            @toggle-pin="togglePinnedRepository"
           />
           <PaneDivider
             orientation="horizontal"

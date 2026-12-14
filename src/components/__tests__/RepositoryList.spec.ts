@@ -110,7 +110,7 @@ describe('RepositoryList in sight', () => {
   function recordScrolling(): string[] {
     const shown: string[] = []
     Element.prototype.scrollIntoView = function (this: Element) {
-      shown.push(this.getAttribute('aria-label')!.split(' ')[0]!)
+      shown.push(this.querySelector('[aria-pressed]')!.getAttribute('aria-label')!.split(' ')[0]!)
     }
     return shown
   }
@@ -123,13 +123,24 @@ describe('RepositoryList in sight', () => {
     await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api']))
     await wrapper.setProps({ view: 'compact' })
     await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api', 'pricing-api']))
+    await wrapper.setProps({ order: 'recent' })
+    await vi.waitFor(() => expect(shown).toHaveLength(4))
   })
 
-  it('stays where the user scrolled it when a refresh reads the repositories again', async () => {
+  it('shows the row that was pinned, not the open one', async () => {
     const shown = recordScrolling()
     const wrapper = mountList('dotfiles')
     await vi.waitFor(() => expect(shown).toHaveLength(1))
-    await wrapper.setProps({ repositories: listed.map((repo) => ({ ...repo })) })
+    await wrapper.get('button[aria-label="Pin storefront-web"]').trigger('click')
+    expect(wrapper.emitted('togglePin')).toEqual([['storefront']])
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'storefront-web']))
+  })
+
+  it('stays where the user scrolled it when a refresh reads the repositories again, or the order is settled', async () => {
+    const shown = recordScrolling()
+    const wrapper = mountList('dotfiles')
+    await vi.waitFor(() => expect(shown).toHaveLength(1))
+    await wrapper.setProps({ repositories: listed.map((repo) => ({ ...repo })).reverse() })
     await wrapper.vm.$nextTick()
     await wrapper.vm.$nextTick()
     expect(shown).toHaveLength(1)
@@ -143,6 +154,19 @@ describe('RepositoryList view', () => {
     await wrapper.get('button[aria-label="List options"]').trigger('click')
     await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
     expect(wrapper.emitted('view')).toEqual([['detailed']])
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Recently opened')!.trigger('click')
+    expect(wrapper.emitted('order')).toEqual([['recent']])
+  })
+
+  it('draws a line between the pinned repositories and the rest, only when there are both', () => {
+    const lines = (pinned: string[]) =>
+      mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', pinned } })
+        .findAll('[role="row"]')
+        .map((row) => row.classes().some((name) => name.startsWith('before:')))
+    expect(lines(['inventory', 'pricing'])).toEqual([false, false, true, false, false])
+    expect(lines([])).not.toContain(true)
+    expect(lines(listed.map((repo) => repo.id))).not.toContain(true)
   })
 })
 
@@ -162,11 +186,11 @@ describe('RepositoryList with the keyboard', () => {
   const tabStops = (wrapper: ReturnType<typeof mountList>) =>
     wrapper.findAll('[role="grid"] button[tabindex="0"]').map((button) => {
       const label = button.attributes('aria-label')!
-      return label.startsWith('Remove') ? label : 'row'
+      return /^(Pin|Remove) /.test(label) ? label : 'row'
     })
   const focusedLabel = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent
 
-  it('is a grid: a row for each repository, with its own button and Remove as its cells', () => {
+  it('is a grid: a row for each repository, with its own button, Pin and Remove as its cells', () => {
     const wrapper = mountList()
     const grid = wrapper.get('[role="grid"]')
     expect(grid.attributes('aria-label')).toBe('Repositories')
@@ -174,8 +198,8 @@ describe('RepositoryList with the keyboard', () => {
     expect(gridRows).toHaveLength(5)
     for (const row of gridRows) {
       const cells = row.findAll('[role="gridcell"]')
-      expect(cells).toHaveLength(2)
-      expect(cells.map((cell) => cell.findAll('button')).map((buttons) => buttons.length)).toEqual([1, 1])
+      expect(cells).toHaveLength(3)
+      expect(cells.map((cell) => cell.findAll('button')).map((buttons) => buttons.length)).toEqual([1, 1, 1])
     }
   })
 
@@ -183,8 +207,8 @@ describe('RepositoryList with the keyboard', () => {
     expect(mountList('inventory', []).find('[role="grid"]').exists()).toBe(false)
   })
 
-  it('is one Tab stop and its row’s Remove: the selected repository’s', () => {
-    expect(tabStops(mountList('pricing'))).toEqual(['row', 'Remove pricing-api from the list'])
+  it('is one Tab stop and its row’s Pin and Remove: the selected repository’s', () => {
+    expect(tabStops(mountList('pricing'))).toEqual(['row', 'Pin pricing-api', 'Remove pricing-api from the list'])
   })
 
   it('moves between repositories with the arrow keys, asking for each to be opened when the keys stop', async () => {
@@ -201,12 +225,15 @@ describe('RepositoryList with the keyboard', () => {
     expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
   })
 
-  it('goes from a repository to its Remove with Right, and back with Left', async () => {
+  it('goes from a repository to its Pin and its Remove with Right, and back with Left', async () => {
     const wrapper = mountInDocument()
     rows(wrapper)[0]!.element.focus()
     await rows(wrapper)[0]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedLabel()).toBe('Pin inventory-service')
+    await wrapper.get(':focus').trigger('keydown', { key: 'ArrowRight' })
     expect(focusedLabel()).toBe('Remove inventory-service from the list')
     await removeOf(wrapper, 'inventory-service').trigger('keydown', { key: 'ArrowLeft' })
+    await wrapper.get(':focus').trigger('keydown', { key: 'ArrowLeft' })
     expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
     expect(wrapper.emitted('move')).toBeUndefined()
   })
@@ -218,14 +245,25 @@ describe('RepositoryList with the keyboard', () => {
     expect(wrapper.emitted('move')).toEqual([['storefront']])
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
     expect(rows(wrapper)[0]!.attributes('aria-pressed')).toBe('true')
-    expect(tabStops(wrapper)).toEqual(['row', 'Remove storefront-web from the list'])
+    expect(tabStops(wrapper)).toEqual(['row', 'Pin storefront-web', 'Remove storefront-web from the list'])
     expect(rows(wrapper)[2]!.attributes('tabindex')).toBe('0')
 
     // Once the focus is somewhere else, Tab comes back in at the open repository.
     wrapper.get<HTMLElement>('button[aria-label="Add repository"]').element.focus()
     await wrapper.vm.$nextTick()
-    expect(tabStops(wrapper)).toEqual(['row', 'Remove inventory-service from the list'])
+    expect(tabStops(wrapper)).toEqual(['row', 'Pin inventory-service', 'Remove inventory-service from the list'])
     expect(rows(wrapper)[0]!.attributes('tabindex')).toBe('0')
+  })
+
+  it('keeps the focus on the same button of a repository whose row moves', async () => {
+    const wrapper = mountInDocument()
+    const pin = wrapper.get<HTMLElement>('button[aria-label="Pin dotfiles"]').element
+    for (const order of [['dotfiles', 'inventory', 'pricing', 'storefront', 'buildtools'], ['buildtools', 'pricing', 'storefront', 'inventory', 'dotfiles']]) {
+      pin.focus()
+      await wrapper.setProps({ repositories: order.map((id) => listed.find((repo) => repo.id === id)!) })
+      expect(document.activeElement).toBe(pin)
+      expect(tabStops(wrapper)).toEqual(['row', 'Pin dotfiles', 'Remove dotfiles from the list'])
+    }
   })
 
   it('leaves Enter on a repository to its button, which is a click', async () => {
