@@ -36,6 +36,10 @@ export interface FakeWindow extends WindowLike {
   readonly options: BrowserWindowConstructorOptions
   readonly webContents: FakeWebContents
   readonly show: ReturnType<typeof vi.fn<() => void>>
+  readonly restore: ReturnType<typeof vi.fn<() => void>>
+  readonly focus: ReturnType<typeof vi.fn<() => void>>
+  /** What the window answers when asked whether the user has minimised it; a test sets it. */
+  minimized: boolean
   readonly loadURL: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>
   readonly loadFile: ReturnType<typeof vi.fn<(path: string) => Promise<void>>>
   /** Electron says the window has something to paint. */
@@ -54,6 +58,10 @@ export function fakeWindowClass() {
     private readonly listeners = new EventEmitter()
     readonly webContents = new FakeWebContents()
     readonly show = vi.fn<() => void>()
+    readonly restore = vi.fn<() => void>()
+    readonly focus = vi.fn<() => void>()
+    minimized = false
+    readonly isMinimized = () => this.minimized
     readonly loadURL = vi.fn<(url: string) => Promise<void>>(async () => {})
     readonly loadFile = vi.fn<(path: string) => Promise<void>>(async () => {})
 

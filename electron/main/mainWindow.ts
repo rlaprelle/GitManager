@@ -15,6 +15,9 @@ const MIN_HEIGHT = 640
 export interface WindowLike {
   once(event: 'ready-to-show', listener: () => void): unknown
   show(): void
+  isMinimized(): boolean
+  restore(): void
+  focus(): void
   loadURL(url: string): Promise<unknown>
   loadFile(path: string): Promise<unknown>
   webContents: WebContentsLike
@@ -81,6 +84,12 @@ export function openMainWindow<Window extends WindowLike>(BrowserWindow: WindowC
   keepNavigationInside(window)
   loadRenderer(window, settings)
   return window
+}
+
+/** Puts the window in front of the user, wherever they left it. */
+export function bringToFront(window: WindowLike): void {
+  if (window.isMinimized()) window.restore()
+  window.focus()
 }
 
 // The window only ever shows our own UI: no in-app navigation, no pop-ups.

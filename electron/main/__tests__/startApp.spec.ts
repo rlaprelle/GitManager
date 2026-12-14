@@ -32,7 +32,7 @@ afterEach(async () => {
 })
 
 /** Stands in for Electron. The test decides when it is ready, and then plays the page and the user. */
-function fakeElectron({ isPackaged = false } = {}) {
+function fakeElectron({ isPackaged = false, isFirstCopy = true } = {}) {
   const paths = { appData: join(root, 'appData'), userData: join(root, 'installed-app-data') }
   const appEvents = new EventEmitter()
   let finishStarting!: () => void
@@ -48,7 +48,8 @@ function fakeElectron({ isPackaged = false } = {}) {
     setAppUserModelId: vi.fn<(id: string) => void>(),
     getVersion: () => '9.8.7',
     whenReady: () => ready,
-    on: (event: 'window-all-closed', listener: () => void) => appEvents.on(event, listener),
+    on: (event: 'window-all-closed' | 'second-instance', listener: () => void) => appEvents.on(event, listener),
+    requestSingleInstanceLock: vi.fn(() => isFirstCopy),
     quit: vi.fn<() => void>(),
   } satisfies AppLike
   const handlers = new Map<string, Handler>()
@@ -74,6 +75,8 @@ function fakeElectron({ isPackaged = false } = {}) {
     /** The page calls main, as the preload script would. */
     invoke: (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args),
     closeLastWindow: () => appEvents.emit('window-all-closed'),
+    /** Another copy of the app was started, and found this one running. */
+    startAnotherCopy: () => appEvents.emit('second-instance'),
   }
 }
 
@@ -255,6 +258,66 @@ describe('startApp, once Electron is ready', () => {
     updater.emit('update-downloaded', { version: '9.9.0' })
     expect(window!.webContents.send).toHaveBeenCalledWith(IpcEvent.UpdateReady, '9.9.0')
     expect(await fake.invoke(IpcChannel.GetReadyUpdate)).toEqual({ ok: true, value: '9.9.0' })
+  })
+})
+
+describe('startApp, when a copy of the app is already running', () => {
+  it('asks which copy it is once its data folder is set: the folder is what two copies would share', () => {
+    const fake = fakeElectron()
+    let folderWhenAsked = ''
+    fake.electron.app.requestSingleInstanceLock.mockImplementation(() => {
+      folderWhenAsked = fake.dataFolder()
+      return true
+    })
+    start(fake)
+    expect(folderWhenAsked).toBe(join(root, 'appData', 'git-manager-dev'))
+  })
+
+  it('quits, opening no window, answering no call and looking for no update', async () => {
+    const fake = fakeElectron({ isPackaged: true, isFirstCopy: false })
+    const { autoUpdater } = await startAndBecomeReady(fake)
+    expect(fake.electron.app.quit).toHaveBeenCalledTimes(1)
+    expect(fake.electron.BrowserWindow.getAllWindows()).toEqual([])
+    expect(fake.handlers.size).toBe(0)
+    expect(autoUpdater).not.toHaveBeenCalled()
+  })
+
+  it('brings the running copy’s window to the front, opening no other', async () => {
+    const fake = fakeElectron()
+    await startAndBecomeReady(fake)
+    const [window] = fake.electron.BrowserWindow.getAllWindows()
+    window!.becomeReadyToShow()
+    fake.startAnotherCopy()
+    expect(window!.focus).toHaveBeenCalledTimes(1)
+    expect(window!.restore).not.toHaveBeenCalled()
+    expect(fake.electron.BrowserWindow.getAllWindows()).toHaveLength(1)
+  })
+
+  it('restores the running copy’s window first when it was minimised', async () => {
+    const fake = fakeElectron()
+    await startAndBecomeReady(fake)
+    const [window] = fake.electron.BrowserWindow.getAllWindows()
+    window!.minimized = true
+    fake.startAnotherCopy()
+    expect(window!.restore).toHaveBeenCalledTimes(1)
+    expect(window!.focus).toHaveBeenCalledTimes(1)
+    expect(window!.restore.mock.invocationCallOrder[0]).toBeLessThan(window!.focus.mock.invocationCallOrder[0]!)
+  })
+
+  it('leaves a window that is never shown off screen', async () => {
+    const fake = fakeElectron()
+    await startAndBecomeReady(fake, { GIT_MANAGER_HIDDEN_WINDOW: '1' })
+    const [window] = fake.electron.BrowserWindow.getAllWindows()
+    window!.minimized = true
+    fake.startAnotherCopy()
+    expect(window!.restore).not.toHaveBeenCalled()
+    expect(window!.focus).not.toHaveBeenCalled()
+  })
+
+  it('has nothing to bring to the front before its own window is open', () => {
+    const fake = fakeElectron()
+    start(fake)
+    expect(() => fake.startAnotherCopy()).not.toThrow()
   })
 })
 

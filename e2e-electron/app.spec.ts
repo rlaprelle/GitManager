@@ -23,6 +23,7 @@ import {
   packageVersion,
   savedRepositoryPaths,
   sidebar,
+  startAnotherCopy,
   status,
   useDesktopApp,
   userData,
@@ -49,6 +50,19 @@ test.describe('with git installed', () => {
     await expect(window.getByTestId('uncommitted-row')).toHaveAttribute('aria-selected', 'true')
     await expect(diffViewer()).toContainText('+Uncommitted.')
     await expect(window.getByRole('option', { name: /Describe the sample/ })).toBeVisible()
+  })
+
+  test('started again while it runs, the new copy ends by itself and the running one hears of it', async () => {
+    // Whether the window then comes to the front is startApp.spec's: this suite never shows one.
+    await app!.evaluate(({ app: running }) => {
+      const heard = globalThis as { copiesStarted?: number }
+      heard.copiesStarted = 0
+      running.on('second-instance', () => heard.copiesStarted!++)
+    })
+    expect(await startAnotherCopy()).toBe(0)
+    expect(await app!.evaluate(() => (globalThis as { copiesStarted?: number }).copiesStarted)).toBe(1)
+    expect(app!.windows()).toHaveLength(1)
+    await expect(window.getByTestId('header-repo')).toHaveText('sample')
   })
 
   test('offers Checkout on another branch, and Fetch, Pull and Push', async () => {

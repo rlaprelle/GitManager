@@ -63,6 +63,7 @@ Download the installer from this repository's [Releases](https://github.com/rlap
 
 - **The installer is unsigned.** Windows SmartScreen warns about a downloaded copy ("Windows protected your PC" → **More info** → **Run anyway**).
 - **Updates itself.** The installed app checks this repository's [Releases](https://github.com/rlaprelle/GitManager/releases) when it starts and every 4 hours, downloads a newer version in the background, and offers **Restart now** in the status bar. An update you don't restart for installs when you quit. Development runs never check.
+- **One window.** Starting the app while it is already running brings its window to the front, so the taskbar, a shortcut and the Start menu all lead to the same one.
 - **Works offline.** Fonts (Inter and JetBrains Mono) ship with the app, and a Content-Security-Policy lets the page load only its own files. The installer includes the fonts' licences in `resources\licenses`.
 
 ## Your repositories

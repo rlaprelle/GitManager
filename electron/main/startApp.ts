@@ -3,7 +3,7 @@ import { IpcEvent } from '../shared/channels'
 import { GitCliDataSource } from './git/GitCliDataSource'
 import { checkGit } from './git/gitVersion'
 import { type IpcRegistrar, registerIpcHandlers } from './ipc'
-import { type MainWindowFiles, type WindowClass, type WindowLike, openMainWindow } from './mainWindow'
+import { type MainWindowFiles, type WindowClass, type WindowLike, bringToFront, openMainWindow } from './mainWindow'
 import { type OpenDialog, nativePickers } from './pickers'
 import { RepositoryStore } from './repositoryStore'
 import { runModeOf } from './runMode'
@@ -24,7 +24,9 @@ export interface AppLike {
   setAppUserModelId(id: string): void
   getVersion(): string
   whenReady(): Promise<unknown>
-  on(event: 'window-all-closed', listener: () => void): unknown
+  /** True for the first copy running on this data folder; every later one gets false, and the first hears 'second-instance'. */
+  requestSingleInstanceLock(): boolean
+  on(event: 'window-all-closed' | 'second-instance', listener: () => void): unknown
   quit(): void
 }
 
@@ -48,13 +50,25 @@ export interface StartOptions {
 
 /**
  * Starts the desktop app: settles what kind of run this is, and once Electron is ready, connects
- * the window's IPC calls to git and opens the window.
+ * the window's IPC calls to git and opens the window. A copy started while another runs on the same
+ * data folder quits instead, and the running one comes to the front: two would overwrite each
+ * other's list and drafts.
  */
 export function startApp<Window extends WindowLike>(electron: ElectronLike<Window>, options: StartOptions): void {
   const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = electron
   const mode = runModeOf(app.isPackaged, options.env, app.getPath('appData'))
 
+  // First, as the lock belongs to the data folder: an unpackaged run and the installed app run side by side.
   if (mode.userDataFolder !== null) app.setPath('userData', mode.userDataFolder)
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+    return
+  }
+  app.on('second-instance', () => {
+    const [window] = BrowserWindow.getAllWindows()
+    if (window && mode.windowShown) bringToFront(window)
+  })
+
   app.setAppUserModelId(APP_USER_MODEL_ID)
   // Before 'ready', or Electron builds the default menu first.
   if (!mode.developerTools) Menu.setApplicationMenu(null)

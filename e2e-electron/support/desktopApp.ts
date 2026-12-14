@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type ElectronApplication, type Page, _electron as electron, test } from '@playwright/test'
@@ -68,14 +70,32 @@ export async function relaunch(): Promise<void> {
 }
 
 async function start(env: Record<string, string> = {}): Promise<void> {
-  await open({
-    ...process.env,
+  await open(environment(env))
+}
+
+/** What the app is started with: this test's data folder, and git without the developer's settings. */
+function environment(env: Record<string, string>): Record<string, string> {
+  return {
+    ...(process.env as Record<string, string>),
     GIT_MANAGER_USER_DATA: userData,
     // The app runs git with the user's config; an empty one keeps the developer's hooks and
     // settings out of what the tests see.
     GIT_CONFIG_GLOBAL: join(fixtures.root, 'empty.gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     ...env,
+  }
+}
+
+/**
+ * Starts the app a second time on the same data folder, as its shortcut would while it runs. Playwright
+ * doesn't drive this copy: it should end by itself, and this resolves with its exit code when it has.
+ */
+export async function startAnotherCopy(): Promise<number | null> {
+  // Outside Electron, the package's export is the path of its program.
+  const electronProgram = createRequire(import.meta.url)('electron') as unknown as string
+  const env = { ...environment({}), GIT_MANAGER_HIDDEN_WINDOW: '1' }
+  return new Promise((resolve) => {
+    const copy = execFile(electronProgram, [`--user-data-dir=${userData}`, '.'], { env, timeout: 20_000 }, () => resolve(copy.exitCode))
   })
 }
 
