@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -21,6 +21,7 @@ import {
   folderPickerChooses,
   launch,
   pressEscapeRepeatedly,
+  relaunch,
   savedRepositoryPaths,
   sidebar,
   status,
@@ -127,6 +128,34 @@ test('lists a repository whose folder is gone, says so, and lets the user remove
   await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toContainText('Folder not found')
   await sidebar().getByRole('button', { name: 'Remove moved-away from the list' }).click()
   await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toHaveCount(0)
+})
+
+test('opens again on the repository it was left on, and on the first that can be read once that one’s folder is gone', async () => {
+  const second = await createScratchRepository(fixtures, 'left-open')
+  const parked = join(fixtures.root, 'left-open-elsewhere')
+  await launch([
+    { id: 'gone', path: join(fixtures.root, 'never-there') },
+    { id: 'sample', path: fixtures.sample },
+    { id: 'left-open', path: second },
+  ])
+  // Asked of the window each time: relaunching makes another.
+  const openRepository = () => window.getByTestId('header-repo')
+  // The first one added has no folder, so the app starts on the one after it.
+  await expect(openRepository()).toHaveText('sample')
+  await sidebar().getByRole('button', { name: /^left-open/ }).click()
+  await expect(openRepository()).toHaveText('left-open')
+  await expect(window.getByRole('option', { name: /Start/ })).toBeVisible()
+
+  await relaunch()
+  await expect(openRepository()).toHaveText('left-open')
+  await expect(window.getByRole('option', { name: /Start/ })).toBeVisible()
+  await expect(status()).toHaveText('Ready')
+
+  await closeApp()
+  await rename(second, parked)
+  await relaunch()
+  await expect(openRepository()).toHaveText('sample')
+  await expect(sidebar().getByRole('button', { name: /^left-open/ })).toContainText('Folder not found')
 })
 
 test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {

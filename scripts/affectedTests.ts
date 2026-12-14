@@ -26,6 +26,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/NoRepositories.vue': ['repositories'],
   'src/components/CloneDialog.vue': ['repositories'],
   'src/lib/clone.ts': ['repositories'],
+  'src/lib/repositoryList.ts': ['repositories', 'diff'],
+  'src/composables/repositoryListMemory.ts': ['repositories'],
   'electron/main/git/cloneInto.ts': ['repositories'],
   'electron/main/git/processTree.ts': ['repositories'],
   'electron/main/repositoryStore.ts': ['repositories'],
@@ -76,6 +78,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/diff.ts': ['diff', 'uncommitted'],
   'src/lib/parseDiff.ts': ['diff', 'uncommitted'],
   'src/lib/largeDiff.ts': ['diff'],
+  'src/composables/diffModeMemory.ts': ['diff'],
   'electron/main/git/compareSides.ts': ['diff'],
 
   'src/components/diff/UntrackedFolder.vue': ['uncommitted'],
@@ -146,7 +149,7 @@ const WHOLE_DESKTOP_SUITE = [
   'build/',
 ]
 /** Changes that reach every suite: the shared configs and the packages. */
-const EVERYTHING = ['package.json', 'package-lock.json', 'vite.config.ts', 'vitest.config.ts', 'config/', 'tsconfig']
+const EVERYTHING = ['package.json', 'package-lock.json', 'vite.config.ts', 'vitest.config.ts', 'vitest.setup.ts', 'config/', 'tsconfig']
 /**
  * Files a unit test reads rather than imports (startApp.spec reads electron-builder.yml, ico.spec the
  * committed icon): `vitest --changed` follows imports, so a change to one runs every unit test.

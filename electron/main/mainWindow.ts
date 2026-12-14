@@ -10,6 +10,8 @@ const START_HEIGHT = 900
 // root of App.vue and GitRequired.vue, and both e2e suites, which check there's no page scroll here.
 const MIN_WIDTH = 1024
 const MIN_HEIGHT = 640
+/** What Electron keeps the window's size and place under, in the data folder: a window without a name has none kept. */
+const WINDOW_NAME = 'main'
 
 /** The parts of a BrowserWindow the app uses, so the window can be tested without Electron. */
 export interface WindowLike {
@@ -58,6 +60,10 @@ export interface MainWindowSettings extends MainWindowFiles {
 export function mainWindowOptions(settings: MainWindowSettings): BrowserWindowConstructorOptions {
   return {
     title: 'Git Manager',
+    name: WINDOW_NAME,
+    // Opens where it was closed, at the size it had, maximised if it was. One closed while minimised
+    // comes back at its normal size, and one left on a screen that has gone, on one that is there.
+    windowStatePersistence: true,
     useContentSize: true,
     width: START_WIDTH,
     height: START_HEIGHT,

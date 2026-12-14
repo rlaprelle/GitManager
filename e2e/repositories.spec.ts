@@ -24,6 +24,21 @@ test('switching repository reloads branches and history', async ({ page }) => {
   await expect(status(page)).toHaveText('Opened storefront-web')
 })
 
+test('opens again on the repository and the diff view it was left on', async ({ page }) => {
+  await sidebar(page).getByRole('button', { name: /^pricing-api/ }).click()
+  await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-api')
+  await expect(page.getByTestId('unified-diff')).toBeVisible()
+  await diffViewer(page).getByRole('button', { name: 'Simple diff' }).click()
+  await expect(page.getByTestId('unified-diff')).toBeHidden()
+
+  await page.reload()
+  await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-api')
+  await expect(sidebar(page).getByRole('button', { name: /^pricing-api/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('5 commits · all branches')).toBeVisible()
+  await expect(page.getByTestId('unified-diff')).toBeHidden()
+  await expect(status(page)).toHaveText('Ready')
+})
+
 test.describe('moving through the repositories and the branches with the keyboard', () => {
   const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
   const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })

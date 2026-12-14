@@ -21,6 +21,7 @@ import {
   newDataFolder,
   open,
   packageVersion,
+  relaunch,
   savedRepositoryPaths,
   sidebar,
   startAnotherCopy,
@@ -63,6 +64,22 @@ test.describe('with git installed', () => {
     expect(await app!.evaluate(() => (globalThis as { copiesStarted?: number }).copiesStarted)).toBe(1)
     expect(app!.windows()).toHaveLength(1)
     await expect(window.getByTestId('header-repo')).toHaveText('sample')
+  })
+
+  test('opens where and at the size it was closed', async () => {
+    const bounds = () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getBounds())
+    // Sizes that fit on CI's small screen too, where a bigger window would be made to fit.
+    await app!.evaluate(({ BrowserWindow, screen }) => {
+      const { x, y } = screen.getPrimaryDisplay().workArea
+      const [opened] = BrowserWindow.getAllWindows()
+      opened!.setBounds({ x: x + 7, y: y + 5, width: 1050, height: 690 })
+    })
+    const left = await bounds()
+    // Electron saves a move some 200 ms after the last one, and has nothing to say when it has.
+    await window.waitForTimeout(1000)
+    await relaunch()
+    await expect(window.getByTestId('header-repo')).toHaveText('sample')
+    expect(await bounds()).toEqual(left)
   })
 
   test('offers Checkout on another branch, and Fetch, Pull and Push', async () => {

@@ -5,6 +5,7 @@
     "config/**/*.ts",
     "scripts/**/*.ts",
     "vitest.config.ts",
+    "vitest.setup.ts",
     "electron.vite.config.ts",
     "playwright.config.ts",
     "playwright.electron.config.ts",

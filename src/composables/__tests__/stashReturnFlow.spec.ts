@@ -7,6 +7,7 @@ import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import type { ConflictFile, UnsurePlace } from '@/types/git'
 import { type DraftStorage, mergeDraftKey, mergeDrafts } from '../mergeDrafts'
+import { repositoryListMemory } from '../repositoryListMemory'
 import { useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
 
@@ -564,12 +565,20 @@ describe('a half-finished one, after a restart', () => {
     ])
   })
 
+  /** The app opened again with the choices kept, but not on storefront: the test opens it, to act meanwhile. */
+  const startedElsewhere = (source: GitDataSource) =>
+    useGitManager(source, {
+      comparePaths: { ...SAMPLE_COMPARE_PATHS },
+      mergeDrafts: mergeDrafts(storage()),
+      repositoryListMemory: repositoryListMemory(null),
+    })
+
   it('stays off screen under a dialog opened while it was being read, and is asked about there', async () => {
     const { repositories, source } = samples(CLASH)
     await resolving(source)
     const held = heldSource(new MockGitDataSource(repositories, 0))
     held.hold('previewStash')
-    const gm = useGitManager(held.source, { comparePaths: { ...SAMPLE_COMPARE_PATHS }, mergeDrafts: mergeDrafts(storage()) })
+    const gm = startedElsewhere(held.source)
     await gm.load()
     const opening = gm.selectRepository('storefront')
     await settle()
@@ -591,7 +600,7 @@ describe('a half-finished one, after a restart', () => {
     changeFiles(storefront)
     const held = heldSource(new MockGitDataSource(repositories, 0))
     held.hold('getStashConflicts')
-    const gm = useGitManager(held.source, { comparePaths: { ...SAMPLE_COMPARE_PATHS }, mergeDrafts: mergeDrafts(storage()) })
+    const gm = startedElsewhere(held.source)
     await gm.load()
     const opening = gm.selectRepository('storefront')
     await settle()

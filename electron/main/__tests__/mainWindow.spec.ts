@@ -28,6 +28,11 @@ describe('openMainWindow', () => {
     })
   })
 
+  it('is remembered by Electron under a name of its own: its size, its place, and whether it is maximised', () => {
+    // Electron keeps a window's state only for one that has a name. That it comes back is the desktop suite's to check.
+    expect(opened().options).toMatchObject({ name: 'main', windowStatePersistence: true })
+  })
+
   it('keeps the page away from Node and Electron: sandboxed, isolated, reaching main only through the preload script', () => {
     expect(opened().options.webPreferences).toMatchObject({
       preload: SETTINGS.preloadPath,

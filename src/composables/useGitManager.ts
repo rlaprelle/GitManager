@@ -30,6 +30,7 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
+import { lastOpenedId, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -38,12 +39,14 @@ import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
 import { isWorkingTreeChange } from '@/lib/workingTree'
 import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
+import { type DiffModeMemory, diffModeMemory } from './diffModeMemory'
 import { type LatestLoad, latestLoad } from './latestLoad'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useConflictResolver } from './conflictResolver'
 import { useMergeFlow } from './mergeFlow'
 import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
+import { type RepositoryListMemory, repositoryListMemory } from './repositoryListMemory'
 import { type RowChoice, useStagingFlow } from './stagingFlow'
 import { useStashFlow } from './stashFlow'
 import { useStashReturnFlow } from './stashReturnFlow'
@@ -84,6 +87,10 @@ export interface GitManagerOptions {
   clipboard?: ClipboardLike
   /** Where half-written commit messages are kept across restarts; localStorage unless a test says otherwise. */
   commitDrafts?: CommitDrafts
+  /** What is remembered about the repository list across restarts; localStorage unless a test says otherwise. */
+  repositoryListMemory?: RepositoryListMemory
+  /** Where the diff view the user chose is kept; localStorage unless a test says otherwise. */
+  diffModeMemory?: DiffModeMemory
 }
 
 /** The part of the browser's clipboard the app uses. */
@@ -159,7 +166,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** A stash in the sidebar is selected (identified by its commit hash), rather than a commit or uncommitted changes. */
   const selectedStashHash = ref<string | null>(null)
   const selectedFileIndex = ref(0)
-  const chosenDiffMode = ref<DiffMode>('git')
+  const listMemory = options.repositoryListMemory ?? repositoryListMemory()
+  const rememberedDiffMode = options.diffModeMemory ?? diffModeMemory()
+  const chosenDiffMode = ref<DiffMode>(rememberedDiffMode.load())
 
   // Each area loads separately when its selection changes; see latestLoad.
   const branchesLoad = latestLoad<Branches>(NO_BRANCHES)
@@ -215,7 +224,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   // ---- derived state ----
 
   const repository = computed<Repository | undefined>(
-    () => repositories.value.find((r) => r.id === selectedRepoId.value) ?? repositories.value[0],
+    () => repositories.value.find((r) => r.id === selectedRepoId.value),
   )
 
   const branches = computed(() => branchesLoad.value.value)
@@ -362,7 +371,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   async function load(): Promise<void> {
     const listed = await readRepositoryList()
-    if (listed) await openFirstRepositoryOrClose()
+    // The first one added, until one has been opened: the order shown may differ, and nothing says it is wanted first.
+    if (listed) await openRepositoryOrClose(lastOpenedId(listMemory.record.value) ?? repositories.value[0]?.id)
   }
 
   /** The first read of the list, which `loading` covers. Resolves whether it succeeded. */
@@ -401,6 +411,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     staging.resetStaging()
     stashing.resetStash()
     historyLimit.value = HISTORY_LIMIT
+    const readHistory = () => {
+      // Read now, so opened: one the arrow keys only passed never gets here.
+      listMemory.opened(repo.id)
+      return source.getHistory(repo.id, historyLimit.value)
+    }
     parents.resetParentSearch()
     // A repository with uncommitted changes (or in amend mode) opens on them. They don't need the history, so they
     // are read beside it, and stay readable when it fails; a commit's files wait for it.
@@ -408,7 +423,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded, , stashesLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
-      start(historyLoad, restMs, () => source.getHistory(repo.id, historyLimit.value), reportFailure('history')),
+      start(historyLoad, restMs, readHistory, reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
       start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes')),
     ])
@@ -682,6 +697,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   function setDiffMode(mode: DiffMode): void {
     if (compareOpen.value) return
     chosenDiffMode.value = mode
+    rememberedDiffMode.save(mode)
   }
 
   // ---- compare two files ----
@@ -1225,7 +1241,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     await openRepository(repositories.value.find((repo) => repo.id === added.id)!)
   }
 
-  /** Takes a repository off the list; if it was open, opens the first one left. */
+  /** Takes a repository off the list; if it was open, opens another. */
   async function removeRepository(id: string): Promise<void> {
     const wasOpen = repository.value?.id === id
     const removed = await attempt(async () => {
@@ -1234,18 +1250,19 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (!removed) return
     resolving.control.forgetSaved(id)
     staging.forgetCommitDraft(id)
+    listMemory.forget(id)
     repositories.value = repositories.value.filter((repo) => repo.id !== id)
-    if (wasOpen) await openFirstRepositoryOrClose()
+    if (wasOpen) await openRepositoryOrClose()
   }
 
   function repositoryWithId(id: string): Repository | undefined {
     return repositories.value.find((repo) => repo.id === id)
   }
 
-  /** Opens the first repository on the list, or shows none when the list is empty. */
-  async function openFirstRepositoryOrClose(): Promise<void> {
-    const first = repositories.value[0]
-    if (first) await openRepository(first)
+  /** Opens the repository wanted, or the one to open in its place (`repositoryToOpen`), or shows none when the list is empty. */
+  async function openRepositoryOrClose(wantedId?: string): Promise<void> {
+    const repo = repositoryToOpen(repositories.value, wantedId)
+    if (repo) await openRepository(repo)
     else closeRepository()
   }
 
@@ -1294,7 +1311,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function refreshOpenRepository(): Promise<void> {
     const open = repositories.value.find((repo) => repo.id === selectedRepoId.value)
     if (!open) {
-      await openFirstRepositoryOrClose()
+      await openRepositoryOrClose()
       return
     }
     const [, , stashesLoaded] = await Promise.all([
