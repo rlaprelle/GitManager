@@ -1,20 +1,25 @@
 import type { Repository } from '@/types/git'
+import { headLabel, pluralize } from './format'
 
 // What the app remembers of the repository list across restarts, and what follows from it. Pure: the record is kept by
 // repositoryListMemory.ts.
+
+/** How much a row shows: one line, or three with the folder and the stashes. */
+export type RepositoryView = 'compact' | 'detailed'
 
 /** What is remembered about the list. Repositories are named by id, so one that has left the list costs nothing. */
 export interface ListRecord {
   /** When each repository was last opened, in milliseconds; one that never was has no entry. */
   openedAt: Readonly<Record<string, number>>
+  view: RepositoryView
 }
 
-export const NO_LIST_RECORD: ListRecord = { openedAt: {} }
+export const NO_LIST_RECORD: ListRecord = { openedAt: {}, view: 'compact' }
 
 /** Reads a saved record, taking the default for whatever is missing, damaged, or another version's. */
 export function parseListRecord(text: string | null): ListRecord {
   const saved = parsed(text)
-  return { openedAt: timesIn(saved['openedAt']) }
+  return { openedAt: timesIn(saved['openedAt']), view: saved['view'] === 'detailed' ? 'detailed' : NO_LIST_RECORD.view }
 }
 
 function parsed(text: string | null): Record<string, unknown> {
@@ -66,4 +71,25 @@ const NAMES = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true 
 /** Names as people sort them: capitals make no difference, and numbers go by their size ('api-2' before 'api-10'). */
 export function compareNames(a: string, b: string): number {
   return NAMES.compare(a, b)
+}
+
+/** A row as a screen reader names it, in either view: 'storefront-web on develop, 7 changed'. */
+export function repositoryRowName(repo: Repository): string {
+  const changed = repo.changedFileCount > 0 ? `, ${repo.changedFileCount} changed` : ''
+  return `${repo.name} ${repo.problem ?? `on ${headLabel(repo.currentBranch)}`}${changed}`
+}
+
+/** What a compact row leaves out or cuts short, in words: the folder, the branch, and the changes and stashes. */
+export function repositoryDetails(repo: Repository): string {
+  const counts = [
+    ...(repo.changedFileCount > 0 ? [pluralize(repo.changedFileCount, 'changed file', 'changed files')] : []),
+    ...(repo.stashCount > 0 ? [pluralize(repo.stashCount, 'stash', 'stashes')] : []),
+  ]
+  const lines = [repo.path, repo.problem ?? `On ${headLabel(repo.currentBranch)}`, counts.join(', ')]
+  return lines.filter(Boolean).join('\n')
+}
+
+/** What the status bar says of a repository, with its folder, which a compact row doesn't show. */
+export function repositoryMessage(done: 'Opened' | 'Added' | 'Cloned', { name, path }: Pick<Repository, 'name' | 'path'>): string {
+  return `${done} ${name}, in ${path}`
 }

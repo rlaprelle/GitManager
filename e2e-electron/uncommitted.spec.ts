@@ -35,7 +35,7 @@ test.describe('uncommitted changes', () => {
     await launch([{ id: 'tree', path: repo }])
     await expect(uncommittedRow()).toHaveAttribute('aria-selected', 'true')
     await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 8 files, not committed yet')
-    await expect(sidebar().getByRole('button', { name: /^e2e-working-tree/ })).toContainText('8 changed')
+    await expect(sidebar().getByRole('button', { name: /^e2e-working-tree/ })).toHaveAccessibleName(/, 8 changed$/)
     await expect(diffViewer().getByTestId('commit-button')).toHaveText('Commit 3 files to main')
 
     await expect(staged().getByRole('option')).toHaveCount(3)
@@ -76,7 +76,7 @@ test.describe('uncommitted changes', () => {
     await writeFile(join(repo, 'notes.md'), 'notes\n')
     await window.keyboard.press('F5')
     await expect(uncommittedRow()).toHaveAccessibleName('Uncommitted changes, 2 files, not committed yet')
-    await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).toContainText('2 changed')
+    await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).toHaveAccessibleName(/, 2 changed$/)
     await expect(notStaged().getByRole('option')).toHaveCount(2)
     // README.md stays selected, and its diff is read again.
     await expect(fileRow('README.md')).toHaveAttribute('aria-selected', 'true')
@@ -87,7 +87,7 @@ test.describe('uncommitted changes', () => {
     await window.evaluate(() => globalThis.dispatchEvent(new Event('focus')))
     await expect(uncommittedRow()).toHaveCount(0)
     await expect(commitHeading()).toHaveText('Committed in a terminal')
-    await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).not.toContainText('changed')
+    await expect(sidebar().getByRole('button', { name: /^e2e-outside-changes/ })).not.toHaveAccessibleName(/changed/)
   })
 
   test('marks the conflicted files of a merge left unfinished in a terminal', async () => {

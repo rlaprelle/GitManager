@@ -981,7 +981,7 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
       expect(folder).toBeTruthy()
       const heard: CloneProgress[] = []
       const { repository, message } = await source.cloneRepository({ url, name: 'cloned' }, (progress) => heard.push(progress))
-      expect(message).toBe('Cloned cloned')
+      expect(message).toBe(`Cloned cloned, in ${repository!.path}`)
       expect(repository).toMatchObject({ name: 'cloned', currentBranch: 'main', changedFileCount: 0, problem: null })
       // The sample data is a Windows machine's; real git uses the platform's separator.
       const slashed = (path: string) => path.replaceAll('\\', '/').toLowerCase()

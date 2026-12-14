@@ -42,7 +42,7 @@ test('on first run, invites the user to add a repository and opens the one they 
   await folderPickerChooses(join(fixtures.sample, 'config'))
   await window.getByRole('button', { name: 'Add repository…' }).click()
   await expect(window.getByTestId('header-repo')).toHaveText('sample')
-  await expect(status()).toHaveText('Added sample')
+  await expect(status()).toHaveText(`Added sample, in ${fixtures.sample}`)
 })
 
 test('on first run, adds the repositories in the folder the user picks, remembers them, and opens the first', async () => {
@@ -100,7 +100,7 @@ test('on first run, clones a repository from its URL into the folder the user pi
     await dialog.getByLabel('Folder name').fill('cloned')
     await dialog.getByRole('button', { name: 'Clone', exact: true }).click()
 
-    await expect(status()).toHaveText('Cloned cloned')
+    await expect(status()).toHaveText(`Cloned cloned, in ${join(parent, 'cloned')}`)
     await expect(window.getByTestId('header-repo')).toHaveText('cloned')
     await expect(window.getByTestId('header-branch')).toHaveText('main')
     await expect(window.getByRole('option', { name: /Work locally/ })).toBeVisible()
@@ -196,6 +196,19 @@ test('opens again on the repository it was left on, and on the first that can be
   await relaunch()
   await expect(openRepository()).toHaveText('sample')
   await expect(sidebar().getByRole('button', { name: /^left-open/ })).toContainText('Folder not found')
+})
+
+test('the list is compact until Detailed is picked, which is remembered', async () => {
+  await launch([{ id: 'sample', path: fixtures.sample }])
+  const row = () => sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('button', { name: /^sample on main/ })
+  await expect(row()).toHaveAccessibleDescription(new RegExp(`^${fixtures.sample.replaceAll('\\', '\\\\')} On main`))
+  await expect(row()).not.toContainText(fixtures.sample)
+  await sidebar().getByRole('button', { name: 'List options' }).click()
+  await window.getByRole('menuitemradio', { name: 'Detailed' }).click()
+  await expect(row()).toContainText(fixtures.sample)
+
+  await relaunch()
+  await expect(row()).toContainText(fixtures.sample)
 })
 
 test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {

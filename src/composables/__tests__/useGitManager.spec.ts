@@ -83,7 +83,7 @@ describe('useGitManager', () => {
       expect(gm.repository.value?.name).toBe('pricing-api')
       expect(gm.selectedBranch.value).toBe('main')
       expect(gm.commit.value?.hash).toBe('7c1d2e0')
-      expect(gm.status.value).toBe('Opened pricing-api')
+      expect(gm.status.value).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
     })
 
     it('says nothing in the header for a branch that is level with origin’s branch of its name', async () => {
@@ -1413,7 +1413,7 @@ describe('useGitManager cloning', () => {
     expect(gm.cloneDialogOpen.value).toBe(false)
     expect(gm.repository.value?.name).toBe('tools')
     expect(gm.repositories.value.map((repo) => repo.name)).toContain('tools')
-    expect(gm.status.value).toBe('Cloned tools')
+    expect(gm.status.value).toBe('Cloned tools, in C:\\dev\\tools')
     expect(gm.cloneProgress.value).toBeNull()
     expect(gm.runningOperation.value).toBeNull()
   })
@@ -2005,7 +2005,7 @@ describe('useGitManager following the arrow keys', () => {
     const { gm, opened } = await followingKeys()
     void gm.moveToRepository('storefront')
     expect(gm.repository.value?.name).toBe('storefront-web')
-    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(gm.status.value).toBe('Opened storefront-web, in C:\\dev\\storefront-web')
     expect(gm.selectedBranch.value).toBe('develop')
     expect(gm.historyLoading.value).toBe(true)
     expect(gm.commits.value).toEqual([])
@@ -2058,7 +2058,7 @@ describe('useGitManager following the arrow keys', () => {
 
     await gm.selectRepository('pricing')
     expect(gm.repository.value?.name).toBe('pricing-api')
-    expect(gm.status.value).toBe('Opened pricing-api')
+    expect(gm.status.value).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
     expect(opened).toEqual(['pricing'])
   })
 
@@ -2076,7 +2076,7 @@ describe('useGitManager following the arrow keys', () => {
     const { gm, opened } = await followingKeys()
     void gm.moveToRepository('storefront')
     await gm.refresh({ announce: true })
-    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(gm.status.value).toBe('Opened storefront-web, in C:\\dev\\storefront-web')
     expect(opened).toEqual([])
 
     await keysRestOnRepository()
@@ -2378,7 +2378,7 @@ describe('useGitManager showing the uncommitted changes', () => {
     expect(new Set(paths(gm)).size).toBe(gm.repository.value?.changedFileCount)
     expect(gm.file.value).toMatchObject({ path: 'src/cart/CartDrawer.tsx', staged: 'part', group: 'staged' })
     expect(gm.activeHunks.value).toEqual(hunksOf(storefrontWorkingTree[0]!.stagedDiff))
-    expect(gm.status.value).toBe('Opened storefront-web')
+    expect(gm.status.value).toBe('Opened storefront-web, in C:\\dev\\storefront-web')
   })
 
   it('opens a clean repository on its newest commit, with no row for uncommitted changes', async () => {

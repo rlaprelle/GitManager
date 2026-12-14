@@ -32,6 +32,7 @@ import {
 } from '../../../src/lib/remoteOperations'
 import type { OverwrittenFiles } from '../../../src/lib/overwrite'
 import { keptStashResult, withStashedChanges } from '../../../src/lib/stash'
+import { repositoryMessage } from '../../../src/lib/repositoryList'
 import { untrackedOn, usualRemoteOf } from '../../../src/lib/tracking'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
@@ -251,7 +252,7 @@ export class GitCliDataSource implements GitDataSource {
     if (topFolder === null) return { repository: null, message: '', folderToSearch: await this.search.choose(chosen) }
     const { repository: stored, added } = await this.repositories.add(topFolder)
     const repository = await this.summarize(stored)
-    return { repository, message: added ? `Added ${repository.name}` : `${repository.name} is already in the list` }
+    return { repository, message: added ? repositoryMessage('Added', repository) : `${repository.name} is already in the list` }
   }
 
   findRepositories(onFound: (found: FoundRepository[]) => void): Promise<FolderSearchResult> {
@@ -285,7 +286,8 @@ export class GitCliDataSource implements GitDataSource {
       const plan = await planClone(parent, request)
       await cloneInto(parent, plan, stop.signal, onProgress)
       const { repository: stored } = await this.repositories.add(normalize(plan.destination))
-      return { repository: await this.summarize(stored), message: `Cloned ${plan.name}` }
+      const repository = await this.summarize(stored)
+      return { repository, message: repositoryMessage('Cloned', repository) }
     } finally {
       this.stopRunningClone = null
     }

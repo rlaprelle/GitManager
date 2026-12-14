@@ -30,7 +30,7 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
-import { lastOpenedId, repositoryToOpen } from '@/lib/repositoryList'
+import { lastOpenedId, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -589,7 +589,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function selectRepository(id: string): Promise<void> {
     const repo = repositories.value.find((r) => r.id === id)
     if (!repo) return
-    report.info(`Opened ${repo.name}`)
+    report.info(repositoryMessage('Opened', repo))
     await openRepository(repo)
   }
 
@@ -601,7 +601,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function moveToRepository(id: string): Promise<void> {
     const repo = repositories.value.find((r) => r.id === id)
     if (!repo || repo.problem) return
-    report.info(`Opened ${repo.name}`)
+    report.info(repositoryMessage('Opened', repo))
     await openRepository(repo, REPOSITORY_KEYS_REST_MS)
   }
 
@@ -1755,6 +1755,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     untickAllFound: adding.untickAllFound,
     addTickedRepositories: adding.addTicked,
     closeFolderSearch: adding.closeFolderSearch,
+    repositoryView: computed(() => listMemory.record.value.view),
+    setRepositoryView: listMemory.setView,
     removeRepository,
     newBranchDialogOpen,
     newBranchError,

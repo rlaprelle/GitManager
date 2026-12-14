@@ -17,6 +17,17 @@ describe('repositoryListMemory', () => {
     expect(lastOpenedId(repositoryListMemory(storage).record.value)).toBe('a')
   })
 
+  it('remembers the view, apart from what was opened', () => {
+    const storage = memoryStorage()
+    const first = repositoryListMemory(storage)
+    expect(first.record.value.view).toBe('compact')
+    first.opened('a')
+    first.setView('detailed')
+    const { record } = repositoryListMemory(storage)
+    expect(record.value.view).toBe('detailed')
+    expect(lastOpenedId(record.value)).toBe('a')
+  })
+
   it('starts with the defaults when what was saved is damaged, and saves over it', () => {
     const storage = memoryStorage()
     storage.setItem(REPOSITORY_LIST_KEY, 'not JSON')

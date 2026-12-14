@@ -134,7 +134,7 @@ describe('registerIpcHandlers', () => {
       ok: true
       value: { message: string }
     }
-    expect(result.value.message).toBe('Cloned tools')
+    expect(result.value.message).toBe('Cloned tools, in C:\\dev\\tools')
     expect(sent[0]).toEqual([IpcEvent.CloneProgress, { phase: 'Receiving objects', percent: 0 }])
     expect(await handlers.get(IpcChannel.CancelClone)!(window)).toEqual({ ok: true, value: undefined })
   })
@@ -155,7 +155,7 @@ describe('registerIpcHandlers', () => {
       await handlers.get(IpcChannel.ChooseCloneFolder)!(event)
       expect(await handlers.get(IpcChannel.CloneRepository)!(event, { url: 'https://host/tools.git', name })).toMatchObject({
         ok: true,
-        value: { message: `Cloned ${name}` },
+        value: { message: `Cloned ${name}, in C:\\dev\\${name}` },
       })
     }
   })

@@ -33,7 +33,7 @@ function rowByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) 
 
 /** A branch row in the sidebar, by its exact name. */
 function branchRow(wrapper: Awaited<ReturnType<typeof mountApp>>, name: string) {
-  return wrapper.findAll('nav button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
+  return wrapper.findAll('[role="grid"][aria-label$=" branches"] button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
 }
 
 // Checks the wiring between the composable and the components; behaviour details live in their own tests.
@@ -189,7 +189,7 @@ describe('App', () => {
       await flushPromises()
 
       expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
-      expect(statusText(wrapper)).toBe('Opened pricing-api')
+      expect(statusText(wrapper)).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
       expect(wrapper.text()).toContain('Loading history…')
 
       // Long enough for a commit or a branch, not for a repository.
@@ -444,7 +444,7 @@ describe('App', () => {
     await buttonByText(wrapper, 'Checkout').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('release/2.4')
-    const local = wrapper.findAll('nav button[aria-pressed]').map((button) => button.text())
+    const local = wrapper.findAll('[aria-label="Local branches"] button[aria-pressed]').map((button) => button.text())
     expect(local.some((text) => text.startsWith('release/2.4') && text.includes('HEAD'))).toBe(true)
   })
 
@@ -797,6 +797,16 @@ describe('App', () => {
     expect(withoutPicker.find('button[aria-label="Browse for the left file"]').exists()).toBe(false)
   })
 
+  it('shows the repositories in the view picked in their menu, also after a restart', async () => {
+    const rows = (wrapper: Awaited<ReturnType<typeof mountApp>>) => wrapper.get('[role="grid"][aria-label="Repositories"]').text()
+    const wrapper = await mountApp()
+    expect(rows(wrapper)).not.toContain('C:\\dev\\pricing-api')
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
+    expect(rows(wrapper)).toContain('C:\\dev\\pricing-api')
+    expect(rows(await mountApp())).toContain('C:\\dev\\pricing-api')
+  })
+
   describe('cloning', () => {
     function stubDialogs() {
       HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
@@ -824,8 +834,8 @@ describe('App', () => {
       const wrapper = await mountApp(new MockGitDataSource(undefined, 0))
       await wrapper.get('button[aria-label="Clone repository"]').trigger('click')
       await cloneThroughDialog(wrapper)
-      expect(statusText(wrapper)).toBe('Cloned tools')
-      expect(wrapper.get('nav').text()).toContain('C:\\dev\\tools')
+      expect(statusText(wrapper)).toBe('Cloned tools, in C:\\dev\\tools')
+      expect(wrapper.get('nav [aria-label="tools on main"]').attributes('aria-pressed')).toBe('true')
     })
 
     it('clones from the first-run screen', async () => {

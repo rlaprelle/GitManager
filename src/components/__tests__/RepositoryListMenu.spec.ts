@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import RepositoryListMenu from '../RepositoryListMenu.vue'
+
+describe('RepositoryListMenu', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  /** In the document, where focus is real. */
+  function mountMenu() {
+    return mount(RepositoryListMenu, { props: { view: 'compact' }, attachTo: document.body })
+  }
+  type Menu = ReturnType<typeof mountMenu>
+
+  const button = (wrapper: Menu) => wrapper.get<HTMLButtonElement>('button[aria-label="List options"]')
+  const isOpen = (wrapper: Menu) => wrapper.find('[role="menu"]').exists()
+  const focused = () => document.activeElement?.textContent?.trim()
+  const key = (wrapper: Menu, name: string) => wrapper.get('[role="menu"] :focus').trigger('keydown', { key: name })
+
+  async function opened() {
+    const wrapper = mountMenu()
+    await button(wrapper).trigger('click')
+    await wrapper.vm.$nextTick()
+    return wrapper
+  }
+
+  it('opens from its button with the choices, the current one checked and the first focused', async () => {
+    const wrapper = mountMenu()
+    expect(isOpen(wrapper)).toBe(false)
+    expect(button(wrapper).attributes('aria-expanded')).toBe('false')
+    await button(wrapper).trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(button(wrapper).attributes('aria-expanded')).toBe('true')
+    const view = wrapper.get('[role="group"][aria-label="View"]').findAll('[role="menuitemradio"]')
+    expect(view.map((item) => [item.text(), item.attributes('aria-checked')])).toEqual([
+      ['Compact', 'true'],
+      ['Detailed', 'false'],
+    ])
+    expect(focused()).toBe('Compact')
+  })
+
+  it('makes a choice, closes, and gives the focus back to its button', async () => {
+    const wrapper = await opened()
+    await key(wrapper, 'ArrowDown')
+    await wrapper.get('[role="menu"] :focus').trigger('click')
+    expect(wrapper.emitted('view')).toEqual([['detailed']])
+    expect(isOpen(wrapper)).toBe(false)
+    expect(document.activeElement).toBe(button(wrapper).element)
+  })
+
+  it('goes round its choices with the arrow keys, and to its ends with Home and End', async () => {
+    const wrapper = await opened()
+    const visited: (string | undefined)[] = []
+    for (const name of ['ArrowUp', 'ArrowDown', 'End', 'Home']) {
+      await key(wrapper, name)
+      visited.push(focused())
+    }
+    expect(visited).toEqual(['Detailed', 'Compact', 'Detailed', 'Compact'])
+    await key(wrapper, 'x')
+    expect(focused()).toBe('Compact')
+  })
+
+  it('opens from the keyboard at its first choice with Down, and at its last with Up', async () => {
+    for (const [name, choice] of [['ArrowDown', 'Compact'], ['ArrowUp', 'Detailed']] as const) {
+      const wrapper = mountMenu()
+      await button(wrapper).trigger('keydown', { key: name })
+      await wrapper.vm.$nextTick()
+      expect(focused()).toBe(choice)
+      wrapper.unmount()
+    }
+    const wrapper = mountMenu()
+    await button(wrapper).trigger('keydown', { key: 'ArrowRight' })
+    expect(isOpen(wrapper)).toBe(false)
+  })
+
+  it('closes with Esc or Tab, choosing nothing, with the focus on its button', async () => {
+    for (const name of ['Escape', 'Tab']) {
+      const wrapper = await opened()
+      await key(wrapper, name)
+      expect(isOpen(wrapper), name).toBe(false)
+      expect(document.activeElement).toBe(button(wrapper).element)
+      expect(wrapper.emitted('view')).toBeUndefined()
+      wrapper.unmount()
+    }
+  })
+
+  it('closes with a press outside it, a second press of its button, and the window resized or scrolled', async () => {
+    const wrapper = await opened()
+    wrapper.get('[role="menu"]').element.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(isOpen(wrapper)).toBe(true)
+    const closings = [
+      () => document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })),
+      () => button(wrapper).element.click(),
+      () => window.dispatchEvent(new Event('resize')),
+      () => window.dispatchEvent(new Event('scroll')),
+    ]
+    for (const close of closings) {
+      close()
+      await wrapper.vm.$nextTick()
+      expect(isOpen(wrapper)).toBe(false)
+      await button(wrapper).trigger('click')
+      expect(isOpen(wrapper)).toBe(true)
+    }
+  })
+})

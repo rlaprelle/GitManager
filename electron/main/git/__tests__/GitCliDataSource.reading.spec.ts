@@ -156,7 +156,7 @@ describe('GitCliDataSource cloning', () => {
     expect(await source.chooseCloneFolder()).toBe(parent)
     expect(await source.chooseCloneFolder()).toBeNull()
 
-    expect((await source.cloneRepository({ url, name: 'kept' })).message).toBe('Cloned kept')
+    expect((await source.cloneRepository({ url, name: 'kept' })).message).toBe(`Cloned kept, in ${join(parent, 'kept')}`)
     expect(await readdir(parent)).toEqual(['kept'])
   })
 
@@ -168,7 +168,7 @@ describe('GitCliDataSource cloning', () => {
     await expect(source.cloneRepository({ url, name: 'second' })).rejects.toThrow('A clone is already running')
     await first
 
-    expect((await source.cloneRepository({ url, name: 'second' })).message).toBe('Cloned second')
+    expect((await source.cloneRepository({ url, name: 'second' })).message).toBe(`Cloned second, in ${join(parent, 'second')}`)
     expect((await readdir(parent)).sort()).toEqual(['first', 'second'])
   })
 })
@@ -538,7 +538,7 @@ describe('GitCliDataSource reading a commit’s details', () => {
 describe('GitCliDataSource adding repositories', () => {
   it('adds the repository a chosen folder is in, by its top folder', async () => {
     const result = await choosing(join(fixtures.sample, 'config')).addRepository()
-    expect(result.message).toBe('Added sample')
+    expect(result.message).toBe(`Added sample, in ${fixtures.sample}`)
     expect(result.repository).toMatchObject({ name: 'sample', path: fixtures.sample, currentBranch: 'main', problem: null })
   })
 

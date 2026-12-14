@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import type { RepositoryView } from '@/lib/repositoryList'
+import type { Repository } from '@/types/git'
+import RepositoryRow from '../RepositoryRow.vue'
+
+const WEB: Repository = {
+  id: 'web',
+  name: 'storefront-web',
+  path: 'C:\\dev\\storefront-web',
+  currentBranch: 'develop',
+  changedFileCount: 7,
+  stashCount: 1,
+  lastFetch: null,
+  problem: null,
+}
+const GONE: Repository = { ...WEB, currentBranch: null, changedFileCount: 0, stashCount: 0, problem: 'Folder not found' }
+
+function mountRow(repository: Repository = WEB, view: RepositoryView = 'compact') {
+  return mount(RepositoryRow, { props: { repository, view, selected: false, tabindex: 0 } })
+}
+
+const own = (row: ReturnType<typeof mountRow>) => row.get('button[aria-pressed]')
+const remove = (row: ReturnType<typeof mountRow>) => row.get('button[aria-label="Remove storefront-web from the list"]')
+
+describe('RepositoryRow', () => {
+  it('keeps to the name, the branch and the number of changed files when compact', () => {
+    const row = mountRow()
+    const shown = own(row).findAll('span').map((span) => span.text())
+    expect(shown).toEqual(['storefront-web', 'develop', '7'])
+    expect(own(row).find('svg').exists()).toBe(false)
+    expect(mountRow({ ...WEB, changedFileCount: 0 }).find('[data-testid="changed-count"]').exists()).toBe(false)
+  })
+
+  it('has the folder and the stashes on lines of their own when detailed', () => {
+    const text = own(mountRow(WEB, 'detailed')).text()
+    for (const part of ['C:\\dev\\storefront-web', 'on develop', '1 stash', '7 changed']) expect(text).toContain(part)
+  })
+
+  it('has one name in both views, and says the rest in its title, which describes it too', () => {
+    for (const view of ['compact', 'detailed'] as const) {
+      const row = own(mountRow(WEB, view))
+      expect(row.attributes('aria-label')).toBe('storefront-web on develop, 7 changed')
+      expect(row.attributes('title')).toBe('C:\\dev\\storefront-web\nOn develop\n7 changed files, 1 stash')
+    }
+  })
+
+  it('shows what is wrong in the branch’s place, with Remove always in sight', () => {
+    const row = mountRow(GONE)
+    expect(own(row).findAll('span').map((span) => span.text())).toEqual(['storefront-web', 'Folder not found'])
+    expect(remove(row).classes()).toContain('opacity-100')
+    expect(remove(row).classes()).not.toContain('opacity-0')
+    expect(remove(mountRow()).classes()).toContain('opacity-0')
+  })
+
+  it('emits select and remove, each from its own button', async () => {
+    const row = mountRow()
+    await own(row).trigger('click')
+    expect(row.emitted()).toMatchObject({ select: [[]] })
+    expect(row.emitted('remove')).toBeUndefined()
+    await remove(row).trigger('click')
+    expect(row.emitted('remove')).toHaveLength(1)
+    expect(row.emitted('select')).toHaveLength(1)
+  })
+})

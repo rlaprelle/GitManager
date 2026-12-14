@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
+import type { RepositoryView } from '@/lib/repositoryList'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
@@ -11,8 +12,8 @@ const listed: Repository[] = sampleRepositories.map((repo) => ({
   problem: null,
 }))
 
-function mountList(selectedId = 'inventory', repositories = listed) {
-  return mount(RepositoryList, { props: { repositories, selectedId } })
+function mountList(selectedId = 'inventory', repositories = listed, view: RepositoryView = 'detailed') {
+  return mount(RepositoryList, { props: { repositories, selectedId, view } })
 }
 
 function rows(wrapper: ReturnType<typeof mountList>) {
@@ -100,6 +101,51 @@ describe('RepositoryList', () => {
   })
 })
 
+describe('RepositoryList in sight', () => {
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  /** jsdom has no scrollIntoView: records the rows it is asked for. */
+  function recordScrolling(): string[] {
+    const shown: string[] = []
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.getAttribute('aria-label')!.split(' ')[0]!)
+    }
+    return shown
+  }
+
+  it('shows the open repository when the list appears, when another opens, and when the view changes', async () => {
+    const shown = recordScrolling()
+    const wrapper = mountList('dotfiles')
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles']))
+    await wrapper.setProps({ selectedId: 'pricing' })
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api']))
+    await wrapper.setProps({ view: 'compact' })
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api', 'pricing-api']))
+  })
+
+  it('stays where the user scrolled it when a refresh reads the repositories again', async () => {
+    const shown = recordScrolling()
+    const wrapper = mountList('dotfiles')
+    await vi.waitFor(() => expect(shown).toHaveLength(1))
+    await wrapper.setProps({ repositories: listed.map((repo) => ({ ...repo })) })
+    await wrapper.vm.$nextTick()
+    await wrapper.vm.$nextTick()
+    expect(shown).toHaveLength(1)
+  })
+})
+
+describe('RepositoryList view', () => {
+  it('is compact unless told otherwise, and passes on the view picked in its menu', async () => {
+    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory' } })
+    expect(wrapper.get('[role="grid"]').text()).not.toContain('C:\\dev')
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
+    expect(wrapper.emitted('view')).toEqual([['detailed']])
+  })
+})
+
 describe('RepositoryList with the keyboard', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -114,7 +160,10 @@ describe('RepositoryList with the keyboard', () => {
   const removeOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
     wrapper.get<HTMLElement>(`button[aria-label="Remove ${name} from the list"]`)
   const tabStops = (wrapper: ReturnType<typeof mountList>) =>
-    wrapper.findAll('[role="grid"] button[tabindex="0"]').map((button) => button.attributes('aria-label') ?? 'row')
+    wrapper.findAll('[role="grid"] button[tabindex="0"]').map((button) => {
+      const label = button.attributes('aria-label')!
+      return label.startsWith('Remove') ? label : 'row'
+    })
   const focusedLabel = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent
 
   it('is a grid: a row for each repository, with its own button and Remove as its cells', () => {

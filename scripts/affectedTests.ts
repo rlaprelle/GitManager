@@ -23,6 +23,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'electron/main/git/gitVersion.ts': ['app'],
 
   'src/components/RepositoryList.vue': ['repositories'],
+  'src/components/RepositoryListMenu.vue': ['repositories'],
+  'src/components/RepositoryRow.vue': ['repositories'],
   'src/components/NoRepositories.vue': ['repositories'],
   'src/components/CloneDialog.vue': ['repositories'],
   'src/components/AddFolderDialog.vue': ['repositories'],

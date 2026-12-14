@@ -108,7 +108,7 @@ test.describe('with git installed', () => {
   test('adds a repository chosen in the folder picker, opens it and remembers it', async () => {
     await folderPickerChooses(fixtures.detached)
     await sidebar().getByRole('button', { name: 'Add repository' }).click()
-    await expect(status()).toHaveText('Added detached')
+    await expect(status()).toHaveText(`Added detached, in ${fixtures.detached}`)
     await expect(window.getByTestId('header-repo')).toHaveText('detached')
     await expect(window.getByTestId('header-branch')).toHaveText('detached HEAD')
     expect(await savedRepositoryPaths()).toEqual([fixtures.sample, fixtures.detached])
@@ -117,7 +117,7 @@ test.describe('with git installed', () => {
   test('removes a repository from the list, and from the saved list', async () => {
     await folderPickerChooses(fixtures.detached)
     await sidebar().getByRole('button', { name: 'Add repository' }).click()
-    await expect(status()).toHaveText('Added detached')
+    await expect(status()).toHaveText(`Added detached, in ${fixtures.detached}`)
 
     await sidebar().getByRole('button', { name: 'Remove detached from the list' }).click()
     await expect(status()).toHaveText('Removed detached from the list')

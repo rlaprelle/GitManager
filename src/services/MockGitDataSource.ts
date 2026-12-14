@@ -31,7 +31,7 @@ import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
 import { discardedMessage, runDiscardedMessage } from '@/lib/discard'
 import { overwriteRefusal } from '@/lib/overwrite'
-import { compareNames } from '@/lib/repositoryList'
+import { compareNames, repositoryMessage } from '@/lib/repositoryList'
 import {
   BRINGING_STASH_BACK,
   NOTHING_TO_STASH,
@@ -276,7 +276,7 @@ export class MockGitDataSource implements GitDataSource {
     await this.pretendToClone(onProgress ?? (() => {}))
     const clone = copyOfSample({ id: `clone-${++this.clones}`, name: request.name, path, lastFetch: new Date().toISOString() })
     this.repositories.push(clone)
-    return { repository: summaryOf(clone), message: `Cloned ${request.name}` }
+    return { repository: summaryOf(clone), message: repositoryMessage('Cloned', clone) }
   }
 
   async cancelClone(): Promise<void> {

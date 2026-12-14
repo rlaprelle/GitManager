@@ -1,5 +1,5 @@
 import { type DeepReadonly, type Ref, readonly, ref } from 'vue'
-import { type ListRecord, parseListRecord, withOpened, withoutRepository } from '@/lib/repositoryList'
+import { type ListRecord, type RepositoryView, parseListRecord, withOpened, withoutRepository } from '@/lib/repositoryList'
 import { type TextStorage, browserStorage, keptText } from './browserStorage'
 
 export const REPOSITORY_LIST_KEY = 'gm.repositoryList'
@@ -11,6 +11,7 @@ export interface RepositoryListMemory {
   opened(id: string): void
   /** A repository left the list, and everything about it goes too. */
   forget(id: string): void
+  setView(view: RepositoryView): void
 }
 
 /**
@@ -30,5 +31,6 @@ export function repositoryListMemory(storage: TextStorage | null = browserStorag
     record: readonly(record),
     opened: (id) => change(withOpened(record.value, id, Date.now())),
     forget: (id) => change(withoutRepository(record.value, id)),
+    setView: (view) => change({ ...record.value, view }),
   }
 }

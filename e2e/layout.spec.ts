@@ -1,5 +1,5 @@
 import { type Locator, type Page, expect, test } from '@playwright/test'
-import { SMALLEST_DESKTOP, diffViewer, expectCommit, header, sidebar, status, useBrowserApp } from './support/browserApp'
+import { SMALLEST_DESKTOP, diffViewer, expectCommit, header, showDetailedRepositories, sidebar, status, useBrowserApp } from './support/browserApp'
 
 // Acceptance pass for the browser version: drives each capability through the UI, on the sample data.
 // This file: the layout: narrow and small windows, the header, and pane sizes. The others, by area, are beside it.
@@ -142,6 +142,7 @@ test('at the smallest desktop size a long message keeps the status bar one line,
 
 test('at the smallest desktop size the repository and branch lists scroll under their headings, which keep their buttons in sight', async ({ page }) => {
   await page.setViewportSize(SMALLEST_DESKTOP)
+  await showDetailedRepositories(page)
   const lists = [
     { grid: 'Repositories', heading: 'Repositories', button: 'Add repository' },
     { grid: 'Local branches', heading: 'Branches', button: 'New branch…' },

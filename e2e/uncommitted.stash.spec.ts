@@ -12,7 +12,7 @@ test.describe('stashing changes and bringing them back', () => {
   })
 
   test('lists existing stashes with stash count in the repository list, and shows a stash’s files and diff', async ({ page }) => {
-    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('1 stash')
+    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toHaveAccessibleDescription(/\b1 stash$/)
     const stashes = sidebar(page).getByRole('listbox', { name: 'Stashes' })
     await expect(stashes.getByTestId('stash-row')).toHaveCount(1)
     await expect(stashes.getByTestId('stash-row').first()).toContainText('Checkout promo code input')
@@ -33,7 +33,7 @@ test.describe('stashing changes and bringing them back', () => {
     await dialog.getByRole('button', { name: 'Stash', exact: true }).click()
     await expect(dialog).toBeHidden()
     await expect(status(page)).toHaveText('Stashed changes on develop: Pause cart refactor')
-    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('2 stashes')
+    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toHaveAccessibleDescription(/\b2 stashes$/)
     const notStaged = diffViewer(page).getByRole('listbox', { name: 'Files not staged' })
     await expect(notStaged.getByRole('option', { name: /CartDrawer\.tsx/ })).toHaveCount(0)
     await expect(notStaged.getByRole('option', { name: /design-tokens/ })).toBeVisible()

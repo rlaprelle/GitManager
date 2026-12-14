@@ -147,6 +147,8 @@ const {
   untickAllFound,
   addTickedRepositories,
   closeFolderSearch,
+  repositoryView,
+  setRepositoryView,
   cloneDialogOpen,
   cloneFolder,
   cloneProgress,
@@ -435,7 +437,9 @@ onUnmounted(() => {
             @move="moveToRepository"
             @add="addRepository"
             @clone="openCloneDialog"
+            :view="repositoryView"
             @remove="removeRepository"
+            @view="setRepositoryView"
           />
           <PaneDivider
             orientation="horizontal"
