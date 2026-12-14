@@ -12,16 +12,19 @@ export interface FoundFolder {
 
 type DiskEntry = Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'>
 
-/** The two questions the search asks about folders, so a test can answer for ones it can't make (OneDrive's, or a locked one). */
+/** The questions the search asks of the disk, so a test can answer for folders it can't make (OneDrive's, or a locked one). */
 export interface Disk {
   entries(folder: string): Promise<DiskEntry[]>
   /** Whether this is a folder itself, not a link to one. */
   isRealFolder(path: string): Promise<boolean>
+  /** Whether this is a file itself, not a link to one. */
+  isRealFile(path: string): Promise<boolean>
 }
 
 export const DISK: Disk = {
   entries: (folder) => readdir(folder, { withFileTypes: true }),
   isRealFolder: async (path) => (await lstat(path)).isDirectory(),
+  isRealFile: async (path) => (await lstat(path)).isFile(),
 }
 
 export interface FolderSearchOptions {
@@ -84,7 +87,7 @@ const NOTHING: LookedIn = { repository: null, folders: [] }
 
 async function lookIn(path: string, disk: Disk): Promise<LookedIn> {
   const entries = await disk.entries(path)
-  const repository = await repositoryAt(path, entries.find((entry) => entry.name === '.git'))
+  const repository = await repositoryAt(path, entries.find((entry) => entry.name === '.git'), disk)
   if (repository) return { repository, folders: [] }
   const inside = await Promise.all(entries.map(async (entry) => ((await isWorthLooking(path, entry, disk)) ? entry.name : [])))
   return { repository: null, folders: inside.flat().sort(compareNames).map((name) => join(path, name)) }
@@ -104,12 +107,15 @@ async function isWorthLooking(parent: string, entry: DiskEntry, disk: Disk): Pro
  * repository has gone, doesn't make the folder a repository. Nor does one that leads to a bare repository: there are no
  * files to see there, but such a folder is where some keep the worktrees of one, which the search then finds inside it.
  */
-async function repositoryAt(path: string, dotGit: DiskEntry | undefined): Promise<FoundFolder | null> {
+async function repositoryAt(path: string, dotGit: DiskEntry | undefined, disk: Disk): Promise<FoundFolder | null> {
   if (!dotGit) return null
-  const gitFolder = dotGit.isFile() ? await gitFolderNamedIn(join(path, '.git')) : join(path, '.git')
+  const dotGitPath = join(path, '.git')
+  // A file can be listed as a link without being one, as OneDrive's folder is (`isWorthLooking`).
+  const isFile = dotGit.isFile() || (dotGit.isSymbolicLink() && (await disk.isRealFile(dotGitPath).catch(() => false)))
+  const gitFolder = isFile ? await gitFolderNamedIn(dotGitPath) : dotGitPath
   if (gitFolder === null || !(await exists(join(gitFolder, 'HEAD')))) return null
   // Only a file leads to a worktree's: a repository of its own may be in a folder that is called 'worktrees'.
-  const worktreeOf = dotGit.isFile() ? worktreeOwner(gitFolder) : null
+  const worktreeOf = isFile ? worktreeOwner(gitFolder) : null
   if (worktreeOf === null && (await isBare(gitFolder))) return null
   return { path, worktreeOf }
 }

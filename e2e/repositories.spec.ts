@@ -99,6 +99,12 @@ test.describe('the two views of the list', () => {
     await expect(rows(page).first()).not.toContainText('C:\\dev\\build-tools')
 
     await button.click()
+    await menu.getByText('Sort by').click()
+    await expect(choice('Name')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+
+    await button.click()
     await page.mouse.click(700, 500)
     await expect(menu).toBeHidden()
   })
@@ -129,9 +135,11 @@ test.describe('the order of the list', () => {
     await page.keyboard.press('ArrowDown')
     await expect(row(page, 'inventory-service')).toBeFocused()
 
+    // It is opened, and remembered, only once the keys have rested on it: then its commits are read.
+    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
     await page.reload()
-    await expect(rows(page)).toHaveCount(5)
-    await expect(sidebar(page).getByRole('button', { pressed: true }).first()).toBeVisible()
+    await expectOrder(page, 'inventory-service', 'pricing-api', 'build-tools', 'dotfiles', 'storefront-web')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
   })
 
   test('a pinned repository goes above a line at the top, with the keyboard still on its Pin, and stays there', async ({ page }) => {
@@ -196,6 +204,15 @@ test.describe('finding a repository', () => {
     await expect(box(page)).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(row(page, 'dotfiles')).toBeFocused()
+  })
+
+  test('Esc on the button that clears the text leaves the keyboard in the box', async ({ page }) => {
+    await box(page).fill('pricing')
+    await box(page).press('Tab')
+    await expect(sidebar(page).getByRole('button', { name: 'Clear the text' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(box(page)).toHaveValue('')
+    await expect(box(page)).toBeFocused()
   })
 
   test('Ctrl+K stays out of dialogs, and adding a repository clears the box', async ({ page }) => {

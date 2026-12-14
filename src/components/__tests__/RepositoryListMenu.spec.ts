@@ -54,6 +54,14 @@ describe('RepositoryListMenu', () => {
     expect(document.activeElement).toBe(button(wrapper).element)
   })
 
+  it('keeps the focus on its choice when something in it that isn’t one is pressed', async () => {
+    const wrapper = await opened()
+    const pressed = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    wrapper.get('[role="group"] > div').element.dispatchEvent(pressed)
+    // What a browser does with a press it may act on is take the focus away; jsdom doesn't, and e2e checks it.
+    expect(pressed.defaultPrevented).toBe(true)
+  })
+
   it('makes a choice of view with a click', async () => {
     const wrapper = await opened()
     await wrapper.findAll('[role="menuitemradio"]').at(-1)!.trigger('click')

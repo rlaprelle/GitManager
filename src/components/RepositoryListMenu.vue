@@ -121,12 +121,14 @@ onBeforeUnmount(close)
     >
       <GmIcon name="list-options" />
     </button>
+    <!-- Pressing a heading or the edge would take the focus off the choices, and the menu's keys with it. -->
     <div
       v-if="place"
       role="menu"
       aria-label="List options"
       class="fixed z-20 rounded-lg border border-gm-line-strong bg-gm-raised p-1.5 text-[13px] text-gm-text shadow-2xl"
       :style="{ ...place, width: `${MENU_WIDTH}px` }"
+      @mousedown.prevent
       @keydown="onMenuKeydown"
     >
       <div v-for="group in groups" :key="group.label" role="group" :aria-label="group.label">

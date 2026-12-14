@@ -59,6 +59,27 @@ describe('opening the app again', () => {
     expect((await start(storage)).gm.repository.value?.name).toBe('storefront-web')
   })
 
+  it('opens the one the arrow keys rested on, though a refresh that began before ended on the way', async () => {
+    let answer = () => {}
+    const { gm, storage } = await start(undefined, (source) => {
+      const list = source.listRepositories.bind(source)
+      let readings = 0
+      source.listRepositories = async () => {
+        const listed = await list()
+        if (++readings > 1) await new Promise<void>((resolve) => (answer = resolve))
+        return listed
+      }
+    })
+    const refreshing = gm.refresh()
+    await new Promise((resolve) => setTimeout(resolve))
+    const resting = gm.moveToRepository('storefront')
+    answer()
+    await Promise.all([refreshing, resting])
+    expect(gm.repository.value?.name).toBe('storefront-web')
+    expect(gm.commits.value).not.toHaveLength(0)
+    expect((await start(storage)).gm.repository.value?.name).toBe('storefront-web')
+  })
+
   it('opens the first one shown when the one that was open has been taken off the list meanwhile', async () => {
     const { gm, storage } = await start()
     await gm.selectRepository('pricing')

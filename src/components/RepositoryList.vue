@@ -63,6 +63,7 @@ async function show(id: string | undefined): Promise<void> {
 const finding = computed(() => isFinding(props.findText))
 const noMatch = computed(() => (finding.value && props.repositories.length === 0 ? `No repositories match “${props.findText.trim()}”` : ''))
 const findBox = useTemplateRef<HTMLInputElement>('findBox')
+const clearButton = useTemplateRef<HTMLButtonElement>('clearButton')
 
 /** Puts the keyboard in the box, with what is typed there selected, so that typing starts over. */
 function focusFind(): void {
@@ -124,6 +125,8 @@ function onFindKeydown(event: KeyboardEvent): void {
 /** Esc anywhere in the pane clears the text; with none, it takes the keyboard from the box to the open repository. */
 function onEscape(event: KeyboardEvent): void {
   if (event.isComposing) return
+  // The button goes with the text, and would take the focus with it.
+  if (event.target === clearButton.value) return clearFind()
   if (props.findText !== '') emit('find', '')
   else if (event.target === findBox.value) void focusRow(props.selectedId)
 }
@@ -214,6 +217,7 @@ const headerButton =
       />
       <button
         v-if="findText"
+        ref="clearButton"
         type="button"
         aria-label="Clear the text"
         title="Clear"

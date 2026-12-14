@@ -55,6 +55,16 @@ describe('repositoryListMemory', () => {
     expect(repositoryListMemory(storage).settledOpenedAt.value).toEqual(memory.record.value.openedAt)
   })
 
+  it('forgets a removed repository’s place in the order too, so that one added again counts as never opened', () => {
+    const memory = repositoryListMemory(memoryStorage())
+    memory.opened('a')
+    memory.opened('b')
+    memory.settleOrder()
+    memory.opened('a')
+    memory.forget('a')
+    expect(Object.keys(memory.settledOpenedAt.value)).toEqual(['b'])
+  })
+
   it('starts with the defaults when what was saved is damaged, and saves over it', () => {
     const storage = memoryStorage()
     storage.setItem(REPOSITORY_LIST_KEY, 'not JSON')

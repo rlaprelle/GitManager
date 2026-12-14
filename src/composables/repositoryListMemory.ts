@@ -62,7 +62,11 @@ export function repositoryListMemory(storage: TextStorage | null = browserStorag
       opened(id)
       settledOpenedAt.value = { ...settledOpenedAt.value, [id]: record.value.openedAt[id]! }
     },
-    forget: (id) => change(withoutRepository(record.value, id)),
+    forget: (id) => {
+      change(withoutRepository(record.value, id))
+      const { [id]: _forgotten, ...others } = settledOpenedAt.value
+      settledOpenedAt.value = others
+    },
     setView: (view) => change({ ...record.value, view }),
     setOrder: (order) => {
       change({ ...record.value, order })

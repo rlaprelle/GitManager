@@ -100,6 +100,7 @@ describe('searching a folder for repositories to add', () => {
     searches[0]!.find(repo('late'))
     await flow.closeFolderSearch()
     expect(flow.folderSearch.value).toMatchObject({ adding: true, state: 'stopped', found: [{ id: 'api' }] })
+    expect(source.stopFinding).toHaveBeenCalledTimes(1)
     expect(source.addFoundRepositories).not.toHaveBeenCalled()
     endRefresh()
     await adding

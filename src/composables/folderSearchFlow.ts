@@ -97,9 +97,11 @@ export function useFolderSearchFlow({ source, report, runAdding, listAdded }: Fo
       // What the button said when it was pressed: nothing found, ticked or cancelled while a refresh ends changes it.
       search.adding = true
       search.error = null
-      if (search.state === 'looking') search.state = 'stopped'
+      const wasLooking = search.state === 'looking'
+      if (wasLooking) search.state = 'stopped'
       const wanted = search.found.filter((repo) => search.ticked.has(repo.id)).map((repo) => repo.id)
       try {
+        if (wasLooking) await source.stopFinding()
         await refreshed
         const added = await source.addFoundRepositories(wanted)
         folderSearch.value = null

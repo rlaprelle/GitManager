@@ -425,6 +425,17 @@ describe('RepositoryList finding a repository', () => {
     expect(document.activeElement).toBe(box(wrapper).element)
   })
 
+  it('leaves the keyboard in the box when Esc is pressed on that button, which goes with the text', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'api')
+    const clear = wrapper.get<HTMLElement>('button[aria-label="Clear the text"]')
+    clear.element.focus()
+    await clear.trigger('keydown', { key: 'Escape' })
+    await settled(wrapper)
+    expect(box(wrapper).element.value).toBe('')
+    expect(document.activeElement).toBe(box(wrapper).element)
+  })
+
   it('shows the first match at the top, and the open repository again once the text is gone', async () => {
     const wrapper = mountFinding('storefront')
     const scroller = wrapper.get('.overflow-auto').element

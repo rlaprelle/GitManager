@@ -68,6 +68,7 @@ describe('findRepositories', () => {
   it('looks in a folder that is only listed as a link, as OneDrive’s is', async () => {
     await repositories('OneDrive/app', 'lost/app')
     const listedAsLink: Disk = {
+      ...DISK,
       isRealFolder: async (path) => {
         if (path === join(root, 'lost')) throw new Error('gone meanwhile')
         return DISK.isRealFolder(path)
@@ -78,6 +79,23 @@ describe('findRepositories', () => {
         ),
     }
     expect((await search(root, listedAsLink)).paths).toEqual(['OneDrive/app'])
+  })
+
+  it('reads a .git file that is only listed as a link, as some programs that keep files online list theirs', async () => {
+    await repositories('app')
+    await file('app/.git/worktrees/app-hotfix/HEAD', 'ref: refs/heads/hotfix\n')
+    await file('app-hotfix/.git', `gitdir: ${join(root, 'app', '.git', 'worktrees', 'app-hotfix')}\n`)
+    const listedAsLink: Disk = {
+      ...DISK,
+      entries: async (folder) =>
+        (await DISK.entries(folder)).map((entry) =>
+          entry.isFile() ? { name: entry.name, isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true } : entry,
+        ),
+    }
+    expect((await search(root, listedAsLink)).found).toEqual([
+      { path: join(root, 'app'), worktreeOf: null },
+      { path: join(root, 'app-hotfix'), worktreeOf: 'app' },
+    ])
   })
 
   it('counts the folders it can’t read, and goes on past them', async () => {

@@ -92,7 +92,7 @@ const action =
         </template>
       </button>
     </div>
-    <div class="absolute flex gap-0.5" :class="compact ? 'top-[3px] right-1.5' : 'right-1.5 bottom-1.5'">
+    <div role="none" class="absolute flex gap-0.5" :class="compact ? 'top-[3px] right-1.5' : 'right-1.5 bottom-1.5'">
       <div role="gridcell" class="flex">
         <button
           type="button"

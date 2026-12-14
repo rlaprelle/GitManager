@@ -1325,7 +1325,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * reloads, and the selected commit stays selected if it still exists. `announce` reports it
    * in the status bar (an explicit refresh); otherwise it's silent (the window regaining focus).
    * Skipped while an operation runs, since it reloads what it changed itself, and while a
-   * repository opens, since its reload would replace the opening one and lose a branch picked meanwhile.
+   * repository opens, since its reload would replace the opening one and lose a branch picked meanwhile;
+   * one that begins to open while the list is read is left to itself too.
    */
   async function refresh(options: { announce?: boolean } = {}): Promise<void> {
     if (refreshInFlight || loading.value || operationRunning.value || openingRepository()) return
@@ -1375,6 +1376,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await openRepositoryOrClose()
       return
     }
+    // The user went to another, or one was added, while the list was read: it is being read already, and reloading it
+    // here would take its place.
+    if (openingRepository()) return
     const [, , stashesLoaded] = await Promise.all([
       branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches')),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
