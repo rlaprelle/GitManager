@@ -101,13 +101,23 @@ async function isWorthLooking(parent: string, entry: DiskEntry, disk: Disk): Pro
 /**
  * The repository a folder is, if its `.git` leads to one: `.git` is the repository, or a file that says where that is
  * (`gitdir: …`), as a worktree's and a submodule's do. One that leads nowhere, such as that of a worktree whose
- * repository has gone, doesn't make the folder a repository.
+ * repository has gone, doesn't make the folder a repository. Nor does one that leads to a bare repository: there are no
+ * files to see there, but such a folder is where some keep the worktrees of one, which the search then finds inside it.
  */
 async function repositoryAt(path: string, dotGit: DiskEntry | undefined): Promise<FoundFolder | null> {
   if (!dotGit) return null
   const gitFolder = dotGit.isFile() ? await gitFolderNamedIn(join(path, '.git')) : join(path, '.git')
   if (gitFolder === null || !(await exists(join(gitFolder, 'HEAD')))) return null
-  return { path, worktreeOf: worktreeOwner(gitFolder) }
+  // Only a file leads to a worktree's: a repository of its own may be in a folder that is called 'worktrees'.
+  const worktreeOf = dotGit.isFile() ? worktreeOwner(gitFolder) : null
+  if (worktreeOf === null && (await isBare(gitFolder))) return null
+  return { path, worktreeOf }
+}
+
+/** The second file is where git moves the setting when one of the repository's worktrees gets settings of its own. */
+async function isBare(gitFolder: string): Promise<boolean> {
+  const configs = await Promise.all(['config', 'config.worktree'].map((name) => readFile(join(gitFolder, name), 'utf8').catch(() => '')))
+  return configs.some((config) => /^\s*bare\s*=\s*true\s*$/im.test(config))
 }
 
 async function gitFolderNamedIn(file: string): Promise<string | null> {
@@ -121,7 +131,7 @@ function worktreeOwner(gitFolder: string): string | null {
   const worktrees = dirname(gitFolder)
   if (basename(worktrees) !== 'worktrees') return null
   const owner = dirname(worktrees)
-  return basename(owner) === '.git' ? basename(dirname(owner)) : basename(owner, '.git')
+  return ['.git', '.bare'].includes(basename(owner)) ? basename(dirname(owner)) : basename(owner, '.git')
 }
 
 function exists(path: string): Promise<boolean> {

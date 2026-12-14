@@ -866,6 +866,82 @@ describe('useGitManager', () => {
       expect(adding.status.value).toBe('Added 12 repositories')
     })
 
+    it('keeps a removed repository off the list when a refresh read the list before', async () => {
+      const source = new MockGitDataSource()
+      const gm = await loadedManager(source)
+      const readBefore = await source.listRepositories()
+      let answer = () => {}
+      vi.spyOn(source, 'listRepositories').mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(readBefore))))
+      const refreshing = gm.refresh()
+      await gm.removeRepository('pricing')
+      answer()
+      await refreshing
+      expect(gm.repositories.value.map((repo) => repo.id)).not.toContain('pricing')
+    })
+
+    it('keeps a repository added, and one removed off the list, while a refresh read the list before', async () => {
+      const inner = new MockGitDataSource()
+      const everything = await inner.listRepositories()
+      inner.addRepository = async () => ({ repository: { ...everything[4]!, id: 'newone', name: 'newone' }, message: 'Added newone' })
+      const held = heldSource(inner)
+      const gm = await loadedManager(held.source)
+      const getBranches = inner.getBranches.bind(inner)
+      inner.getBranches = (id) => getBranches(id === 'newone' ? 'dotfiles' : id)
+      const getHistory = inner.getHistory.bind(inner)
+      inner.getHistory = (id, limit) => getHistory(id === 'newone' ? 'dotfiles' : id, limit)
+
+      held.hold('listRepositories')
+      const refreshing = gm.refresh()
+      await settle()
+      await gm.addRepository()
+      await gm.removeRepository('pricing')
+      const ids = () => gm.repositories.value.map((repo) => repo.id)
+      expect(ids()).toContain('newone')
+
+      inner.listRepositories = async () => [...everything.filter((repo) => repo.id !== 'pricing'), { ...everything[4]!, id: 'newone', name: 'newone' }]
+      // The list as it was before either; the app asks again instead of showing it.
+      await held.callsTo('listRepositories')[0]!.release()
+      await settle()
+      expect(held.callsTo('listRepositories')).toHaveLength(2)
+      expect(ids()).toContain('newone')
+      expect(ids()).not.toContain('pricing')
+      expect(gm.repository.value?.id).toBe('newone')
+      await held.callsTo('listRepositories')[1]!.release()
+      await refreshing
+      expect(gm.repository.value?.id).toBe('newone')
+      expect(ids()).not.toContain('pricing')
+    })
+
+    it('takes what is ticked as Add is pressed, not once a refresh has ended, and can’t be cancelled meanwhile', async () => {
+      const held = heldSource(new MockGitDataSource(undefined, 0))
+      const adding = await loadedManager(held.source)
+      await adding.addRepository()
+      await vi.waitFor(() => expect(adding.folderSearch.value?.state).toBe('finished'))
+      held.hold('listRepositories')
+      const refreshing = adding.refresh()
+      const added = adding.addTickedRepositories()
+      expect(adding.folderSearch.value).toMatchObject({ adding: true })
+      adding.untickAllFound()
+      await adding.closeFolderSearch()
+      expect(adding.folderSearch.value).not.toBeNull()
+      await held.callsTo('listRepositories')[0]!.release()
+      await Promise.all([refreshing, added])
+      expect(adding.status.value).toBe('Added 12 repositories')
+    })
+
+    it('opens the first one added from a folder when none is open, though another is first by name', async () => {
+      const source = new MockGitDataSource([], 0)
+      const samples = await new MockGitDataSource().listRepositories()
+      source.addFoundRepositories = async () => samples.filter((repo) => ['pricing', 'storefront'].includes(repo.id)).reverse()
+      source.getHistory = async () => ({ commits: [], graph: [], hasMore: false }) as never
+      const adding = await loadedManager(source)
+      await adding.addRepository()
+      await vi.waitFor(() => expect(adding.folderSearch.value?.state).toBe('finished'))
+      await adding.addTickedRepositories()
+      expect(adding.shownRepositories.value[0]?.id).toBe('pricing')
+      expect(adding.repository.value?.id).toBe('storefront')
+    })
+
     it('opens the first repository added from a folder when none is open', async () => {
       const adding = await loadedManager(new MockGitDataSource([], 0))
       await adding.addRepository()

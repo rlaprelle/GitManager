@@ -29,15 +29,16 @@ function setup() {
   const report = { info: vi.fn(), notice: vi.fn(), warn: vi.fn(), failure: vi.fn(), retract: vi.fn() }
   const listAdded = vi.fn(async (added: Repository[]) => void events.push(`listed ${added.map(({ name }) => name).join(' ')}`))
   let otherOperationRuns = false
+  let refreshed = Promise.resolve()
   const flow = useFolderSearchFlow({
     source,
     report,
     runAdding: async (work) => {
-      if (!otherOperationRuns) await work()
+      if (!otherOperationRuns) await work(refreshed)
     },
     listAdded,
   })
-  return { flow, source, report, listAdded, searches, whileAnotherOperationRuns: () => (otherOperationRuns = true) }
+  return { flow, source, report, listAdded, searches, whileAnotherOperationRuns: () => (otherOperationRuns = true), afterRefresh: (refresh: Promise<void>) => (refreshed = refresh) }
 }
 
 const tickedIn = (flow: ReturnType<typeof useFolderSearchFlow>) => [...flow.folderSearch.value!.ticked]
@@ -86,6 +87,22 @@ describe('searching a folder for repositories to add', () => {
       return ids.map((id) => ({ id, name: id }) as Repository)
     })
     await flow.addTicked()
+    expect(source.addFoundRepositories).toHaveBeenCalledWith(['api'])
+  })
+
+  it('stops looking and takes what is ticked as soon as it is asked to add, though a refresh has to end first', async () => {
+    const { flow, source, searches, afterRefresh } = setup()
+    let endRefresh = () => {}
+    afterRefresh(new Promise((resolve) => (endRefresh = resolve)))
+    void flow.searchFolder('C:\\dev')
+    searches[0]!.find(repo('api'))
+    const adding = flow.addTicked()
+    searches[0]!.find(repo('late'))
+    await flow.closeFolderSearch()
+    expect(flow.folderSearch.value).toMatchObject({ adding: true, state: 'stopped', found: [{ id: 'api' }] })
+    expect(source.addFoundRepositories).not.toHaveBeenCalled()
+    endRefresh()
+    await adding
     expect(source.addFoundRepositories).toHaveBeenCalledWith(['api'])
   })
 

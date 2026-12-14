@@ -131,12 +131,35 @@ describe('findRepositories', () => {
     expect((await search()).paths).toEqual(['empty/app'])
   })
 
+  const git = (...args: string[]) =>
+    promisify(execFile)('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+      cwd: root,
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no.gitconfig') },
+    })
+
+  it('finds the worktrees kept beside a bare repository, and not the folder that only holds them', async () => {
+    await git('init', '--quiet', '.source')
+    await git('-C', '.source', 'commit', '--quiet', '--allow-empty', '-m', 'Start')
+    await git('clone', '--quiet', '--bare', '.source', 'inside/.bare')
+    await file('inside/.git', 'gitdir: ./.bare\n')
+    await git('-C', 'inside', 'worktree', 'add', '--quiet', '--detach', 'main')
+    await git('clone', '--quiet', '--bare', '.source', 'as-git/.git')
+    await git('-C', 'as-git', 'worktree', 'add', '--quiet', '--detach', 'next')
+    // Where git keeps this setting once one of its worktrees has settings of its own.
+    await git('-C', 'as-git/.git', 'config', 'extensions.worktreeConfig', 'true')
+    await git('-C', 'as-git/.git', 'config', '--worktree', 'core.bare', 'true')
+    await git('-C', 'as-git/.git', 'config', '--local', '--unset', 'core.bare')
+    const { found, paths } = await search()
+    expect(paths).toEqual(['as-git/next', 'inside/main'])
+    expect(found.map(({ worktreeOf }) => worktreeOf)).toEqual(['as-git', 'inside'])
+  })
+
+  it('takes a repository for what it is when its folder is called worktrees', async () => {
+    await repositories('worktrees')
+    expect((await search()).found).toEqual([{ path: join(root, 'worktrees'), worktreeOf: null }])
+  })
+
   it('knows git’s own worktrees and repositories whose .git is a file apart', async () => {
-    const git = (...args: string[]) =>
-      promisify(execFile)('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
-        cwd: root,
-        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no.gitconfig') },
-      })
     await git('init', '--quiet', 'app')
     await git('-C', 'app', 'commit', '--quiet', '--allow-empty', '-m', 'Start')
     await git('-C', 'app', 'worktree', 'add', '--quiet', '../app-hotfix')

@@ -56,9 +56,12 @@ describe('RepositoryStore', () => {
   })
 
   it('adds none of many when the list can’t be saved', async () => {
-    const store = new RepositoryStore(join(dirname(file), 'web.json', 'not-a-folder.json'))
-    await writeFile(join(dirname(file), 'web.json'), '')
+    const web = await added(new RepositoryStore(file), 'C:\\dev\\web')
+    const refused = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    const store = new RepositoryStore(file, async () => Promise.reject(refused))
     await expect(store.addAll(['C:\\dev\\api', 'C:\\dev\\docs'])).rejects.toThrow()
+    expect(await store.list()).toEqual([web])
+    expect(await new RepositoryStore(file).list()).toEqual([web])
   })
 
   it('removes a repository by id and keeps the rest', async () => {

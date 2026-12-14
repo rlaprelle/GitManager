@@ -683,11 +683,11 @@ export class GitCliDataSource implements GitDataSource {
     )
   }
 
-  /** One repository's list entry. A repository git can't read is still listed, with the problem. */
   private summarizeAll(stored: readonly StoredRepository[]): Promise<Repository[]> {
     return mapAtMost(READ_AT_ONCE, stored, (repo) => this.summarize(repo))
   }
 
+  /** One repository's list entry. A repository git can't read is still listed, with the problem. */
   private async summarize(stored: StoredRepository): Promise<Repository> {
     try {
       return await readSummary(stored)

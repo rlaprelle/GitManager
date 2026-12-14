@@ -1188,13 +1188,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   const adding = useFolderSearchFlow({ source, report, runAdding, listAdded })
 
-  async function runAdding(work: () => Promise<void>): Promise<void> {
+  async function runAdding(work: (refreshed: Promise<void>) => Promise<void>): Promise<void> {
     if (operationRunning.value) return
     runningOperation.value = 'addRepositories'
     try {
-      // What a refresh read before would replace the list, and lose them.
-      await refreshInFlight
-      await work()
+      await work(refreshInFlight ?? Promise.resolve())
     } finally {
       runningOperation.value = null
     }
@@ -1202,7 +1200,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   async function listAdded(added: Repository[]): Promise<void> {
     for (const repo of added) list(repo)
-    if (!repository.value) await openRepositoryOrClose()
+    if (!repository.value) await openRepositoryOrClose(added[0]?.id)
   }
 
   // ---- cloning ----
@@ -1282,6 +1280,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   function list(added: Repository): void {
     if (repositoryWithId(added.id)) return
     repositories.value.push(added)
+    listChanges++
     // So that it can be seen.
     findText.value = ''
   }
@@ -1297,6 +1296,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     staging.forgetCommitDraft(id)
     listMemory.forget(id)
     repositories.value = repositories.value.filter((repo) => repo.id !== id)
+    listChanges++
     if (wasOpen) await openRepositoryOrClose()
   }
 
@@ -1312,6 +1312,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   // ---- refreshing ----
+
+  /** How often a repository has been added to the list or removed from it. */
+  let listChanges = 0
 
   /** The refresh running now, if any. */
   let refreshInFlight: Promise<void> | null = null
@@ -1348,9 +1351,22 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   async function rereadEverything(announce: boolean): Promise<void> {
-    repositories.value = await source.listRepositories()
+    repositories.value = await listedNow()
     await refreshOpenRepository()
     if (announce && repository.value) report.info(`Refreshed ${repository.value.name}`)
+  }
+
+  /**
+   * The list, read again if a repository was added or removed meanwhile: reading a long one takes seconds, and what was
+   * read before would take the one added off the screen, or put the one removed back on it. The folder picker makes this
+   * common: closing it gives the window the focus, which starts a refresh.
+   */
+  async function listedNow(): Promise<Repository[]> {
+    for (;;) {
+      const before = listChanges
+      const listed = await source.listRepositories()
+      if (listChanges === before) return listed
+    }
   }
 
   async function refreshOpenRepository(): Promise<void> {

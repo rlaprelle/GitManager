@@ -266,6 +266,19 @@ describe('RepositoryList with the keyboard', () => {
     }
   })
 
+  it('keeps the Tab stop on the row with the focus when another row moves past it', async () => {
+    const wrapper = mountInDocument()
+    const inOrder = (...ids: string[]) => ids.map((id) => listed.find((repo) => repo.id === id)!)
+    await wrapper.setProps({ repositories: inOrder('pricing', 'dotfiles'), selectedId: 'dotfiles' })
+    for (const order of [['dotfiles', 'pricing'], ['pricing', 'dotfiles']]) {
+      wrapper.get<HTMLElement>('button[aria-label="Pin pricing-api"]').element.focus()
+      await wrapper.setProps({ repositories: inOrder(...order) })
+      await wrapper.vm.$nextTick()
+      expect(focusedLabel()).toBe('Pin pricing-api')
+      expect(tabStops(wrapper), order.join()).toEqual(['row', 'Pin pricing-api', 'Remove pricing-api from the list'])
+    }
+  })
+
   it('leaves Enter on a repository to its button, which is a click', async () => {
     const wrapper = mountInDocument()
     const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })

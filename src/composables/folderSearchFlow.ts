@@ -20,8 +20,11 @@ export interface FolderSearch extends FolderSearchProgress {
 export interface FolderSearchHost {
   source: Pick<GitDataSource, 'findRepositories' | 'stopFinding' | 'addFoundRepositories'>
   report: Reporter
-  /** Runs `work` as the one operation running, after a refresh already going; does nothing while another runs. */
-  runAdding(work: () => Promise<void>): Promise<void>
+  /**
+   * Runs `work` at once as the one operation running, handing it what to wait for before it changes the list: the end of
+   * a refresh already going. Does nothing while another operation runs.
+   */
+  runAdding(work: (refreshed: Promise<void>) => Promise<void>): Promise<void>
   /** Puts added repositories on the list, and opens the first when none is open. */
   listAdded(added: Repository[]): Promise<void>
 }
@@ -90,12 +93,14 @@ export function useFolderSearchFlow({ source, report, runAdding, listAdded }: Fo
   async function addTicked(): Promise<void> {
     const search = folderSearch.value
     if (!search || search.adding || search.ticked.size === 0) return
-    await runAdding(async () => {
+    await runAdding(async (refreshed) => {
+      // What the button said when it was pressed: nothing found, ticked or cancelled while a refresh ends changes it.
       search.adding = true
       search.error = null
       if (search.state === 'looking') search.state = 'stopped'
+      const wanted = search.found.filter((repo) => search.ticked.has(repo.id)).map((repo) => repo.id)
       try {
-        const wanted = search.found.filter((repo) => search.ticked.has(repo.id)).map((repo) => repo.id)
+        await refreshed
         const added = await source.addFoundRepositories(wanted)
         folderSearch.value = null
         await listAdded(added)
