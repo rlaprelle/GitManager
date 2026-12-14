@@ -53,6 +53,14 @@ describe('RepositoryRow', () => {
     expect(remove(mountRow()).classes()).toContain('opacity-0')
   })
 
+  it('shows what is wrong in the branch’s place when detailed too, and a pin in place of the folder on a pinned one', () => {
+    const text = own(mountRow(GONE, 'detailed')).text()
+    expect(text).toContain('Folder not found')
+    expect(text).not.toContain('on ')
+    const icon = (pinned: boolean) => own(mountRow(WEB, 'detailed', pinned)).get('svg').html()
+    expect(icon(true)).not.toBe(icon(false))
+  })
+
   it('has a button that pins the repository, or unpins one that is pinned', async () => {
     const row = mountRow()
     await row.get('button[aria-label="Pin storefront-web"]').trigger('click')
