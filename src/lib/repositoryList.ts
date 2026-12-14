@@ -60,3 +60,10 @@ export function repositoryToOpen(shown: readonly Repository[], wantedId: string 
   const readable = shown.filter((repo) => repo.problem === null)
   return readable.find((repo) => repo.id === wantedId) ?? readable[0] ?? shown[0]
 }
+
+const NAMES = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+
+/** Names as people sort them: capitals make no difference, and numbers go by their size ('api-2' before 'api-10'). */
+export function compareNames(a: string, b: string): number {
+  return NAMES.compare(a, b)
+}

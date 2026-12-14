@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { basename, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import {
   autoStashMessage,
   localNameOf,
@@ -77,8 +77,11 @@ import type {
   StashResolutions,
   UnfinishedOperation,
   FileDiff,
+  FolderSearchResult,
+  FoundRepository,
   WorkingTreeChange,
 } from '../../../src/types/git'
+import { mapAtMost } from '../atMost'
 import { cloneInto, planClone } from './cloneInto'
 import { commitIdentity, commitStaged, previewAmend, saveCommitIdentity } from './commit'
 import { type DeleteContext, deleteBranch, previewDelete } from './deleteBranch'
@@ -86,6 +89,7 @@ import { type TrashItem, discardFileRun, discardPaths } from './discard'
 import { merge, mergeConflicts, previewMerge, unfinishedOperation } from './merge'
 import { type CompareLookup, PickedFiles, compareSides, requireBranch } from './compareSides'
 import { lastFetchTime, preservingFetchHead } from './fetchHead'
+import { FolderSearch } from './folderSearch'
 import { networkAccessFor } from './network'
 import { applyRun } from './partialStaging'
 import { carryingTo } from './settledStash'
@@ -146,6 +150,8 @@ export interface RepositoryCatalog {
   list(): Promise<StoredRepository[]>
   /** Adds a folder, or finds the existing entry for it. */
   add(path: string): Promise<AddedRepository>
+  /** The same for many, all or none of them, answered in the same order. */
+  addAll(paths: string[]): Promise<AddedRepository[]>
   remove(id: string): Promise<void>
 }
 
@@ -156,6 +162,13 @@ export type ChooseFolder = (title: string) => Promise<string | null>
 export type ChooseFile = () => Promise<string | null>
 
 const FOLDER_NOT_FOUND = 'Folder not found'
+
+/**
+ * How many repositories the list reads at a time, each with several git processes. Windows starts a process on the main
+ * process's own thread: reading 210 repositories all at once froze the app for 8 s, and 8 at a time, which takes half
+ * as long in all, for less than a tenth of one.
+ */
+const READ_AT_ONCE = 8
 
 /** What git gives as the remote of an upstream branch in the same repository. */
 const THIS_REPOSITORY = '.'
@@ -196,6 +209,7 @@ export class GitCliDataSource implements GitDataSource {
     private readonly maxDiffBytes: number = MAX_GIT_OUTPUT_BYTES,
   ) {
     // Built here, not as a field: fields are set before the constructor's parameters (maxDiffBytes) are.
+    this.search = new FolderSearch(async () => (await this.repositories.list()).map((repo) => repo.path))
     this.compareLookup = {
       folderOf: (repoId) => this.folderOf(repoId),
       branchNamesOf: async (folder) => {
@@ -219,21 +233,39 @@ export class GitCliDataSource implements GitDataSource {
   /** Stops the clone that is running, if one is. */
   private stopRunningClone: AbortController | null = null
 
+  /** The folder being searched for repositories to add, and what was found in it. */
+  private readonly search: FolderSearch
+
   async listRepositories(): Promise<Repository[]> {
-    const stored = await this.repositories.list()
-    return Promise.all(stored.map((repo) => this.summarize(repo)))
+    return this.summarizeAll(await this.repositories.list())
   }
 
-  /** Adds the repository the chosen folder belongs to, by its top folder, so a subfolder works too. */
+  /**
+   * Adds the repository the chosen folder belongs to, by its top folder, so a subfolder works too. A folder in none is
+   * one to search for repositories.
+   */
   async addRepository(): Promise<AddRepositoryResult> {
-    const chosen = await this.chooseFolder('Add repository')
+    const chosen = await this.chooseFolder('Choose a repository, or a folder of repositories')
     if (chosen === null) return { repository: null, message: '' }
-    const topFolder = await git(chosen, ['rev-parse', '--show-toplevel']).catch(() => {
-      throw new GitError(`${chosen} isn’t inside a git repository`)
-    })
-    const { repository: stored, added } = await this.repositories.add(normalize(topFolder.trim()))
+    const topFolder = await topFolderOf(chosen)
+    if (topFolder === null) return { repository: null, message: '', folderToSearch: await this.search.choose(chosen) }
+    const { repository: stored, added } = await this.repositories.add(topFolder)
     const repository = await this.summarize(stored)
     return { repository, message: added ? `Added ${repository.name}` : `${repository.name} is already in the list` }
+  }
+
+  findRepositories(onFound: (found: FoundRepository[]) => void): Promise<FolderSearchResult> {
+    return this.search.find(onFound)
+  }
+
+  async stopFinding(): Promise<void> {
+    this.search.stop()
+  }
+
+  async addFoundRepositories(ids: string[]): Promise<Repository[]> {
+    this.search.stop()
+    const added = await this.repositories.addAll(this.search.foldersOf(ids))
+    return this.summarizeAll(added.map(({ repository }) => repository))
   }
 
   async chooseCloneFolder(): Promise<string | null> {
@@ -650,6 +682,10 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   /** One repository's list entry. A repository git can't read is still listed, with the problem. */
+  private summarizeAll(stored: readonly StoredRepository[]): Promise<Repository[]> {
+    return mapAtMost(READ_AT_ONCE, stored, (repo) => this.summarize(repo))
+  }
+
   private async summarize(stored: StoredRepository): Promise<Repository> {
     try {
       return await readSummary(stored)
@@ -698,6 +734,30 @@ export class GitCliDataSource implements GitDataSource {
     if (!(await isFolder(repo.path))) throw new GitError(`${FOLDER_NOT_FOUND}: ${repo.path}`)
     return repo.path
   }
+}
+
+/**
+ * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository it
+ * won't open (another Windows user's, a bare one, a damaged one), which is said rather than searched.
+ */
+async function topFolderOf(folder: string): Promise<string | null> {
+  // In English, whatever git's language is: the refusal is recognised by its words.
+  const asked = runGit(folder, ['rev-parse', '--show-toplevel'], { env: { LC_ALL: 'C' } })
+  return asked.then(
+    (topFolder) => normalize(topFolder.trim()),
+    whenGitFails(async (error) => {
+      if (!error.stderr.includes('not a git repository')) throw new GitError(`Git can’t open ${folder}: ${error.message}`)
+      if (await hasDotGit(folder)) throw new GitError(`${folder} has a .git folder, but git can’t read it as a repository`)
+      return null
+    }),
+  )
+}
+
+async function hasDotGit(folder: string): Promise<boolean> {
+  return stat(join(folder, '.git')).then(
+    () => true,
+    () => false,
+  )
 }
 
 async function readSummary({ id, path }: StoredRepository): Promise<Repository> {

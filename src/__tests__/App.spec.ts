@@ -5,6 +5,7 @@ import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSourc
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { heldSource } from '@/composables/__tests__/heldSource'
 import { longRepository } from '@/composables/__tests__/longRepository'
+import AddFolderDialog from '@/components/AddFolderDialog.vue'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
@@ -21,7 +22,7 @@ function statusText(wrapper: Awaited<ReturnType<typeof mountApp>>) {
   return wrapper.get('footer [role="status"]').text()
 }
 
-function buttonByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) {
+function buttonByText(wrapper: Pick<Awaited<ReturnType<typeof mountApp>>, 'findAll'>, text: string) {
   return wrapper.findAll('button').find((b) => b.text().includes(text))!
 }
 
@@ -591,6 +592,38 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
     expect(statusText(wrapper)).toBe('Added pricing-api')
+  })
+
+  it('adds the repositories found in a folder, from the first-run screen', async () => {
+    const wrapper = await mountApp(new MockGitDataSource([], 0))
+    await buttonByText(wrapper, 'Add repository…').trigger('click')
+    const dialog = wrapper.getComponent(AddFolderDialog)
+    await vi.waitFor(() => expect(dialog.text()).toContain('13 found'))
+    await buttonByText(dialog, 'Untick all').trigger('click')
+    await buttonByText(dialog, 'Tick all').trigger('click')
+    expect(buttonByText(dialog, 'Add 13 repositories').exists()).toBe(true)
+    const row = (name: string) => dialog.findAll('label').find((label) => label.text().startsWith(name))!
+    await row('api-gateway').get('input').setValue(false)
+    await row('website').get('input').setValue(false)
+    await buttonByText(dialog, 'Add 11 repositories').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('billing-service')
+    expect(wrapper.find('button[aria-label="Remove website from the list"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="Remove search-index from the list"]').exists()).toBe(true)
+    expect(statusText(wrapper)).toBe('Added 11 repositories')
+  })
+
+  it('stops looking in a folder, and closes adding nothing', async () => {
+    const wrapper = await mountApp(new MockGitDataSource(undefined, 5))
+    await wrapper.get('button[aria-label="Add repository"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.getComponent(AddFolderDialog)
+    await buttonByText(dialog, 'Stop looking').trigger('click')
+    await flushPromises()
+    expect(dialog.text()).toContain('Stopped before the end')
+    await buttonByText(dialog, 'Cancel').trigger('click')
+    expect(dialog.props('search')).toBeNull()
+    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(5)
   })
 
   it('reports a failed add on the first-run screen', async () => {

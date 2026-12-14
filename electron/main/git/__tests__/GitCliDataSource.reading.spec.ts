@@ -1,12 +1,12 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CLONE_CANCELLED, cloneCancelledLeavingFiles, isCloneCancelled } from '../../../../src/lib/clone'
 import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
 import { nothingToStage, nothingToUnstage } from '../../../../src/lib/staging'
-import type { ChangeHalf, FileStatus, StagingGroup } from '../../../../src/types/git'
+import type { ChangeHalf, FileStatus, FoundRepository, StagingGroup } from '../../../../src/types/git'
 import { FOLDER_FILES_SHOWN } from '../workingTree'
 import { GitCliDataSource } from '../GitCliDataSource'
 import {
@@ -554,10 +554,46 @@ describe('GitCliDataSource adding repositories', () => {
     expect(await choosing(null).addRepository()).toEqual({ repository: null, message: '' })
   })
 
-  it('refuses a folder that isn’t inside a git repository', async () => {
+  it('answers a folder in no repository as one to search, by its own name even when reached through a link', async () => {
     const plainFolder = join(fixtures.root, 'not-a-repository')
     await mkdir(plainFolder, { recursive: true })
-    await expect(choosing(plainFolder).addRepository()).rejects.toThrow(`${plainFolder} isn’t inside a git repository`)
+    const link = join(fixtures.root, 'link-to-it')
+    await symlink(plainFolder, link, 'junction')
+    for (const chosen of [plainFolder, link]) {
+      expect(await choosing(chosen).addRepository()).toEqual({ repository: null, message: '', folderToSearch: plainFolder })
+    }
+  })
+
+  it('says what is wrong with a damaged or bare repository, rather than searching it', async () => {
+    const damaged = join(fixtures.root, 'damaged')
+    await mkdir(join(damaged, '.git'), { recursive: true })
+    await expect(choosing(damaged).addRepository()).rejects.toThrow(
+      `${damaged} has a .git folder, but git can’t read it as a repository`,
+    )
+    const bare = join(fixtures.root, 'chosen-bare.git')
+    await gitInFixture(fixtures, fixtures.root, 'init', '--quiet', '--bare', bare)
+    await expect(choosing(bare).addRepository()).rejects.toThrow(`Git can’t open ${bare}: this operation must be run in a work tree`)
+  })
+
+  it('says so when the folder to search can’t be read', async () => {
+    const goneSince = join(fixtures.root, 'gone-since')
+    await mkdir(goneSince)
+    const source = choosing(goneSince)
+    await source.addRepository()
+    await rmdir(goneSince)
+    await expect(source.findRepositories(() => {})).rejects.toThrow(`${goneSince} isn’t there any more`)
+  })
+
+  it('ends a search still running when another starts', async () => {
+    const source = choosing(fixtures.root)
+    await source.addRepository()
+    const heardByFirst: FoundRepository[] = []
+    const first = source.findRepositories((found) => heardByFirst.push(...found))
+    const heardBySecond: FoundRepository[] = []
+    await source.findRepositories((found) => heardBySecond.push(...found))
+    await first
+    expect(heardByFirst).toEqual([])
+    expect(heardBySecond.map((repo) => repo.path)).toContain(fixtures.sample)
   })
 })
 

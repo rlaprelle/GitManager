@@ -204,9 +204,76 @@ test.describe('moving through the repositories and the branches with the keyboar
   })
 })
 
-test('add repository explains what to choose', async ({ page }) => {
-  await page.getByRole('button', { name: 'Add repository' }).click()
-  await expect(status(page)).toHaveText('Add repository: choose a folder that contains a .git directory')
+test.describe('adding the repositories in a folder', () => {
+  const dialog = (page: Page) => page.getByRole('dialog', { name: 'Add repositories' })
+  const open = (page: Page) => sidebar(page).getByRole('button', { name: 'Add repository' }).click()
+  const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
+
+  test('finds them, ticks the new ones, and adds those left ticked while the open one stays open', async ({ page }) => {
+    await open(page)
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('18 found, 5 already in your list')
+    const box = (name: string) => dialog(page).getByRole('checkbox', { name, exact: true })
+    await expect(box('storefront-web In your list')).toBeChecked()
+    await expect(box('storefront-web In your list')).toBeDisabled()
+    await expect(box('storefront-web-hotfix Worktree of storefront-web')).not.toBeChecked()
+    await expect(box('search-index experiments')).toBeChecked()
+
+    await box('website').uncheck()
+    await dialog(page).getByRole('button', { name: 'Add 11 repositories' }).click()
+    await expect(dialog(page)).toBeHidden()
+    await expect(status(page)).toHaveText('Added 11 repositories')
+    await expect(rows(page)).toHaveCount(16)
+    await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+    await sidebar(page).getByRole('button', { name: /^search-index/ }).click()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('search-index')
+
+    // What was added is in the list now; what wasn't can still be.
+    await open(page)
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('18 found, 16 already in your list')
+    await expect(box('website')).toBeChecked()
+  })
+
+  test('can be stopped while it looks, keeping what it found, and worked with the keys alone', async ({ page }) => {
+    await open(page)
+    const stop = dialog(page).getByRole('button', { name: 'Stop looking' })
+    await expect(dialog(page).getByRole('checkbox')).not.toHaveCount(0)
+    await stop.press('Enter')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toContainText('Stopped before the end')
+    await expect(dialog(page).getByRole('button', { name: 'Cancel' })).toBeFocused()
+    const found = await dialog(page).getByRole('checkbox').count()
+    expect(found).toBeLessThan(18)
+
+    const first = dialog(page).getByRole('checkbox', { name: 'api-gateway' })
+    await dialog(page).getByRole('button', { name: 'Untick all' }).press('Enter')
+    await page.keyboard.press('Tab')
+    await expect(first).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(first).toBeChecked()
+    await dialog(page).getByRole('button', { name: 'Add 1 repository' }).press('Enter')
+    await expect(status(page)).toHaveText('Added 1 repository')
+    await expect(rows(page)).toHaveCount(6)
+  })
+
+  test('Esc closes it, adding nothing, with the focus back on the button that opened it', async ({ page }) => {
+    await open(page)
+    await expect(dialog(page).getByRole('heading', { name: 'Add repositories' })).toBeFocused()
+    await expect(dialog(page).getByRole('checkbox')).not.toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog(page)).toBeHidden()
+    await expect(rows(page)).toHaveCount(5)
+    await expect(sidebar(page).getByRole('button', { name: 'Add repository' })).toBeFocused()
+  })
+
+  test('fits a narrow window, its list scrolling inside it', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 })
+    await open(page)
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('18 found, 5 already in your list')
+    const box = (await dialog(page).boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(360)
+    expect(box.y + box.height).toBeLessThanOrEqual(640)
+    expect(await dialog(page).evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
+  })
 })
 
 test('removing a repository takes it off the sidebar, keeping the open one', async ({ page }) => {

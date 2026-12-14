@@ -35,6 +35,9 @@ export const IpcChannel = {
   ChooseCompareFile: 'compare:choose-file',
   ListBranchFiles: 'git:list-branch-files',
   AddRepository: 'repositories:add',
+  FindRepositories: 'repositories:find',
+  StopFinding: 'repositories:stop-finding',
+  AddFoundRepositories: 'repositories:add-found',
   RemoveRepository: 'repositories:remove',
   ChooseCloneFolder: 'clone:choose-folder',
   CloneRepository: 'clone:run',
@@ -58,6 +61,8 @@ export const IpcChannel = {
 export const IpcEvent = {
   /** A running clone's progress: a CloneProgress, sent to the window that asked for the clone. */
   CloneProgress: 'clone:progress',
+  /** Repositories a running search has just found: a FoundRepository[], sent to the window that asked for the search. */
+  RepositoriesFound: 'repositories:found',
   /** An update has downloaded and waits for a restart: its version. */
   UpdateReady: 'update:ready',
 } as const

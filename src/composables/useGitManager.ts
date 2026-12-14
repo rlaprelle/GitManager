@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
+import type { GitDataSource, RepositoryOperation, RunningOperation } from '@/services/GitDataSource'
 import type {
   BlockedChanges,
   Branches,
@@ -41,6 +41,7 @@ import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
 import { type DiffModeMemory, diffModeMemory } from './diffModeMemory'
 import { type LatestLoad, latestLoad } from './latestLoad'
+import { useFolderSearchFlow } from './folderSearchFlow'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useConflictResolver } from './conflictResolver'
 import { useMergeFlow } from './mergeFlow'
@@ -192,7 +193,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const loadingMoreHistory = ref(false)
 
   /** The operation running now (one at a time), or null. */
-  const runningOperation = ref<RepositoryOperation | null>(null)
+  const runningOperation = ref<RunningOperation | null>(null)
   const operationRunning = computed(() => runningOperation.value !== null)
   const pendingCheckout = ref<PendingCheckout | null>(null)
   const pendingBlockedChanges = ref<PendingBlockedChanges | null>(null)
@@ -1158,15 +1159,38 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   // ---- the repository list ----
 
-  /** Adds the repository the user picks (or explains, in the browser) and opens it. */
+  /** Adds the repository the user picks and opens it, or searches the folder they pick for repositories. */
   async function addRepository(): Promise<void> {
     await attempt(addChosenRepository)
   }
 
   async function addChosenRepository(): Promise<void> {
-    const { repository: added, message } = await source.addRepository()
+    const { repository: added, message, folderToSearch } = await source.addRepository()
     if (message) report.info(message)
     if (added) await listAndOpen(added)
+    // Not waited for: adding is over, and the search goes on in its dialog.
+    if (folderToSearch !== undefined) void adding.searchFolder(folderToSearch)
+  }
+
+  // ---- adding the repositories under a folder (see folderSearchFlow.ts) ----
+
+  const adding = useFolderSearchFlow({ source, report, runAdding, listAdded })
+
+  async function runAdding(work: () => Promise<void>): Promise<void> {
+    if (operationRunning.value) return
+    runningOperation.value = 'addRepositories'
+    try {
+      // What a refresh read before would replace the list, and lose them.
+      await refreshInFlight
+      await work()
+    } finally {
+      runningOperation.value = null
+    }
+  }
+
+  async function listAdded(added: Repository[]): Promise<void> {
+    for (const repo of added) list(repo)
+    if (!repository.value && added[0]) await openRepository(repositoryWithId(added[0].id)!)
   }
 
   // ---- cloning ----
@@ -1237,8 +1261,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** Puts a repository the source just added on the list (once) and opens it. */
   async function listAndOpen(added: Repository): Promise<void> {
-    if (!repositories.value.some((repo) => repo.id === added.id)) repositories.value.push(added)
-    await openRepository(repositories.value.find((repo) => repo.id === added.id)!)
+    list(added)
+    await openRepository(repositoryWithId(added.id)!)
+  }
+
+  function list(added: Repository): void {
+    if (!repositoryWithId(added.id)) repositories.value.push(added)
   }
 
   /** Takes a repository off the list; if it was open, opens another. */
@@ -1720,6 +1748,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     pull,
     push,
     addRepository,
+    folderSearch: adding.folderSearch,
+    stopFolderSearch: adding.stopSearch,
+    toggleFound: adding.toggleFound,
+    tickAllFound: adding.tickAllFound,
+    untickAllFound: adding.untickAllFound,
+    addTickedRepositories: adding.addTicked,
+    closeFolderSearch: adding.closeFolderSearch,
     removeRepository,
     newBranchDialogOpen,
     newBranchError,

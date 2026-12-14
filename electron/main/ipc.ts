@@ -1,6 +1,6 @@
 import { errorMessage } from '../../src/lib/errorMessage'
 import type { GitDataSource } from '../../src/services/GitDataSource'
-import type { GitStatus, IpcResult } from '../../src/types/bridge'
+import type { FolderSearchAnswer, GitStatus, IpcResult } from '../../src/types/bridge'
 import type {
   BranchStart,
   CheckoutOptions,
@@ -10,6 +10,7 @@ import type {
   CommitRequest,
   CompareSide,
   CreateBranchRequest,
+  FoundRepository,
   DeleteBranchRequest,
   ListedBranch,
   MergeRequest,
@@ -98,9 +99,21 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.ChooseCompareFile, () => source.chooseCompareFile())
   handle(IpcChannel.ListBranchFiles, (repoId, branch) => source.listBranchFiles(text(repoId), text(branch)))
   handle(IpcChannel.AddRepository, () => source.addRepository())
+  handle(IpcChannel.StopFinding, () => source.stopFinding())
+  handle(IpcChannel.AddFoundRepositories, (ids) => source.addFoundRepositories(texts(ids)))
   handle(IpcChannel.RemoveRepository, (repoId) => source.removeRepository(text(repoId)))
   handle(IpcChannel.ChooseCloneFolder, () => source.chooseCloneFolder())
-  // The one handler that talks back while it runs: progress goes to the window that asked.
+  // The two handlers that talk back while they run: what they have to say goes to the window that asked.
+  ipc.handle(IpcChannel.FindRepositories, (event) =>
+    answered(async (): Promise<FolderSearchAnswer> => {
+      const found: FoundRepository[] = []
+      const result = await source.findRepositories((some) => {
+        found.push(...some)
+        senderOf(event)?.send(IpcEvent.RepositoriesFound, some)
+      })
+      return { ...result, found }
+    }),
+  )
   ipc.handle(IpcChannel.CloneRepository, (event, request) =>
     answered(() =>
       source.cloneRepository(cloneRequest(request), (progress) => senderOf(event)?.send(IpcEvent.CloneProgress, progress)),
@@ -171,7 +184,7 @@ function text(value: unknown): string {
 
 /** A list of text: the paths to stage or unstage, which the source checks against what git lists. */
 function texts(value: unknown): string[] {
-  if (!Array.isArray(value)) throw new Error('Expected a list of paths')
+  if (!Array.isArray(value)) throw new Error('Expected a list of text')
   return value.map(text)
 }
 

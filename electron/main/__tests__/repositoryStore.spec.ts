@@ -41,6 +41,26 @@ describe('RepositoryStore', () => {
     expect(await store.list()).toHaveLength(1)
   })
 
+  it('adds many at once, each folder once, and answers them in the order asked', async () => {
+    const store = new RepositoryStore(file)
+    const web = await added(store, 'C:\\dev\\web')
+    const results = await store.addAll(['C:\\dev\\api', 'c:\\dev\\WEB\\', 'C:\\dev\\docs', 'C:\\dev\\api'])
+    const [api, , docs] = results
+    expect(results).toEqual([
+      { repository: { id: expect.any(String), path: 'C:\\dev\\api' }, added: true },
+      { repository: web, added: false },
+      { repository: { id: expect.any(String), path: 'C:\\dev\\docs' }, added: true },
+      { repository: api!.repository, added: false },
+    ])
+    expect(await new RepositoryStore(file).list()).toEqual([web, api!.repository, docs!.repository])
+  })
+
+  it('adds none of many when the list can’t be saved', async () => {
+    const store = new RepositoryStore(join(dirname(file), 'web.json', 'not-a-folder.json'))
+    await writeFile(join(dirname(file), 'web.json'), '')
+    await expect(store.addAll(['C:\\dev\\api', 'C:\\dev\\docs'])).rejects.toThrow()
+  })
+
   it('removes a repository by id and keeps the rest', async () => {
     const store = new RepositoryStore(file)
     const api = await added(store, 'C:\\dev\\api')

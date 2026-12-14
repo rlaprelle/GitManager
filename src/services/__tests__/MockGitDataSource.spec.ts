@@ -53,6 +53,7 @@ describeGitDataSourceContract('MockGitDataSource', {
   }),
   // The samples live in the folder the mock "picks", so their names are taken.
   clone: async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
+  folderSearch: async () => ({ source: new MockGitDataSource(undefined, 0) }),
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
   merge: async () => {
     const source = new MockGitDataSource()

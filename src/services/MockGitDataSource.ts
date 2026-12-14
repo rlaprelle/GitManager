@@ -1,6 +1,8 @@
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
+import { type SampleFolderRepository, sampleFolder } from '@/data/sampleFolder'
 import { sampleCompareDiff } from '@/data/sampleDiffs'
 import type { SampleBlockedChanges, SampleCommit, SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import { NO_FOLDER_CHOSEN, NOT_FOUND_BY_SEARCH } from '@/lib/addFolder'
 import { autoStashMessage, localNameOf, switchedMessage } from '@/lib/checkout'
 import { checkedOutRefusal, defaultBranchRefusal, deletedMessage, movedSincePreview } from '@/lib/deleteBranch'
 import { branchNameProblem, createdBranchMessage } from '@/lib/newBranch'
@@ -29,6 +31,7 @@ import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
 import { discardedMessage, runDiscardedMessage } from '@/lib/discard'
 import { overwriteRefusal } from '@/lib/overwrite'
+import { compareNames } from '@/lib/repositoryList'
 import {
   BRINGING_STASH_BACK,
   NOTHING_TO_STASH,
@@ -85,6 +88,8 @@ import type {
   DeletePreview,
   FileChange,
   FileDiff,
+  FolderSearchResult,
+  FoundRepository,
   HistoryPage,
   Hunk,
   IdentityCheck,
@@ -121,11 +126,14 @@ import { commitSample, discardSample, discardSampleRun, moveSampleRun, sampleDif
 const SAMPLE_REMOTE = 'origin'
 const SAMPLE_REMOTES = [SAMPLE_REMOTE]
 
-/** Where the browser's pretend clones go: the samples' own folder. */
-export const SAMPLE_CLONE_FOLDER = 'C:\\dev'
+/** The samples' own folder: where the browser's pretend clones go, and what it searches for repositories to add. */
+export const SAMPLE_FOLDER = 'C:\\dev'
 
-/** A pretend clone is a copy of this sample, which has its default branch checked out. */
-const CLONE_TEMPLATE_ID = 'pricing'
+/** A repository cloned or added in the browser is a copy of this sample, which has its default branch checked out. */
+const TEMPLATE_ID = 'pricing'
+
+/** How many repositories each step of a pretend search finds. */
+const FOUND_PER_STEP = 3
 
 /** The progress a pretend clone reports, one step per tick. */
 const CLONE_STEPS: CloneProgress[] = [
@@ -151,8 +159,8 @@ export class MockGitDataSource implements GitDataSource {
    */
   constructor(
     private readonly repositories: SampleRepository[] = structuredClone(sampleRepositories),
-    /** How long each step of a pretend clone takes: long enough to see, and to cancel. Tests pass 0. */
-    private readonly cloneStepMs = 150,
+    /** How long each step of a pretend clone or search takes: long enough to see, and to stop. Tests pass 0. */
+    private readonly stepMs = 150,
     /**
      * Who commits, as git's global config would say. None at first, as on a new installation, so that the first
      * commit asks: the samples have no config of their own.
@@ -166,6 +174,17 @@ export class MockGitDataSource implements GitDataSource {
   /** Stops the pretend clone that is running, if one is. */
   private stopRunningClone: (() => void) | null = null
 
+  /** Whether addRepository has "picked" the samples' folder to search. */
+  private folderChosen = false
+
+  /** What the latest search found, or is about to. */
+  private found: FoundRepository[] = []
+
+  /** Ends the pretend search that is running, if one is. */
+  private stopSearch: (() => void) | null = null
+
+  private finds = 0
+
   private clones = 0
 
   private merges = 0
@@ -178,14 +197,68 @@ export class MockGitDataSource implements GitDataSource {
     return this.listed().map(summaryOf)
   }
 
-  /** A browser can't open a folder picker, so this explains what the desktop app would ask for. */
+  /** A browser has no folder picker: the samples' folder stands in for the one the user would pick, to be searched. */
   async addRepository(): Promise<AddRepositoryResult> {
-    return { repository: null, message: 'Add repository: choose a folder that contains a .git directory' }
+    this.stopSearch?.()
+    this.folderChosen = true
+    return { repository: null, message: '', folderToSearch: SAMPLE_FOLDER }
+  }
+
+  /** Finds what the samples' folder holds a few at a time, as a disk would, nearest and by name first. */
+  async findRepositories(onFound: (found: FoundRepository[]) => void): Promise<FolderSearchResult> {
+    if (!this.folderChosen) throw new Error(NO_FOLDER_CHOSEN)
+    this.stopSearch?.()
+    this.found = this.repositoriesInFolder()
+    const waiting = this.found.map((found) => ({ ...found }))
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearInterval(timer)
+        this.stopSearch = null
+        resolve({ unreadable: 0 })
+      }
+      const timer = setInterval(() => {
+        if (waiting.length === 0) finish()
+        else onFound(waiting.splice(0, FOUND_PER_STEP))
+      }, this.stepMs)
+      this.stopSearch = finish
+    })
+  }
+
+  async stopFinding(): Promise<void> {
+    this.stopSearch?.()
+  }
+
+  /** Those taken off the list this session come back; the others are copies of a small sample under their own names. */
+  async addFoundRepositories(ids: string[]): Promise<Repository[]> {
+    this.stopSearch?.()
+    const chosen = ids.map((id) => {
+      const found = this.found.find((candidate) => candidate.id === id)
+      if (!found) throw new Error(NOT_FOUND_BY_SEARCH)
+      return found
+    })
+    return chosen.map((found) => {
+      const known = this.repositories.find((repo) => repo.path === found.path)
+      if (known) this.removed.delete(known.id)
+      else this.repositories.push(copyOfSample({ id: `added-${found.name}`, name: found.name, path: found.path, lastFetch: null }))
+      return summaryOf(this.repositories.find((repo) => repo.path === found.path)!)
+    })
+  }
+
+  private repositoriesInFolder(): FoundRepository[] {
+    const listed = new Set(this.listed().map((repo) => repo.path))
+    const known = this.repositories.map((repo) => ({ name: repo.name, inside: insideSampleFolder(repo.path), worktreeOf: null }))
+    const others = sampleFolder.filter(({ name }) => !known.some((repo) => repo.name === name))
+    const nearestFirst = (a: SampleFolderRepository, b: SampleFolderRepository) =>
+      depthOf(a.inside) - depthOf(b.inside) || compareNames(a.inside, b.inside) || compareNames(a.name, b.name)
+    return [...known, ...others].sort(nearestFirst).map(({ name, inside, worktreeOf }) => {
+      const path = [SAMPLE_FOLDER, inside, name].filter(Boolean).join('\\')
+      return { id: `found-${++this.finds}`, name, path, inside, listed: listed.has(path), worktreeOf }
+    })
   }
 
   /** A browser has no folder picker; the samples' folder stands in for the one the user would pick. */
   async chooseCloneFolder(): Promise<string | null> {
-    this.cloneFolder = SAMPLE_CLONE_FOLDER
+    this.cloneFolder = SAMPLE_FOLDER
     return this.cloneFolder
   }
 
@@ -201,16 +274,7 @@ export class MockGitDataSource implements GitDataSource {
       throw new Error(`${path} already exists and isn’t empty`)
     }
     await this.pretendToClone(onProgress ?? (() => {}))
-    // From the bundled samples, not this source's list, which may be empty (the first-run screen).
-    const template = sampleRepositories.find((repo) => repo.id === CLONE_TEMPLATE_ID)!
-    const clone: SampleRepository = {
-      ...structuredClone(template),
-      id: `clone-${++this.clones}`,
-      name: request.name,
-      path,
-      workingTree: [],
-      lastFetch: new Date().toISOString(),
-    }
+    const clone = copyOfSample({ id: `clone-${++this.clones}`, name: request.name, path, lastFetch: new Date().toISOString() })
     this.repositories.push(clone)
     return { repository: summaryOf(clone), message: `Cloned ${request.name}` }
   }
@@ -225,7 +289,7 @@ export class MockGitDataSource implements GitDataSource {
       const timer = setInterval(() => {
         if (step < CLONE_STEPS.length) onProgress({ ...CLONE_STEPS[step++]! })
         else finish(resolve)
-      }, this.cloneStepMs)
+      }, this.stepMs)
       const finish = (settle: () => void) => {
         clearInterval(timer)
         this.stopRunningClone = null
@@ -1017,3 +1081,15 @@ function labelAsLocal(repo: SampleRepository, label: string, hash: string): void
     commit.refs.splice(firstRemote < 0 ? commit.refs.length : firstRemote, 0, label)
   }
 }
+
+/** A small sample under another name: from the bundled samples, not a source's own list, which may be empty (the first-run screen). */
+function copyOfSample(as: Pick<SampleRepository, 'id' | 'name' | 'path' | 'lastFetch'>): SampleRepository {
+  const template = sampleRepositories.find((repo) => repo.id === TEMPLATE_ID)!
+  return { ...structuredClone(template), workingTree: [], ...as }
+}
+
+function insideSampleFolder(path: string): string {
+  return path.slice(SAMPLE_FOLDER.length + 1).split('\\').slice(0, -1).join('\\')
+}
+
+const depthOf = (inside: string) => (inside === '' ? 0 : inside.split('\\').length)

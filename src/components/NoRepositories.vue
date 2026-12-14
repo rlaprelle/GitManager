@@ -13,7 +13,7 @@ defineEmits<{ add: []; clone: [] }>()
       <GmIcon name="folder" :size="28" :stroke-width="1.6" class="text-gm-accent" />
       <h1 class="m-0 text-[18px] font-semibold">Add a repository to get started</h1>
       <p class="m-0 text-gm-soft">
-        Add a folder that holds a git repository (or any folder inside one), or clone a repository from its URL.
+        Add a git repository, or every repository in a folder you choose, or clone one from its URL.
         Browsing never changes a repository: only a button you click, such as Checkout, does.
       </p>
       <div class="flex flex-wrap gap-2">

@@ -1,15 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import { reactive } from 'vue'
 import type { GitBridge } from '@/types/bridge'
-import type { CloneProgress, StagingGroup, StashRef } from '@/types/git'
+import type { CloneProgress, FoundRepository, StagingGroup, StashRef } from '@/types/git'
+import type { GitDataSource } from '../GitDataSource'
 import { IpcGitDataSource } from '../IpcGitDataSource'
 import { MockGitDataSource } from '../MockGitDataSource'
+
+/** A search as main answers it: with everything it found, besides telling of it on the way. */
+async function allFound(source: GitDataSource, tell: (found: FoundRepository[]) => void) {
+  const all: FoundRepository[] = []
+  const result = await source.findRepositories((found) => {
+    all.push(...found)
+    tell(found)
+  })
+  return { ...result, found: all }
+}
 
 /** A bridge that records each call and answers from the mock, as main would from real git. */
 function recordingBridge() {
   const calls: unknown[][] = []
   const mock = new MockGitDataSource(undefined, 0)
   const progressListeners = new Set<(progress: CloneProgress) => void>()
+  const foundListeners = new Set<(found: FoundRepository[]) => void>()
   const bridge: GitBridge = {
     listRepositories: (...args) => (calls.push(['listRepositories', ...args]), mock.listRepositories()),
     getBranches: (...args) => (calls.push(['getBranches', ...args]), mock.getBranches(...args)),
@@ -43,6 +55,17 @@ function recordingBridge() {
     chooseCompareFile: (...args) => (calls.push(['chooseCompareFile', ...args]), mock.chooseCompareFile()),
     listBranchFiles: (...args) => (calls.push(['listBranchFiles', ...args]), mock.listBranchFiles(...args)),
     addRepository: (...args) => (calls.push(['addRepository', ...args]), mock.addRepository()),
+    // As main does: what is found travels separately, to whoever is listening.
+    findRepositories: (...args) => (
+      calls.push(['findRepositories', ...args]),
+      allFound(mock, (found) => foundListeners.forEach((listener) => listener(found)))
+    ),
+    onRepositoriesFound: (listener) => {
+      foundListeners.add(listener)
+      return () => foundListeners.delete(listener)
+    },
+    stopFinding: (...args) => (calls.push(['stopFinding', ...args]), mock.stopFinding()),
+    addFoundRepositories: (...args) => (calls.push(['addFoundRepositories', ...args]), mock.addFoundRepositories(...args)),
     removeRepository: (...args) => (calls.push(['removeRepository', ...args]), mock.removeRepository(...args)),
     chooseCloneFolder: (...args) => (calls.push(['chooseCloneFolder', ...args]), mock.chooseCloneFolder()),
     // As main does: progress travels separately, to whoever is listening.
@@ -67,7 +90,7 @@ function recordingBridge() {
     getMergeConflicts: (...args) => (calls.push(['getMergeConflicts', ...args]), mock.getMergeConflicts(...args)),
     merge: (...args) => (calls.push(['merge', ...args]), mock.merge(...args)),
   }
-  return { bridge, calls, progressListeners }
+  return { bridge, calls, progressListeners, foundListeners }
 }
 
 describe('IpcGitDataSource merging', () => {
@@ -257,6 +280,7 @@ describe('IpcGitDataSource', () => {
     await source.chooseCompareFile()
     await source.listBranchFiles('inventory', 'main')
     await source.addRepository()
+    await source.stopFinding()
     await source.removeRepository('pricing')
     await source.chooseCloneFolder()
     await source.cloneRepository({ url: 'https://host/tools.git', name: 'tools' })
@@ -285,6 +309,7 @@ describe('IpcGitDataSource', () => {
       ['chooseCompareFile'],
       ['listBranchFiles', 'inventory', 'main'],
       ['addRepository'],
+      ['stopFinding'],
       ['removeRepository', 'pricing'],
       ['chooseCloneFolder'],
       ['cloneRepository', { url: 'https://host/tools.git', name: 'tools' }],
@@ -334,6 +359,36 @@ describe('IpcGitDataSource', () => {
       'already exists',
     )
     expect(progressListeners.size).toBe(0)
+  })
+
+  it('hands what a search finds to its caller, stops listening when the search ends, and adds by plain ids', async () => {
+    const { bridge, calls, foundListeners } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    await expect(source.findRepositories(() => {})).rejects.toThrow('Choose a folder')
+    expect(foundListeners.size).toBe(0)
+
+    await source.addRepository()
+    const found: FoundRepository[] = []
+    expect(await source.findRepositories((some) => found.push(...some))).toEqual({ unreadable: 0 })
+    expect(found.map((repo) => repo.name)).toContain('billing-service')
+    expect(foundListeners.size).toBe(0)
+
+    const ids = reactive(found.filter((repo) => !repo.listed).map((repo) => repo.id))
+    expect(await source.addFoundRepositories(ids)).toHaveLength(ids.length)
+    expect(calls.at(-1)).toEqual(['addFoundRepositories', [...ids]])
+    expect(() => structuredClone(calls.at(-1))).not.toThrow()
+  })
+
+  it('hands over, once, what a search found in events that came after its answer, as Electron may deliver them', async () => {
+    const { bridge, foundListeners } = recordingBridge()
+    const found = ['api', 'tools', 'web'].map((name): FoundRepository => ({ id: name, name, path: name, inside: '', listed: false, worktreeOf: null }))
+    bridge.findRepositories = async () => {
+      foundListeners.forEach((listener) => listener([found[0]!]))
+      return { unreadable: 0, found }
+    }
+    const heard: FoundRepository[] = []
+    expect(await new IpcGitDataSource(bridge).findRepositories((some) => heard.push(...some))).toEqual({ unreadable: 0 })
+    expect(heard).toEqual(found)
   })
 
   it('sends plain copies over IPC, even of Vue reactive objects, which IPC can’t clone', async () => {

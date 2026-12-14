@@ -17,6 +17,7 @@ import { uncommittedLane } from '@/lib/workingTree'
 import AppHeader from '@/components/AppHeader.vue'
 import BlockedChangesDialog from '@/components/BlockedChangesDialog.vue'
 import BranchList from '@/components/BranchList.vue'
+import AddFolderDialog from '@/components/AddFolderDialog.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DeleteBranchDialog from '@/components/DeleteBranchDialog.vue'
@@ -139,6 +140,13 @@ const {
   openNewBranchDialog,
   closeNewBranchDialog,
   createBranch,
+  folderSearch,
+  stopFolderSearch,
+  toggleFound,
+  tickAllFound,
+  untickAllFound,
+  addTickedRepositories,
+  closeFolderSearch,
   cloneDialogOpen,
   cloneFolder,
   cloneProgress,
@@ -761,6 +769,17 @@ onUnmounted(() => {
       :loading="branchFilePicker?.loading ?? false"
       @pick="pickBranchFile"
       @close="closeBranchFilePicker"
+    />
+
+    <AddFolderDialog
+      :search="folderSearch"
+      :busy="operationRunning"
+      @stop="stopFolderSearch"
+      @toggle="toggleFound"
+      @tick-all="tickAllFound"
+      @untick-all="untickAllFound"
+      @add="addTickedRepositories"
+      @close="closeFolderSearch"
     />
 
     <CloneDialog

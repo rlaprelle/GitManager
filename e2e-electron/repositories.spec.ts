@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,6 +7,7 @@ import {
   commitInFixture,
   createRepositoryWithRemote,
   createScratchRepository,
+  gitInFixture,
   originOf,
   switchToNewBranchInFixture,
 } from '../electron/main/git/__tests__/fixtures'
@@ -42,6 +43,45 @@ test('on first run, invites the user to add a repository and opens the one they 
   await window.getByRole('button', { name: 'Add repository…' }).click()
   await expect(window.getByTestId('header-repo')).toHaveText('sample')
   await expect(status()).toHaveText('Added sample')
+})
+
+test('on first run, adds the repositories in the folder the user picks, remembers them, and opens the first', async () => {
+  const folder = join(fixtures.root, 'folder-of-repositories')
+  await mkdir(join(folder, 'older'), { recursive: true })
+  for (const name of ['api', 'tools', join('older', 'site')]) {
+    await createScratchRepository(fixtures, join('folder-of-repositories', name))
+  }
+  await gitInFixture(fixtures, join(folder, 'api'), 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
+
+  await launch([])
+  await folderPickerChooses(folder)
+  await window.getByRole('button', { name: 'Add repository…' }).click()
+  const dialog = window.getByRole('dialog', { name: 'Add repositories' })
+  await expect(dialog.getByTestId('folder-searched')).toHaveText(folder)
+  await expect(dialog.getByTestId('folder-search-summary')).toHaveText('4 found')
+  await expect(dialog.getByRole('checkbox', { name: 'api-hotfix Worktree of api' })).not.toBeChecked()
+  await dialog.getByRole('checkbox', { name: 'tools' }).uncheck()
+  await dialog.getByRole('button', { name: 'Add 2 repositories' }).click()
+
+  await expect(status()).toHaveText('Added 2 repositories')
+  await expect(window.getByTestId('header-repo')).toHaveText('api')
+  expect(await savedRepositoryPaths()).toEqual([join(folder, 'api'), join(folder, 'older', 'site')])
+  await sidebar().getByRole('button', { name: /^site/ }).click()
+  await expect(window.getByTestId('header-repo')).toHaveText('site')
+
+  await folderPickerChooses(folder)
+  await sidebar().getByRole('button', { name: 'Add repository' }).click()
+  await expect(dialog.getByTestId('folder-search-summary')).toHaveText('4 found, 2 already in your list')
+})
+
+test('a folder git can’t read as a repository is said, not searched', async () => {
+  const damaged = join(fixtures.root, 'damaged-repository')
+  await mkdir(join(damaged, '.git'), { recursive: true })
+  await launch([])
+  await folderPickerChooses(damaged)
+  await window.getByRole('button', { name: 'Add repository…' }).click()
+  await expect(status()).toHaveText(`Failed: ${damaged} has a .git folder, but git can’t read it as a repository`)
+  await expect(window.getByRole('dialog', { name: 'Add repositories' })).toBeHidden()
 })
 
 test('on first run, clones a repository from its URL into the folder the user picks, and remembers it', async () => {

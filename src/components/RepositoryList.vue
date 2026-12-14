@@ -55,7 +55,7 @@ const headerButton =
         >
           <GmIcon name="clone" />
         </button>
-        <button type="button" aria-label="Add repository" title="Add a repository" :class="headerButton" @click="$emit('add')">
+        <button type="button" aria-label="Add repository" title="Add a repository, or a folder of them" :class="headerButton" @click="$emit('add')">
           <GmIcon name="plus" />
         </button>
       </div>

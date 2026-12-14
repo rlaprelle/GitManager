@@ -844,10 +844,51 @@ describe('useGitManager', () => {
       return source
     }
 
-    it('in the browser, explains what Add repository would ask for', async () => {
-      await gm.addRepository()
-      expect(gm.status.value).toBe('Add repository: choose a folder that contains a .git directory')
-      expect(gm.repositories.value).toHaveLength(5)
+    it('searches a folder in no repository, and adds what was found after a refresh already running', async () => {
+      const held = heldSource(new MockGitDataSource(undefined, 0))
+      const adding = await loadedManager(held.source)
+      await adding.addRepository()
+      await vi.waitFor(() => expect(adding.folderSearch.value?.state).toBe('finished'))
+      expect(adding.folderSearch.value).toMatchObject({ folder: 'C:\\dev' })
+      expect(adding.operationRunning.value).toBe(false)
+
+      held.hold('listRepositories')
+      const refreshing = adding.refresh()
+      const added = adding.addTickedRepositories()
+      await settle()
+      expect(adding.runningOperation.value).toBe('addRepositories')
+      expect(adding.repositories.value).toHaveLength(5)
+      await held.callsTo('listRepositories')[0]!.release()
+      await Promise.all([refreshing, added])
+      expect(adding.runningOperation.value).toBeNull()
+      expect(adding.repositories.value).toHaveLength(17)
+      expect(adding.repository.value?.name).toBe('inventory-service')
+      expect(adding.status.value).toBe('Added 12 repositories')
+    })
+
+    it('opens the first repository added from a folder when none is open', async () => {
+      const adding = await loadedManager(new MockGitDataSource([], 0))
+      await adding.addRepository()
+      await vi.waitFor(() => expect(adding.folderSearch.value?.state).toBe('finished'))
+      await adding.addTickedRepositories()
+      expect(adding.repository.value?.name).toBe('api-gateway')
+      expect(adding.commits.value.length).toBeGreaterThan(0)
+      expect(adding.status.value).toBe('Added 12 repositories')
+    })
+
+    it('adds nothing from a folder while another operation runs', async () => {
+      const held = heldSource(new MockGitDataSource(undefined, 0))
+      const adding = await loadedManager(held.source)
+      await adding.addRepository()
+      await vi.waitFor(() => expect(adding.folderSearch.value?.state).toBe('finished'))
+      held.hold('fetch')
+      const fetching = adding.fetchRemote()
+      await settle()
+      await adding.addTickedRepositories()
+      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.folderSearch.value).not.toBeNull()
+      await held.callsTo('fetch')[0]!.release()
+      await fetching
     })
 
     it('opens a repository that was already listed when it is added again', async () => {

@@ -18,6 +18,8 @@ import type {
   ConflictFile,
   FileChange,
   FileDiff,
+  FolderSearchResult,
+  FoundRepository,
   HistoryPage,
   Hunk,
   IdentityCheck,
@@ -54,6 +56,9 @@ export type RepositoryOperation =
   | 'commit'
   | 'discard'
   | 'stash'
+
+/** What can be running: nothing else starts meanwhile. Adding repositories changes the list, not a repository, so every host offers it. */
+export type RunningOperation = RepositoryOperation | 'addRepositories'
 
 export const ALL_OPERATIONS: readonly RepositoryOperation[] = [
   'checkout',
@@ -195,10 +200,26 @@ export interface GitDataSource {
   /** Every file on a branch, for picking one to compare. Rejects a branch the repository doesn't have. */
   listBranchFiles(repoId: string, branch: string): Promise<string[]>
   /**
-   * Adds a repository the user chooses (the desktop app shows a folder picker). Adding one that's
-   * already listed returns it again; `repository` is null when nothing was added.
+   * Adds the repository the folder the user chooses is in (the desktop app shows a folder picker). Adding
+   * one that's already listed returns it again; `repository` is null when nothing was added. A folder in no
+   * repository adds nothing: it comes back as `folderToSearch`, for findRepositories. Rejects, with the reason,
+   * a repository git won't open.
    */
   addRepository(): Promise<AddRepositoryResult>
+  /**
+   * Finds the repositories under the folder addRepository last answered to search, at any depth but not inside one
+   * another. `onFound` hears them as they are found, some at a time; those already listed and worktrees are
+   * among them, and say so. Resolves when the whole folder has been searched, or the search was stopped. A new
+   * search ends one still running. Rejects when no folder was chosen, or it can't be read.
+   */
+  findRepositories(onFound: (found: FoundRepository[]) => void): Promise<FolderSearchResult>
+  /** Ends the running search, if any; what it found can still be added. */
+  stopFinding(): Promise<void>
+  /**
+   * Adds repositories the latest search found, by their ids, ending it if it is still running: all of them, or none when
+   * it rejects (an id the search didn't give, or a list that can't be saved). Answers them as listed, in the order asked.
+   */
+  addFoundRepositories(ids: string[]): Promise<Repository[]>
   /**
    * Asks for the folder to clone into (the desktop app shows a folder picker) and remembers it for
    * cloneRepository, so the renderer never names a folder. Null when the user cancelled.

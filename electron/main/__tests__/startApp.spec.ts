@@ -208,7 +208,7 @@ describe('startApp, once Electron is ready', () => {
 
     expect(await fake.invoke(IpcChannel.AddRepository)).toEqual({ ok: true, value: { repository: null, message: '' } })
     expect(fake.electron.dialog.showOpenDialog).toHaveBeenCalledWith(window, {
-      title: 'Add repository',
+      title: 'Choose a repository, or a folder of repositories',
       properties: ['openDirectory', 'createDirectory'],
     })
   })

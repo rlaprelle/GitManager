@@ -39,6 +39,7 @@ import type {
   Commit,
   CompareSide,
   ConflictFile,
+  FoundRepository,
   Hunk,
   MergeResolution,
   OperationResult,
@@ -50,6 +51,7 @@ import type {
   UnsurePlace,
   WorkingTreeChange,
 } from '@/types/git'
+import { NO_FOLDER_CHOSEN, NOT_FOUND_BY_SEARCH } from '@/lib/addFolder'
 import type { GitDataSource } from '../GitDataSource'
 
 /**
@@ -88,6 +90,15 @@ export interface CloneSubject {
   /** A repository URL that clones without a network, with `main` as its default branch. */
   url: string
   takenName: string
+}
+
+/**
+ * A source for the rules of adding a folder of repositories: a fresh one per call, whose addRepository picks a folder
+ * in no repository. Under it are a repository the source lists, at least two it doesn't (one of them not directly in
+ * the folder), and a worktree it doesn't list of a repository it finds.
+ */
+export interface FolderSearchSubject {
+  source: GitDataSource
 }
 
 /** A repository for the merge rules: a fresh one per call, with a branch checked out. */
@@ -174,6 +185,7 @@ export interface ContractSubjects {
   repositories: () => Promise<ContractSubject>
   checkout: () => Promise<CheckoutSubject>
   clone: () => Promise<CloneSubject>
+  folderSearch: () => Promise<FolderSearchSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
   inTheWay: (what: InTheWay) => Promise<InTheWaySubject>
@@ -1001,6 +1013,99 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
     it('does nothing when asked to cancel with no clone running', async () => {
       const { source } = await createCloneSubject()
       await expect(source.cancelClone()).resolves.toBeUndefined()
+    })
+  })
+}
+
+function describeFindingRepositoriesRules(name: string, createSubject: () => Promise<FolderSearchSubject>): void {
+  describe(`${name} follows the GitDataSource contract for adding a folder of repositories`, () => {
+    const listedPaths = async (source: GitDataSource) => (await source.listRepositories()).map((repo) => repo.path)
+
+    /** Has a folder picked and searched to the end. */
+    async function searched(source: GitDataSource) {
+      const { folderToSearch } = await source.addRepository()
+      const found: FoundRepository[] = []
+      const result = await source.findRepositories((some) => found.push(...some))
+      return { folder: folderToSearch!, found, result, unlisted: found.filter((repo) => !repo.listed) }
+    }
+
+    it('adds nothing for a folder in no repository, and answers the folder to search', async () => {
+      const { source } = await createSubject()
+      const before = await listedPaths(source)
+      expect(await source.addRepository()).toEqual({ repository: null, message: '', folderToSearch: expect.any(String) })
+      expect(await listedPaths(source)).toEqual(before)
+    })
+
+    it('finds the repositories at any depth, and says which are listed, which are worktrees and where each is', async () => {
+      const { source } = await createSubject()
+      const { folder, found, result } = await searched(source)
+      expect(result).toEqual({ unreadable: 0 })
+      const listed = await listedPaths(source)
+      const slashed = (path: string) => path.replaceAll('\\', '/')
+      for (const repo of found) {
+        expect(repo.listed, repo.path).toBe(listed.includes(repo.path))
+        expect(slashed(repo.path)).toBe(slashed([folder, repo.inside, repo.name].filter(Boolean).join('/')))
+      }
+      expect(found.some((repo) => repo.listed)).toBe(true)
+      expect(found.some((repo) => repo.inside !== '')).toBe(true)
+      const worktrees = found.filter((repo) => repo.worktreeOf !== null)
+      expect(worktrees).toHaveLength(1)
+      expect(found.map((repo) => repo.name)).toContain(worktrees[0]!.worktreeOf)
+      expect(new Set(found.map((repo) => repo.id)).size).toBe(found.length)
+    })
+
+    it('adds those asked for, in that order, and can open them', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const before = await listedPaths(source)
+      const added = await source.addFoundRepositories(unlisted.map((repo) => repo.id))
+      expect(added.map(({ name, path, problem }) => ({ name, path, problem }))).toEqual(
+        unlisted.map(({ name, path }) => ({ name, path, problem: null })),
+      )
+      expect(await listedPaths(source)).toEqual([...before, ...unlisted.map((repo) => repo.path)])
+      for (const repo of added) expect((await source.getHistory(repo.id, 5)).commits.length, repo.name).toBeGreaterThan(0)
+    })
+
+    it('finds what it added as listed the next time, and adding it again lists it once', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const [first] = await source.addFoundRepositories([unlisted[0]!.id])
+      const { found } = await searched(source)
+      const again = found.find((repo) => repo.path === first!.path)!
+      expect(again.listed).toBe(true)
+      const listed = await listedPaths(source)
+      expect(await source.addFoundRepositories([again.id])).toEqual([first])
+      expect(await listedPaths(source)).toEqual(listed)
+    })
+
+    it('refuses an id the latest search didn’t give, and adds none of the others', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const before = await listedPaths(source)
+      await expect(source.addFoundRepositories([unlisted[0]!.id, 'found-elsewhere'])).rejects.toThrow(NOT_FOUND_BY_SEARCH)
+      await searched(source)
+      await expect(source.addFoundRepositories([unlisted[0]!.id])).rejects.toThrow(NOT_FOUND_BY_SEARCH)
+      expect(await listedPaths(source)).toEqual(before)
+    })
+
+    it('searches nothing before a folder is chosen', async () => {
+      const { source } = await createSubject()
+      await expect(source.findRepositories(() => {})).rejects.toThrow(NO_FOLDER_CHOSEN)
+    })
+
+    it('stops when asked to, and hears no more', async () => {
+      const { source } = await createSubject()
+      await source.addRepository()
+      const found: FoundRepository[] = []
+      const search = source.findRepositories((some) => found.push(...some))
+      await source.stopFinding()
+      await search
+      expect(found).toEqual([])
+    })
+
+    it('does nothing when asked to stop with no search running', async () => {
+      const { source } = await createSubject()
+      await expect(source.stopFinding()).resolves.toBeUndefined()
     })
   })
 }
@@ -1836,6 +1941,7 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
 export const CONTRACT_GROUPS = {
   merging: (name: string, subjects: ContractSubjects) => describeMergingRules(name, subjects.merge),
   clone: (name: string, subjects: ContractSubjects) => describeCloneRules(name, subjects.clone),
+  findingRepositories: (name: string, subjects: ContractSubjects) => describeFindingRepositoriesRules(name, subjects.folderSearch),
   checkout: (name: string, subjects: ContractSubjects) => describeCheckoutRules(name, subjects.checkout),
   creatingBranch: (name: string, subjects: ContractSubjects) => describeCreatingBranchRules(name, subjects.checkout),
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
