@@ -114,6 +114,27 @@ export function arrange(
   return [...sorted.filter(isPinned), ...sorted.filter((repo) => !isPinned(repo))]
 }
 
+/** The words of a text typed to find repositories; none when nothing is being looked for. */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().split(/\s+/).filter(Boolean)
+}
+
+/** Whether the text typed looks for anything: spaces alone don't. */
+export function isFinding(text: string): boolean {
+  return wordsOf(text).length > 0
+}
+
+/**
+ * The repositories with every word of `text` somewhere in their name or folder, whatever the capitals. Those whose names
+ * have them all come first: a word of a folder many share ('git') would otherwise find them all in no useful order.
+ */
+export function matching(repositories: readonly Repository[], text: string): Repository[] {
+  const words = wordsOf(text)
+  const has = (where: string) => words.every((word) => where.toLowerCase().includes(word))
+  const named = repositories.filter((repo) => has(repo.name))
+  return [...named, ...repositories.filter((repo) => !has(repo.name) && has(`${repo.path}\n${repo.name}`))]
+}
+
 /** A row as a screen reader names it, in either view: 'storefront-web on develop, 7 changed'. */
 export function repositoryRowName(repo: Repository): string {
   const changed = repo.changedFileCount > 0 ? `, ${repo.changedFileCount} changed` : ''

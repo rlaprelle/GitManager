@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, toRaw } from 'vue'
+import { computed, onMounted, onUnmounted, toRaw, useTemplateRef } from 'vue'
 import { ALL_OPERATIONS, type GitDataSource, type RepositoryOperation } from '@/services/GitDataSource'
 import { useGitManager } from '@/composables/useGitManager'
 import { PARENT_SEARCH_LIMIT } from '@/composables/parentFlow'
@@ -150,7 +150,8 @@ const {
   closeFolderSearch,
   repositoryView,
   setRepositoryView,
-  shownRepositories,
+  foundRepositories,
+  findText,
   repositoryOrder,
   setRepositoryOrder,
   settleRepositoryOrder,
@@ -345,13 +346,13 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
  *
- * Repositories, Branches and Stashes share one minimum (120px, written in each list's own classes too). Stashes
- * keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
+ * Branches and Stashes have a minimum of 120px and Repositories, with its box, one of 156px (each list's own classes
+ * say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
  * it alone. Where all three still can't have what they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
 const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
-const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_240px))]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_276px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the
@@ -366,18 +367,30 @@ function refreshOnF5(event: KeyboardEvent): void {
   void refresh({ announce: true })
 }
 
+const repositoryList = useTemplateRef<InstanceType<typeof RepositoryList>>('repositoryList')
+
+/** Ctrl+K goes to the box that finds a repository: not from a dialog, nor while a merge has taken the list's place. */
+function findOnCtrlK(event: KeyboardEvent): void {
+  if (event.key.toLowerCase() !== 'k' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+  if (!repositoryList.value || document.querySelector('dialog[open]')) return
+  event.preventDefault()
+  repositoryList.value.focusFind()
+}
+
 onMounted(() => {
   void load()
   window.addEventListener('focus', refreshOnFocus)
   // The list's order is brought up to date while nobody is about to click a row in it.
   window.addEventListener('blur', settleRepositoryOrder)
   window.addEventListener('keydown', refreshOnF5)
+  window.addEventListener('keydown', findOnCtrlK)
 })
 
 onUnmounted(() => {
   window.removeEventListener('focus', refreshOnFocus)
   window.removeEventListener('blur', settleRepositoryOrder)
   window.removeEventListener('keydown', refreshOnF5)
+  window.removeEventListener('keydown', findOnCtrlK)
 })
 </script>
 
@@ -439,18 +452,21 @@ onUnmounted(() => {
           :class="paneSizes.sidebar !== null && sizedSidebar"
         >
           <RepositoryList
+            ref="repositoryList"
             :class="paneSizes.repositories !== null && sizedRepositories"
-            :repositories="shownRepositories"
+            :repositories="foundRepositories"
             :selected-id="repository.id"
             :can-clone="canClone"
+            :view="repositoryView"
+            :order="repositoryOrder"
+            :pinned="pinnedRepositories"
+            :find-text="findText"
             @select="selectRepository"
             @move="moveToRepository"
             @add="addRepository"
             @clone="openCloneDialog"
-            :view="repositoryView"
             @remove="removeRepository"
-            :order="repositoryOrder"
-            :pinned="pinnedRepositories"
+            @find="findText = $event"
             @view="setRepositoryView"
             @order="setRepositoryOrder"
             @toggle-pin="togglePinnedRepository"

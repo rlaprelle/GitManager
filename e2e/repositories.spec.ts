@@ -153,6 +153,64 @@ test.describe('the order of the list', () => {
   })
 })
 
+test.describe('finding a repository', () => {
+  const box = (page: Page) => sidebar(page).getByRole('textbox', { name: 'Find a repository' })
+  const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const pane = (page: Page) => sidebar(page).locator('section').first()
+
+  test('Ctrl+K goes to the box, typing leaves what matches, and Enter opens the first match among all the rest', async ({ page }) => {
+    await expect(rows(page)).toHaveCount(5)
+    const height = (await pane(page).boundingBox())!.height
+    await page.keyboard.press('Control+k')
+    await expect(box(page)).toBeFocused()
+    await page.keyboard.type('WEB store')
+    await expect(rows(page)).toHaveCount(1)
+    await expect(row(page, 'storefront-web')).toBeVisible()
+    // Branches stays where it is while the rows come and go.
+    expect((await pane(page).boundingBox())!.height).toBe(height)
+    await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+
+    await page.keyboard.press('Enter')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('storefront-web')
+    await expect(box(page)).toHaveValue('')
+    await expect(rows(page)).toHaveCount(5)
+    await expect(row(page, 'storefront-web')).toBeFocused()
+    expect((await pane(page).boundingBox())!.height).toBe(height)
+  })
+
+  test('Down goes through the matches, Esc clears the text, and Esc again goes back to the open repository', async ({ page }) => {
+    await box(page).click()
+    await page.keyboard.type('dev')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'dotfiles')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
+    await expect(box(page)).toHaveValue('dev')
+
+    await box(page).fill('nothing like it')
+    await expect(sidebar(page).getByTestId('find-result')).toHaveText('No repositories match “nothing like it”')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
+    await page.keyboard.press('Escape')
+    await expect(rows(page)).toHaveCount(5)
+    await expect(box(page)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(row(page, 'dotfiles')).toBeFocused()
+  })
+
+  test('Ctrl+K stays out of dialogs, and adding a repository clears the box', async ({ page }) => {
+    await box(page).fill('pricing')
+    await sidebar(page).getByRole('button', { name: 'Add repository' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add repositories' })
+    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('18 found, 5 already in your list')
+    await page.keyboard.press('Control+k')
+    await expect(box(page)).not.toBeFocused()
+    await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
+    await expect(box(page)).toHaveValue('')
+    await expect(rows(page)).toHaveCount(17)
+  })
+})
+
 test.describe('moving through the repositories and the branches with the keyboard', () => {
   const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
   const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })

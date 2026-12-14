@@ -246,8 +246,8 @@ test.describe('resizing the panes', () => {
   })
 
   test.describe('the three lists of the sidebar', () => {
-    /** One minimum for all three: a heading and one whole repository row. */
-    const LIST_MIN = 120
+    /** A heading and one whole row, with all its lines; Repositories' has the box to find one too. */
+    const MINIMUM = { repositories: 156, branches: 120, stashes: 120 }
     const pane = (page: Page, name: 'Repositories' | 'Branches' | 'Stashes') =>
       sidebar(page).locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${name}`) }) })
     const heights = async (page: Page) => ({
@@ -304,16 +304,17 @@ test.describe('resizing the panes', () => {
       const before = await heights(page)
       await drag(page, 'Resize the repository list', 0, 900)
       const after = await heights(page)
-      expect(after).toEqual({ stashes: before.stashes, branches: LIST_MIN, repositories: total(before) - before.stashes - LIST_MIN })
+      expect(after).toEqual({ stashes: before.stashes, branches: MINIMUM.branches, repositories: total(before) - before.stashes - MINIMUM.branches })
       await expect(separator(page, 'Resize the repository list')).toHaveAttribute('aria-valuemax', String(after.repositories))
 
       await drag(page, 'Resize the repository list', 0, -900)
-      expect(await heights(page)).toEqual({ stashes: before.stashes, repositories: LIST_MIN, branches: total(before) - before.stashes - LIST_MIN })
+      expect(await heights(page)).toEqual({ stashes: before.stashes, repositories: MINIMUM.repositories, branches: total(before) - before.stashes - MINIMUM.repositories })
     })
 
     for (const size of [{ width: 1440, height: 900 }, SMALLEST_DESKTOP]) {
       test(`at ${size.width}×${size.height} every list keeps its minimum, with one whole row, wherever the boundaries are dragged`, async ({ page }) => {
         await page.setViewportSize(size)
+        await showDetailedRepositories(page)
         const nav = await heightOf(sidebar(page))
         const ends = [900, -900]
         for (const [first, second] of [
@@ -326,7 +327,7 @@ test.describe('resizing the panes', () => {
               await drag(page, second, 0, secondBy)
               const now = await heights(page)
               const where = `${first} by ${firstBy}, then ${second} by ${secondBy}`
-              for (const [list, height] of Object.entries(now)) expect(height, `${list}: ${where}`).toBeGreaterThanOrEqual(LIST_MIN)
+              for (const list of Object.keys(MINIMUM) as (keyof typeof MINIMUM)[]) expect(now[list], `${list}: ${where}`).toBeGreaterThanOrEqual(MINIMUM[list])
               expect(total(now), where).toBe(nav)
             }
           }
@@ -335,8 +336,8 @@ test.describe('resizing the panes', () => {
         // All three at their smallest, as far as two of them can be at once: a whole row shows in each.
         await drag(page, 'Resize the repository list', 0, -900)
         await drag(page, 'Resize the stashes', 0, -900)
-        expect((await heights(page)).branches).toBe(LIST_MIN)
-        expect((await heights(page)).repositories).toBe(LIST_MIN)
+        expect((await heights(page)).branches).toBe(MINIMUM.branches)
+        expect((await heights(page)).repositories).toBe(MINIMUM.repositories)
         const firstRow = (name: 'Repositories' | 'Branches') => pane(page, name).getByRole('row').first()
         const scroller = (name: 'Repositories' | 'Branches') => pane(page, name).locator('.overflow-auto')
         for (const name of ['Repositories', 'Branches'] as const) {
@@ -372,18 +373,18 @@ test.describe('resizing the panes', () => {
       await expect(pane(page, 'Stashes')).toHaveCount(0)
       await expect(page.getByRole('separator', { name: 'Resize the stashes' })).toHaveCount(0)
       await drag(page, 'Resize the repository list', 0, 900)
-      expect(await heightOf(pane(page, 'Branches'))).toBe(LIST_MIN)
+      expect(await heightOf(pane(page, 'Branches'))).toBe(MINIMUM.branches)
 
       await sidebar(page).getByRole('button', { name: /^storefront-web/ }).click()
       await expect(pane(page, 'Stashes')).toBeVisible()
       const tall = await heights(page)
       expect(tall.stashes).toBe(stashes)
-      expect(tall.branches).toBe(LIST_MIN)
+      expect(tall.branches).toBe(MINIMUM.branches)
       expect(total(tall)).toBe(await heightOf(sidebar(page)))
 
       await page.setViewportSize(SMALLEST_DESKTOP)
       const short = await heights(page)
-      for (const [list, height] of Object.entries(short)) expect(height, list).toBeGreaterThanOrEqual(LIST_MIN)
+      for (const list of Object.keys(MINIMUM) as (keyof typeof MINIMUM)[]) expect(short[list], list).toBeGreaterThanOrEqual(MINIMUM[list])
       expect(total(short)).toBe(await heightOf(sidebar(page)))
 
       // Squeezed, the two boundaries still move only the lists beside them, as far as there is room.

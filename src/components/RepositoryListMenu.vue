@@ -43,7 +43,7 @@ const place = ref<{ top: string; left: string } | null>(null)
 async function open(focusLast = false): Promise<void> {
   const { bottom, right } = button.value!.getBoundingClientRect()
   place.value = { top: `${bottom + GAP}px`, left: `${Math.max(GAP, right - MENU_WIDTH)}px` }
-  document.addEventListener('pointerdown', closeFromOutside)
+  document.addEventListener('pointerdown', onPointerDown)
   // The button moves away from under the menu: the narrow layout's page scrolls (a pane's scrolling doesn't come here).
   window.addEventListener('resize', close)
   window.addEventListener('scroll', close)
@@ -53,7 +53,7 @@ async function open(focusLast = false): Promise<void> {
 
 function close(): void {
   place.value = null
-  document.removeEventListener('pointerdown', closeFromOutside)
+  document.removeEventListener('pointerdown', onPointerDown)
   window.removeEventListener('resize', close)
   window.removeEventListener('scroll', close)
 }
@@ -63,8 +63,15 @@ function closeToButton(): void {
   button.value?.focus()
 }
 
-function closeFromOutside(event: Event): void {
-  if (!root.value?.contains(event.target as Node)) close()
+function closeFromOutside(target: Node): void {
+  if (!root.value?.contains(target)) close()
+}
+
+const onPointerDown = (event: Event) => closeFromOutside(event.target as Node)
+
+/** The keyboard went elsewhere (Ctrl+K): the menu is done with. */
+function closeOnLeaving(event: FocusEvent): void {
+  if (event.relatedTarget instanceof Node) closeFromOutside(event.relatedTarget)
 }
 
 function choose(choice: Choice): void {
@@ -99,7 +106,7 @@ onBeforeUnmount(close)
 </script>
 
 <template>
-  <div ref="root" class="flex">
+  <div ref="root" class="flex" @focusout="closeOnLeaving">
     <button
       ref="button"
       type="button"

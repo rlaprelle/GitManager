@@ -97,6 +97,17 @@ describe('RepositoryListMenu', () => {
     }
   })
 
+  it('closes when the keyboard goes elsewhere, and not as it goes between its choices', async () => {
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    const wrapper = await opened()
+    await key(wrapper, 'ArrowDown')
+    expect(isOpen(wrapper)).toBe(true)
+    elsewhere.focus()
+    await wrapper.vm.$nextTick()
+    expect(isOpen(wrapper)).toBe(false)
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   it('closes with a press outside it, a second press of its button, and the window resized or scrolled', async () => {
     const wrapper = await opened()
     wrapper.get('[role="menu"]').element.dispatchEvent(new Event('pointerdown', { bubbles: true }))

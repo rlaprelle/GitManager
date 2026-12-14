@@ -27,6 +27,7 @@ export type IconName =
   | 'stash'
   | 'list-options'
   | 'pin'
+  | 'find'
 
 withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }>(), {
   size: 16,
@@ -158,6 +159,10 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
     <template v-else-if="name === 'undo'">
       <path d="M9 14L4 9l5-5" />
       <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </template>
+    <template v-else-if="name === 'find'">
+      <circle cx="11" cy="11" r="6" />
+      <path d="M20 20l-4.5-4.5" />
     </template>
     <template v-else-if="name === 'pin'">
       <path d="M9 4h6" />

@@ -30,7 +30,7 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
-import { arrange, lastOpenedId, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
+import { arrange, isFinding, lastOpenedId, matching, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -229,8 +229,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   )
 
   /** The repositories in the order the list shows them. */
-  const shownRepositories = computed(() =>
-    arrange(repositories.value, { ...listMemory.record.value, openedAt: listMemory.settledOpenedAt.value }),
+  const shownRepositories = computed(() => arrange(repositories.value, shownOrder.value))
+  const shownOrder = computed(() => ({ ...listMemory.record.value, openedAt: listMemory.settledOpenedAt.value }))
+  /** What the user typed to find a repository; kept through a refresh, and cleared when one is added. */
+  const findText = ref('')
+  /** Those of them the text finds, where a pin lifts nothing; all of them when there is none. */
+  const foundRepositories = computed(() =>
+    isFinding(findText.value)
+      ? matching(arrange(repositories.value, { ...shownOrder.value, pinned: [] }), findText.value)
+      : shownRepositories.value,
   )
 
   const branches = computed(() => branchesLoad.value.value)
@@ -1273,7 +1280,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   function list(added: Repository): void {
-    if (!repositoryWithId(added.id)) repositories.value.push(added)
+    if (repositoryWithId(added.id)) return
+    repositories.value.push(added)
+    // So that it can be seen.
+    findText.value = ''
   }
 
   /** Takes a repository off the list; if it was open, opens another. */
@@ -1763,6 +1773,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     addTickedRepositories: adding.addTicked,
     closeFolderSearch: adding.closeFolderSearch,
     shownRepositories,
+    foundRepositories,
+    findText,
     repositoryView: computed(() => listMemory.record.value.view),
     repositoryOrder: computed(() => listMemory.record.value.order),
     pinnedRepositories: computed(() => listMemory.record.value.pinned),

@@ -155,6 +155,48 @@ describe('the order of the list', () => {
   })
 })
 
+describe('finding a repository', () => {
+  const found = (gm: ReturnType<typeof useGitManager>) => gm.foundRepositories.value.map((repo) => repo.id)
+
+  it('lists those that match in the list’s order, with no pin lifting one, and all of them once the text is gone', async () => {
+    const { gm } = await start()
+    gm.togglePinnedRepository('storefront')
+    expect(found(gm)).toEqual(gm.shownRepositories.value.map((repo) => repo.id))
+    gm.findText.value = 'o'
+    expect(found(gm)).toEqual(['buildtools', 'dotfiles', 'inventory', 'storefront'])
+    gm.findText.value = 'dev'
+    expect(found(gm).at(-1)).toBe('storefront')
+    gm.findText.value = ''
+    expect(found(gm)[0]).toBe('storefront')
+  })
+
+  it('leaves the open repository open when the text hides it, and keeps the text through a refresh', async () => {
+    const { gm } = await start()
+    gm.findText.value = 'pricing'
+    await gm.refresh()
+    expect(gm.repository.value?.id).toBe('inventory')
+    expect(gm.findText.value).toBe('pricing')
+    expect(found(gm)).toEqual(['pricing'])
+  })
+
+  it('is cleared by adding a repository, so that it can be seen, and not by adding one listed already', async () => {
+    const { gm } = await start(memoryStorage(), (source) => {
+      const list = source.listRepositories.bind(source)
+      source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'dotfiles')
+      const answers = ['storefront', 'dotfiles']
+      source.addRepository = async () => {
+        const id = answers.shift()
+        return { repository: (await list()).find((repo) => repo.id === id)!, message: 'Added' }
+      }
+    })
+    gm.findText.value = 'web'
+    await gm.addRepository()
+    expect(gm.findText.value).toBe('web')
+    await gm.addRepository()
+    expect(gm.findText.value).toBe('')
+  })
+})
+
 describe('the diff view', () => {
   it('is the one the user chose last, in every repository', async () => {
     const { gm, storage } = await start()

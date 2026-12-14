@@ -4,7 +4,9 @@ import {
   type ListRecord,
   NO_LIST_RECORD,
   arrange,
+  isFinding,
   lastOpenedId,
+  matching,
   parseListRecord,
   repositoryDetails,
   repositoryMessage,
@@ -74,6 +76,36 @@ describe('arrange', () => {
   it('puts the pinned ones first, in the same order, and passes over one that isn’t listed', () => {
     expect(ids(arrange(list, { order: 'name', pinned: ['1', 'gone', '2'], openedAt: {} }))).toEqual(['2', '1', '3', '4'])
     expect(ids(arrange(list, { order: 'recent', pinned: ['1', '4'], openedAt: { 3: 5, 4: 9 } }))).toEqual(['4', '1', '3', '2'])
+  })
+})
+
+describe('matching', () => {
+  const inFolder = (id: string, path: string) => repository(id, { path })
+  const list = [
+    inFolder('notes', 'C:\\git\\notes'),
+    inFolder('Storefront-Web', 'C:\\work\\Storefront-Web'),
+    inFolder('git-tools', 'C:\\work\\git-tools'),
+    inFolder('store', 'C:\\git\\web\\store'),
+  ]
+  const found = (text: string) => matching(list, text).map((repo) => repo.name)
+
+  it('finds every word in the name or the folder, whatever the capitals and the order', () => {
+    expect(found('WEB front')).toEqual(['Storefront-Web'])
+    expect(found('store web')).toEqual(['Storefront-Web', 'store'])
+    expect(found(' work  tools ')).toEqual(['git-tools'])
+    expect(found('nothing')).toEqual([])
+  })
+
+  it('puts those whose names match before those where only the folder does, each in the list’s order', () => {
+    expect(found('git')).toEqual(['git-tools', 'notes', 'store'])
+  })
+
+  it('finds by a display name its folder doesn’t have', () => {
+    expect(matching([repository('a', { name: 'Shop', path: 'C:\\dev\\a' })], 'shop dev')).toHaveLength(1)
+  })
+
+  it('looks for nothing when there are only spaces', () => {
+    expect([isFinding(''), isFinding('  '), isFinding(' a ')]).toEqual([false, false, true])
   })
 })
 

@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import {
@@ -236,6 +236,29 @@ test('pins and the order of the list are kept, and what was opened last comes fi
   await relaunch()
   await expect(window.getByTestId('header-repo')).toHaveText('api')
   await expectOrder('sample', 'api', 'web')
+})
+
+test('finds a repository by its name or its folder, and opens it with Enter', async () => {
+  const [api, web] = [await createScratchRepository(fixtures, 'find-api'), await createScratchRepository(fixtures, 'find-web')]
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'api', path: api },
+    { id: 'web', path: web },
+  ])
+  const rows = sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const box = sidebar().getByRole('textbox', { name: 'Find a repository' })
+  await expect(rows).toHaveCount(3)
+  await window.keyboard.press('Control+k')
+  await expect(box).toBeFocused()
+  // Every one is in the fixtures' folder.
+  await window.keyboard.type(basename(fixtures.root))
+  await expect(rows).toHaveCount(3)
+  await window.keyboard.type(' WEB')
+  await expect(rows).toHaveCount(1)
+  await window.keyboard.press('Enter')
+  await expect(window.getByTestId('header-repo')).toHaveText('find-web')
+  await expect(box).toHaveValue('')
+  await expect(rows).toHaveCount(3)
 })
 
 test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {

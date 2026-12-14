@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -11,6 +11,9 @@ import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
 import { LARGE_DIFF_LINES } from '@/lib/largeDiff'
 import App from '../App.vue'
+
+// An app left mounted would go on answering the window's keys and focus, in the tests after it.
+enableAutoUnmount(afterEach)
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
   const wrapper = mount(App, { props: { source, comparePaths: SAMPLE_COMPARE_PATHS } })
@@ -831,6 +834,38 @@ describe('App', () => {
     await flushPromises()
     const options = wrapper.findAll('select').map((select) => select.findAll('option').map((option) => option.text()))
     expect(options.some((texts) => byName.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
+  })
+
+  it('goes to the box that finds a repository with Ctrl+K, but not from a dialog, and opens what it finds', async () => {
+    const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS }, attachTo: document.body })
+    const ctrlK = (init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true, ...init })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    // Before the list is there, there is nowhere to go.
+    expect(ctrlK()).toBe(false)
+    await flushPromises()
+    const box = wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]')
+    for (const other of [{ ctrlKey: false }, { altKey: true }, { shiftKey: true }, { metaKey: true }, { key: 'j' }]) expect(ctrlK(other)).toBe(false)
+
+    const dialog = wrapper.get('dialog').element
+    dialog.setAttribute('open', '')
+    expect(ctrlK()).toBe(false)
+    expect(document.activeElement).not.toBe(box.element)
+    dialog.removeAttribute('open')
+
+    expect(ctrlK()).toBe(true)
+    expect(document.activeElement).toBe(box.element)
+    await box.setValue('front')
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(1)
+    await box.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('storefront-web')
+    expect(box.element.value).toBe('')
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(5)
+    wrapper.unmount()
+    expect(ctrlK()).toBe(false)
   })
 
   describe('cloning', () => {
