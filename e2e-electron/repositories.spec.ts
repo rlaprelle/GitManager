@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import {
   commitInFixture,
+  createLongRepository,
   createRepositoryWithRemote,
   createScratchRepository,
   gitInFixture,
@@ -13,6 +14,7 @@ import {
 } from '../electron/main/git/__tests__/fixtures'
 import { IpcChannel } from '../electron/shared/channels'
 import { cloneCancelledLeavingFiles } from '../src/lib/clone'
+import { fullDateLabel } from '../src/lib/format'
 import {
   answerSlowly,
   closeApp,
@@ -211,31 +213,39 @@ test('the list is compact until Detailed is picked, which is remembered', async 
   await expect(row()).toContainText(fixtures.sample)
 })
 
-test('pins and the order of the list are kept, and what was opened last comes first when that is picked', async () => {
-  const [api, web] = [await createScratchRepository(fixtures, 'api'), await createScratchRepository(fixtures, 'web')]
+test('pins and the order of the list are kept, and by the latest commit a repository moves up once one is made in it', async () => {
+  // Its three commits are from 2026-01-01, long before the one this test makes.
+  const [old, web] = [await createLongRepository(fixtures, 'old', 3), await createScratchRepository(fixtures, 'web')]
   await launch([
     { id: 'web', path: web },
     { id: 'sample', path: fixtures.sample },
-    { id: 'api', path: api },
+    { id: 'old', path: old },
   ])
   const rows = () => sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('row')
   const expectOrder = (...names: string[]) => expect(rows()).toHaveText(names.map((name) => new RegExp(`^${name}`)))
-  await expectOrder('api', 'sample', 'web')
+  await expectOrder('old', 'sample', 'web')
   // The order is by name, but until one has been opened the app opens the first added.
   await expect(window.getByTestId('header-repo')).toHaveText('web')
 
   await rows().filter({ hasText: 'sample' }).hover()
   await sidebar().getByRole('button', { name: 'Pin sample' }).click()
   await sidebar().getByRole('button', { name: 'List options' }).click()
-  await window.getByRole('menuitemradio', { name: 'Recently opened' }).click()
-  await expectOrder('sample', 'web', 'api')
-  await sidebar().getByRole('button', { name: /^api/ }).click()
-  await expect(window.getByTestId('header-repo')).toHaveText('api')
-  await expectOrder('sample', 'web', 'api')
+  await window.getByRole('menuitemradio', { name: 'Latest commit' }).click()
+  await expectOrder('sample', 'web', 'old')
+  const third = new Date(Date.UTC(2026, 0, 1, 0, 3)).toISOString()
+  await expect(sidebar().getByRole('button', { name: /^old/ })).toHaveAccessibleDescription(new RegExp(`Last commit ${fullDateLabel(third)}$`))
+  await sidebar().getByRole('button', { name: /^old/ }).click()
+  await expect(window.getByTestId('header-repo')).toHaveText('old')
+  await expectOrder('sample', 'web', 'old')
+
+  // Made outside the app, and so found by a refresh. A commit in the same second as web's goes first by name.
+  await commitInFixture(fixtures, old, 'later.txt', 'later\n', 'Later')
+  await window.keyboard.press('F5')
+  await expectOrder('sample', 'old', 'web')
 
   await relaunch()
-  await expect(window.getByTestId('header-repo')).toHaveText('api')
-  await expectOrder('sample', 'api', 'web')
+  await expect(window.getByTestId('header-repo')).toHaveText('old')
+  await expectOrder('sample', 'old', 'web')
 })
 
 test('finds a repository by its name or its folder, and opens it with Enter', async () => {

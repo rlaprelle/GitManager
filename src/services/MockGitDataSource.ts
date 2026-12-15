@@ -913,7 +913,8 @@ function sampleEmail(name: string): string {
   return `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@example.com`
 }
 
-function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFetch }: SampleRepository): Repository {
+function summaryOf(repo: SampleRepository): Repository {
+  const { id, name, path, currentBranch, workingTree, stashes, lastFetch } = repo
   return {
     id,
     name,
@@ -922,8 +923,16 @@ function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFe
     changedFileCount: workingTree.length,
     stashCount: stashes?.length ?? 0,
     lastFetch,
+    latestCommit: latestCommitOf(repo),
     problem: null,
   }
+}
+
+/** When the newest of the local branches' tips was committed, as real git's `log --branches` finds it. */
+function latestCommitOf({ localBranches, commits }: SampleRepository): string | null {
+  const tips = new Set(localBranches.map((branch) => branch.tipHash))
+  const times = commits.filter((commit) => tips.has(commit.hash)).map((commit) => Date.parse(commit.committer?.date ?? commit.date))
+  return times.length ? new Date(Math.max(...times)).toISOString() : null
 }
 
 /** What a blocked switch or pull answers with, as real git's source does. */

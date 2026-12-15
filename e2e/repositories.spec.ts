@@ -45,7 +45,7 @@ test.describe('the two views of the list', () => {
 
   test('a compact row is one line, and its Remove stands in for the count without moving the name', async ({ page }) => {
     for (const row of await rows(page).all()) expect((await row.boundingBox())!.height).toBe(28)
-    await expect(storefront(page)).toHaveAccessibleDescription(/storefront-web On develop 7 changed files, 1 stash$/)
+    await expect(storefront(page)).toHaveAccessibleDescription(/storefront-web On develop 7 changed files, 1 stash Last commit \w{3} \d{1,2}, \d{4}, 08:58$/)
 
     const row = rows(page).filter({ hasText: 'storefront-web' })
     const name = row.getByText('storefront-web')
@@ -117,29 +117,25 @@ test.describe('the order of the list', () => {
   /** The window loses the focus, as when the user goes to another app. */
   const leaveTheWindow = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('blur')))
 
-  test('is by name, or by what was opened last, which is worked out only as the window loses the focus', async ({ page }) => {
+  test('is by name, or by the latest commit, which opening a repository doesn’t change, and each row says when that was', async ({ page }) => {
     await expectOrder(page, 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web')
     await sidebar(page).getByRole('button', { name: 'List options' }).click()
-    await page.getByRole('menuitemradio', { name: 'Recently opened' }).click()
-    const before = ['inventory-service', 'build-tools', 'dotfiles', 'pricing-api', 'storefront-web']
-    await expectOrder(page, ...before)
+    await page.getByRole('menuitemradio', { name: 'Latest commit' }).click()
+    const byCommit = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles']
+    await expectOrder(page, ...byCommit)
+    // The newest of build-tools' commits is 'Cache Maven dependencies in CI', six days ago at 11:02.
+    await expect(row(page, 'build-tools')).toHaveAccessibleDescription(/Last commit \w{3} \d{1,2}, \d{4}, 11:02$/)
 
-    await row(page, 'pricing-api').click()
-    await expect(header(page).getByTestId('header-repo')).toHaveText('pricing-api')
-    await expectOrder(page, ...before)
-    await leaveTheWindow(page)
-    const after = ['pricing-api', 'inventory-service', 'build-tools', 'dotfiles', 'storefront-web']
-    await expectOrder(page, ...after)
-    // The row moved; the keyboard is still on it, and goes on from where it is now.
-    await expect(row(page, 'pricing-api')).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await expect(row(page, 'inventory-service')).toBeFocused()
-
-    // It is opened, and remembered, only once the keys have rested on it: then its commits are read.
+    await row(page, 'dotfiles').click()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
+    await page.keyboard.press('ArrowUp')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
     await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+    await leaveTheWindow(page)
+    await expectOrder(page, ...byCommit)
     await page.reload()
-    await expectOrder(page, 'inventory-service', 'pricing-api', 'build-tools', 'dotfiles', 'storefront-web')
-    await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
+    await expectOrder(page, ...byCommit)
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
   })
 
   test('a pinned repository goes above a line at the top, with the keyboard still on its Pin, and stays there', async ({ page }) => {

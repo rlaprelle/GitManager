@@ -440,6 +440,16 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       expect(await countOf(subject)).toBe(after.length)
     })
 
+    it('makes a commit just made the repository’s latest', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      // Git keeps whole seconds.
+      const started = Math.floor(Date.now() / 1000) * 1000
+      await source.commit(repoId, { message: 'Show the empty cart', branch })
+      const { latestCommit } = (await source.listRepositories()).find((repo) => repo.id === repoId)!
+      expect(Date.parse(latestCommit!)).toBeGreaterThanOrEqual(started)
+    })
+
     it('refuses to commit, committing nothing, with no summary, another branch named, or nothing staged', async () => {
       const subject = await createStagingSubject({ identity: true })
       const { source, repoId, branch } = subject
@@ -1549,14 +1559,16 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
     const localBranch = async ({ source, repoId }: CheckoutSubject, branch: string) =>
       (await source.getBranches(repoId)).local.find((candidate) => candidate.name === branch)!
 
-    it('fetches, and records when', async () => {
+    it('fetches, and records when, leaving the latest commit as it was: other people’s work isn’t the user’s', async () => {
       const subject = await createCheckoutSubject()
+      const { latestCommit } = await repositoryOf(subject)
       // File times can trail the clock by a little; a fetch now is still well after this.
       const started = Date.now() - 2000
       expect((await subject.source.fetch(subject.repoId)).message).toMatch(/^Fetched: /)
-      const { lastFetch } = await repositoryOf(subject)
-      expect(lastFetch).not.toBeNull()
-      expect(Date.parse(lastFetch!)).toBeGreaterThanOrEqual(started)
+      const fetched = await repositoryOf(subject)
+      expect(fetched.lastFetch).not.toBeNull()
+      expect(Date.parse(fetched.lastFetch!)).toBeGreaterThanOrEqual(started)
+      expect(fetched.latestCommit).toBe(latestCommit)
     })
 
     it('pulls into the checked-out branch, which is then behind by nothing', async () => {
@@ -1699,9 +1711,10 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
       })
     })
 
-    it('dates every commit, and the last fetch if there was one, with an ISO 8601 timestamp', async () => {
+    it('dates every commit, the latest commit and the last fetch if there was one, with an ISO 8601 timestamp', async () => {
       await eachRepository(async (source, repo) => {
         if (repo.lastFetch !== null) expect(isIsoTimestamp(repo.lastFetch), repo.name).toBe(true)
+        if (repo.latestCommit !== null) expect(isIsoTimestamp(repo.latestCommit), repo.name).toBe(true)
         const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
         for (const commit of commits) expect(isIsoTimestamp(commit.date), `${commit.hash} ${commit.date}`).toBe(true)
       })

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { diffModeMemory } from '../diffModeMemory'
@@ -122,44 +122,47 @@ describe('the order of the list', () => {
     expect(shown(gm)).toEqual(BY_NAME)
   })
 
-  it('is by when each was last opened, moving nothing as repositories are opened until it is settled', async () => {
+  it('is by the latest commit once picked, whatever is opened, also after a restart', async () => {
     const { gm, storage } = await start()
-    gm.setRepositoryOrder('recent')
-    const before = ['inventory', 'buildtools', 'dotfiles', 'pricing', 'storefront']
-    expect(shown(gm)).toEqual(before)
-    await gm.selectRepository('storefront')
-    await gm.selectRepository('pricing')
-    expect(shown(gm)).toEqual(before)
-
-    gm.settleRepositoryOrder()
-    expect(shown(gm)).toEqual(['pricing', 'storefront', 'inventory', 'buildtools', 'dotfiles'])
+    gm.setRepositoryOrder('commit')
+    // Each sample's latest commit is older than the one added before it.
+    const byCommit = ['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles']
+    expect(shown(gm)).toEqual(byCommit)
     await gm.selectRepository('dotfiles')
-
-    // Starting the app settles it too.
-    expect(shown((await start(storage)).gm)).toEqual(['dotfiles', 'pricing', 'storefront', 'inventory', 'buildtools'])
+    await gm.moveToRepository('buildtools')
+    expect(shown(gm)).toEqual(byCommit)
+    const { gm: restarted } = await start(storage)
+    expect(restarted.repositoryOrder.value).toBe('commit')
+    expect(shown(restarted)).toEqual(byCommit)
   })
 
-  it('puts a repository added by itself in its place at once, while the others keep theirs', async () => {
-    const { gm } = await start(memoryStorage(), (source) => {
-      const list = source.listRepositories.bind(source)
-      source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'dotfiles')
-      source.addRepository = async () => ({ repository: (await list()).find((repo) => repo.id === 'dotfiles')!, message: 'Added dotfiles' })
-    })
-    gm.setRepositoryOrder('recent')
-    await gm.selectRepository('storefront')
-    await gm.addRepository()
-    expect(shown(gm)).toEqual(['dotfiles', 'inventory', 'buildtools', 'pricing', 'storefront'])
+  it('moves a repository up once a commit is made in it', async () => {
+    // Later than every sample commit, at any time of day.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 24 * 3600_000 })
+    try {
+      const { gm } = await start(memoryStorage(), (source) => {
+        void source.setCommitIdentity('storefront', { name: 'Sam Rivera', email: 'sam@example.com' })
+      })
+      gm.setRepositoryOrder('commit')
+      await gm.selectRepository('storefront')
+      gm.setCommitDraft({ summary: 'Show the empty cart', description: '' })
+      await gm.commitStaged()
+      expect(shown(gm)).toEqual(['storefront', 'inventory', 'pricing', 'buildtools', 'dotfiles'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
-  it('moves nothing when a repository already listed is added again', async () => {
+  it('puts a repository added where its latest commit belongs, not at the top', async () => {
     const { gm } = await start(memoryStorage(), (source) => {
       const list = source.listRepositories.bind(source)
-      source.addRepository = async () => ({ repository: (await list()).find((repo) => repo.id === 'storefront')!, message: 'Listed' })
+      source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'pricing')
+      source.addRepository = async () => ({ repository: (await list()).find((repo) => repo.id === 'pricing')!, message: 'Added pricing-api' })
     })
-    gm.setRepositoryOrder('recent')
+    gm.setRepositoryOrder('commit')
     await gm.addRepository()
-    expect(gm.repository.value?.id).toBe('storefront')
-    expect(shown(gm)[0]).toBe('inventory')
+    expect(gm.repository.value?.id).toBe('pricing')
+    expect(shown(gm)).toEqual(['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles'])
   })
 
   it('keeps the pinned ones on top, at once and after a restart, and forgets a pin with its repository', async () => {

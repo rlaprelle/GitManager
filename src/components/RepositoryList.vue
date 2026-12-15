@@ -136,7 +136,7 @@ function clearFind(): void {
   focusFind()
 }
 
-// Not for a refresh, or an order settled as the user leaves the window: they may have scrolled away on purpose.
+// Not for a refresh, which can move rows (a commit made elsewhere): the user may have scrolled away on purpose.
 onMounted(() => show(props.selectedId))
 watch(() => [props.selectedId, props.view, props.order], () => show(props.selectedId))
 

@@ -183,6 +183,11 @@ export interface Repository {
   stashCount: number
   /** When the repository was last fetched, ISO 8601, or null if never. */
   lastFetch: string | null
+  /**
+   * When the newest commit on any local branch, or on a detached HEAD, was committed (ISO 8601); null when there is none.
+   * Remote branches don't count: a fetch of other people's work doesn't make a repository one the user has been busy in.
+   */
+  latestCommit: string | null
   /** Why the repository can't be read ('Folder not found'), or null when it can. */
   problem: string | null
 }

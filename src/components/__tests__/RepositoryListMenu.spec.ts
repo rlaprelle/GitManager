@@ -40,7 +40,7 @@ describe('RepositoryListMenu', () => {
     const order = wrapper.get('[role="group"][aria-label="Sort by"]').findAll('[role="menuitemradio"]')
     expect(order.map((item) => [item.text(), item.attributes('aria-checked')])).toEqual([
       ['Name', 'true'],
-      ['Recently opened', 'false'],
+      ['Latest commit', 'false'],
     ])
     expect(focused()).toBe('Name')
   })
@@ -49,7 +49,7 @@ describe('RepositoryListMenu', () => {
     const wrapper = await opened()
     await key(wrapper, 'ArrowDown')
     await wrapper.get('[role="menu"] :focus').trigger('click')
-    expect(wrapper.emitted('order')).toEqual([['recent']])
+    expect(wrapper.emitted('order')).toEqual([['commit']])
     expect(isOpen(wrapper)).toBe(false)
     expect(document.activeElement).toBe(button(wrapper).element)
   })

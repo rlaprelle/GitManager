@@ -181,8 +181,30 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     const [main, empty, detached] = await sample().listRepositories()
     expect(main).toMatchObject({ id: 'sample', name: 'sample', path: fixtures.sample, currentBranch: 'main', changedFileCount: 1 })
     expect(Date.parse(main!.lastFetch!)).not.toBeNaN()
-    expect(empty).toMatchObject({ name: 'empty', currentBranch: 'main', changedFileCount: 0, lastFetch: null })
+    expect(empty).toMatchObject({ name: 'empty', currentBranch: 'main', changedFileCount: 0, lastFetch: null, latestCommit: null })
     expect(detached!.currentBranch).toBeNull()
+  })
+
+  it('dates a repository by the newest commit on a local branch or a detached HEAD, never a remote branch', async () => {
+    // Commits 1 to 3 on main, a minute apart from 2026-01-01T00:00Z.
+    const repo = await createLongRepository(fixtures, 'latest', 3)
+    const source = sourceFor({ id: 'latest', path: repo })
+    const latest = async () => Date.parse((await source.listRepositories())[0]!.latestCommit!)
+    const minutes = (n: number) => Date.UTC(2026, 0, 1, 0, n)
+    const third = (await gitInFixture(fixtures, repo, 'rev-parse', 'main')).trim()
+    await gitInFixture(fixtures, repo, 'branch', 'side')
+    await gitInFixture(fixtures, repo, 'reset', '--quiet', '--hard', 'main~2')
+    expect(await latest()).toBe(minutes(3))
+
+    await gitInFixture(fixtures, repo, 'update-ref', 'refs/remotes/origin/side', third)
+    await gitInFixture(fixtures, repo, 'branch', '-D', 'side')
+    expect(await latest()).toBe(minutes(1))
+    // A file of HEAD's name can't be taken for it.
+    await writeFile(join(repo, 'HEAD'), 'not a revision\n')
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--detach', third)
+    expect(await latest()).toBe(minutes(3))
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--orphan', 'fresh')
+    expect(await latest()).toBe(minutes(1))
   })
 
   it('lists branches with what each tracks and how far it is from that, the remotes, and remote branches without origin/HEAD', async () => {
@@ -437,6 +459,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
       changedFileCount: 0,
       stashCount: 0,
       lastFetch: null,
+      latestCommit: null,
       problem: 'Folder not found',
     })
   })

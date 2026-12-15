@@ -33,7 +33,7 @@ test.describe('stashing changes in real git', () => {
     await expect(dialog).toBeHidden()
 
     await expect(status()).toHaveText('Stashed changes on main: Pause feature work')
-    await expect(openRepository()).toHaveAccessibleDescription(/\b1 stash$/)
+    await expect(openRepository()).toHaveAccessibleDescription(/\b1 stash Last commit /)
     expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('base line\n')
     expect(await exists(join(repo, 'draft.txt'))).toBe(false)
 
@@ -63,7 +63,7 @@ test.describe('stashing changes in real git', () => {
     await gitInFixture(fixtures, repo, 'stash', 'push', '-u', '-m', 'From terminal')
     await window.keyboard.press('F5')
     await expect(stashes.getByTestId('stash-row')).toHaveCount(2)
-    await expect(openRepository()).toHaveAccessibleDescription(/\b2 stashes$/)
+    await expect(openRepository()).toHaveAccessibleDescription(/\b2 stashes Last commit /)
 
     // 5. Delete the older stash (asks first).
     await stashes.getByTestId('stash-row').nth(1).click()

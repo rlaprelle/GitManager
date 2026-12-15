@@ -12,9 +12,10 @@ const WEB: Repository = {
   changedFileCount: 7,
   stashCount: 1,
   lastFetch: null,
+  latestCommit: new Date(2026, 11, 14, 6, 15).toISOString(),
   problem: null,
 }
-const GONE: Repository = { ...WEB, currentBranch: null, changedFileCount: 0, stashCount: 0, problem: 'Folder not found' }
+const GONE: Repository = { ...WEB, currentBranch: null, changedFileCount: 0, stashCount: 0, latestCommit: null, problem: 'Folder not found' }
 
 function mountRow(repository: Repository = WEB, view: RepositoryView = 'compact', pinned = false) {
   return mount(RepositoryRow, { props: { repository, view, pinned, selected: false, tabindex: 0 } })
@@ -41,7 +42,7 @@ describe('RepositoryRow', () => {
     for (const view of ['compact', 'detailed'] as const) {
       const row = own(mountRow(WEB, view))
       expect(row.attributes('aria-label')).toBe('storefront-web on develop, 7 changed')
-      expect(row.attributes('title')).toBe('C:\\dev\\storefront-web\nOn develop\n7 changed files, 1 stash')
+      expect(row.attributes('title')).toBe('C:\\dev\\storefront-web\nOn develop\n7 changed files, 1 stash\nLast commit Dec 14, 2026, 06:15')
     }
   })
 

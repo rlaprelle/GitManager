@@ -31,38 +31,20 @@ describe('repositoryListMemory', () => {
   it('remembers the order and the pins', () => {
     const storage = memoryStorage()
     const first = repositoryListMemory(storage)
-    first.setOrder('recent')
+    first.setOrder('commit')
     first.togglePin('a')
     first.togglePin('b')
     first.togglePin('a')
-    expect(repositoryListMemory(storage).record.value).toMatchObject({ order: 'recent', pinned: ['b'] })
+    expect(repositoryListMemory(storage).record.value).toMatchObject({ order: 'commit', pinned: ['b'] })
   })
 
-  it('settles the order at start, when asked, and when an order is picked, and not as repositories are opened', () => {
-    const storage = memoryStorage()
-    const memory = repositoryListMemory(storage)
-    const settled = () => Object.keys(memory.settledOpenedAt.value)
-    memory.opened('a')
-    expect(settled()).toEqual([])
-    memory.addedToOpen('b')
-    expect(settled()).toEqual(['b'])
-    expect(lastOpenedId(memory.record.value)).toBe('b')
-    memory.settleOrder()
-    expect(settled()).toEqual(['a', 'b'])
-    memory.opened('c')
-    memory.setOrder('recent')
-    expect(settled()).toEqual(['a', 'b', 'c'])
-    expect(repositoryListMemory(storage).settledOpenedAt.value).toEqual(memory.record.value.openedAt)
-  })
-
-  it('forgets a removed repository’s place in the order too, so that one added again counts as never opened', () => {
+  it('forgets when a removed repository was opened, so that one added again counts as never opened', () => {
     const memory = repositoryListMemory(memoryStorage())
     memory.opened('a')
     memory.opened('b')
-    memory.settleOrder()
     memory.opened('a')
     memory.forget('a')
-    expect(Object.keys(memory.settledOpenedAt.value)).toEqual(['b'])
+    expect(Object.keys(memory.record.value.openedAt)).toEqual(['b'])
   })
 
   it('starts with the defaults when what was saved is damaged, and saves over it', () => {

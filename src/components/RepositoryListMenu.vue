@@ -15,7 +15,7 @@ interface Choice {
 const groups = computed<{ label: string; choices: Choice[] }[]>(() => [
   {
     label: 'Sort by',
-    choices: [orderChoice('Name', 'name'), orderChoice('Recently opened', 'recent')],
+    choices: [orderChoice('Name', 'name'), orderChoice('Latest commit', 'commit')],
   },
   {
     label: 'View',

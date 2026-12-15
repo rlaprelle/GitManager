@@ -9,6 +9,7 @@ const listed: Repository[] = sampleRepositories.map((repo) => ({
   ...repo,
   changedFileCount: repo.workingTree.length,
   stashCount: repo.stashes?.length ?? 0,
+  latestCommit: null,
   problem: null,
 }))
 
@@ -123,7 +124,7 @@ describe('RepositoryList in sight', () => {
     await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api']))
     await wrapper.setProps({ view: 'compact' })
     await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api', 'pricing-api']))
-    await wrapper.setProps({ order: 'recent' })
+    await wrapper.setProps({ order: 'commit' })
     await vi.waitFor(() => expect(shown).toHaveLength(4))
   })
 
@@ -136,7 +137,7 @@ describe('RepositoryList in sight', () => {
     await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'storefront-web']))
   })
 
-  it('stays where the user scrolled it when a refresh reads the repositories again, or the order is settled', async () => {
+  it('stays where the user scrolled it when a refresh reads the repositories again, even in another order', async () => {
     const shown = recordScrolling()
     const wrapper = mountList('dotfiles')
     await vi.waitFor(() => expect(shown).toHaveLength(1))
@@ -155,8 +156,8 @@ describe('RepositoryList view', () => {
     await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
     expect(wrapper.emitted('view')).toEqual([['detailed']])
     await wrapper.get('button[aria-label="List options"]').trigger('click')
-    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Recently opened')!.trigger('click')
-    expect(wrapper.emitted('order')).toEqual([['recent']])
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
+    expect(wrapper.emitted('order')).toEqual([['commit']])
   })
 
   it('draws a line between the pinned repositories and the rest, only when there are both', () => {

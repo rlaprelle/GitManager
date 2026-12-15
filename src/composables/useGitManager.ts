@@ -229,14 +229,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   )
 
   /** The repositories in the order the list shows them. */
-  const shownRepositories = computed(() => arrange(repositories.value, shownOrder.value))
-  const shownOrder = computed(() => ({ ...listMemory.record.value, openedAt: listMemory.settledOpenedAt.value }))
+  const shownRepositories = computed(() => arrange(repositories.value, listMemory.record.value))
   /** What the user typed to find a repository; kept through a refresh, and cleared when one is added. */
   const findText = ref('')
   /** Those of them the text finds, where a pin lifts nothing; all of them when there is none. */
   const foundRepositories = computed(() =>
     isFinding(findText.value)
-      ? matching(arrange(repositories.value, { ...shownOrder.value, pinned: [] }), findText.value)
+      ? matching(arrange(repositories.value, { ...listMemory.record.value, pinned: [] }), findText.value)
       : shownRepositories.value,
   )
 
@@ -1271,9 +1270,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** Puts a repository the source just added on the list (once) and opens it. */
   async function listAndOpen(added: Repository): Promise<void> {
-    const isNew = !repositoryWithId(added.id)
     list(added)
-    if (isNew) listMemory.addedToOpen(added.id)
     await openRepository(repositoryWithId(added.id)!)
   }
 
@@ -1801,7 +1798,6 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     setRepositoryView: listMemory.setView,
     setRepositoryOrder: listMemory.setOrder,
     togglePinnedRepository: listMemory.togglePin,
-    settleRepositoryOrder: listMemory.settleOrder,
     removeRepository,
     newBranchDialogOpen,
     newBranchError,

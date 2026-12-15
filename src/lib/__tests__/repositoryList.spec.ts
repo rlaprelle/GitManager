@@ -18,12 +18,12 @@ import {
 } from '../repositoryList'
 
 function repository(id: string, more: Partial<Repository> = {}): Repository {
-  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, lastFetch: null, problem: null, ...more }
+  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, lastFetch: null, latestCommit: null, problem: null, ...more }
 }
 
 describe('parseListRecord', () => {
   it('reads back what was saved', () => {
-    const record: ListRecord = { ...withOpened(withOpened(NO_LIST_RECORD, 'a', 100), 'b', 200), view: 'detailed', order: 'recent', pinned: ['b', 'a'] }
+    const record: ListRecord = { ...withOpened(withOpened(NO_LIST_RECORD, 'a', 100), 'b', 200), view: 'detailed', order: 'commit', pinned: ['b', 'a'] }
     expect(parseListRecord(JSON.stringify(record))).toEqual(record)
   })
 
@@ -69,13 +69,22 @@ describe('arrange', () => {
     expect(ids(list)).toEqual(['1', '2', '3', '4'])
   })
 
-  it('sorts by the one opened last, then by name those that never were', () => {
-    expect(ids(arrange(list, { order: 'recent', pinned: [], openedAt: { 1: 100, 2: 300 } }))).toEqual(['2', '1', '3', '4'])
+  // The times as git writes them, in other time zones: the order is by the moment, not the text.
+  const committed = [
+    repository('old', { latestCommit: '2026-03-01T10:00:00+01:00' }),
+    repository('none', { latestCommit: null }),
+    repository('new', { latestCommit: '2026-03-01T09:30:00Z' }),
+    repository('also-none', { latestCommit: null }),
+    repository('same', { latestCommit: '2026-03-01T10:30:00+01:00' }),
+  ]
+
+  it('sorts by the latest commit, newest first, then by name those with none, and the same time by name', () => {
+    expect(ids(arrange(committed, { order: 'commit', pinned: [] }))).toEqual(['new', 'same', 'old', 'also-none', 'none'])
   })
 
   it('puts the pinned ones first, in the same order, and passes over one that isn’t listed', () => {
-    expect(ids(arrange(list, { order: 'name', pinned: ['1', 'gone', '2'], openedAt: {} }))).toEqual(['2', '1', '3', '4'])
-    expect(ids(arrange(list, { order: 'recent', pinned: ['1', '4'], openedAt: { 3: 5, 4: 9 } }))).toEqual(['4', '1', '3', '2'])
+    expect(ids(arrange(list, { order: 'name', pinned: ['1', 'gone', '2'] }))).toEqual(['2', '1', '3', '4'])
+    expect(ids(arrange(committed, { order: 'commit', pinned: ['none', 'old'] }))).toEqual(['old', 'none', 'new', 'same', 'also-none'])
   })
 })
 
@@ -120,8 +129,10 @@ describe('a repository in words', () => {
     expect(repositoryRowName(gone)).toBe('old Folder not found')
   })
 
-  it('describes a row by its folder, its branch, and its changes and stashes when it has any', () => {
+  it('describes a row by its folder, its branch, and its changes, stashes and latest commit when it has any', () => {
     expect(repositoryDetails(changed)).toBe('C:\\dev\\web\nOn develop\n7 changed files, 1 stash')
+    const at = new Date(2026, 11, 14, 6, 15).toISOString()
+    expect(repositoryDetails(repository('api', { latestCommit: at }))).toBe('C:\\dev\\api\nOn main\nLast commit Dec 14, 2026, 06:15')
     expect(repositoryDetails(repository('api', { changedFileCount: 1 }))).toBe('C:\\dev\\api\nOn main\n1 changed file')
     expect(repositoryDetails(repository('api', { stashCount: 2 }))).toBe('C:\\dev\\api\nOn main\n2 stashes')
     expect(repositoryDetails(gone)).toBe('C:\\dev\\old\nFolder not found')

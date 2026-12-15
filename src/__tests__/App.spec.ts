@@ -810,23 +810,23 @@ describe('App', () => {
     expect(rows(await mountApp())).toContain('C:\\dev\\pricing-api')
   })
 
-  it('sorts by the repository opened last when that is picked, only once the window loses the focus, and lists Compare’s by name', async () => {
+  it('sorts by the latest commit when that is picked, which opening one doesn’t change, and lists Compare’s by name', async () => {
     const names = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
       wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
     const wrapper = await mountApp()
     const byName = ['build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web']
     expect(names(wrapper)).toEqual(byName)
     await wrapper.get('button[aria-label="List options"]').trigger('click')
-    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Recently opened')!.trigger('click')
-    const sorted = ['inventory-service', 'build-tools', 'dotfiles', 'pricing-api', 'storefront-web']
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
+    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles']
     expect(names(wrapper)).toEqual(sorted)
 
-    await wrapper.get('[aria-label="storefront-web on develop, 7 changed"]').trigger('click')
+    await wrapper.get('[aria-label="dotfiles on main"]').trigger('click')
     await flushPromises()
-    expect(names(wrapper)).toEqual(sorted)
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('dotfiles')
     window.dispatchEvent(new Event('blur'))
     await flushPromises()
-    expect(names(wrapper)).toEqual(['storefront-web', 'inventory-service', 'build-tools', 'dotfiles', 'pricing-api'])
+    expect(names(wrapper)).toEqual(sorted)
 
     await wrapper.get('button[aria-label="Pin pricing-api"]').trigger('click')
     expect(names(wrapper)[0]).toBe('pricing-api')

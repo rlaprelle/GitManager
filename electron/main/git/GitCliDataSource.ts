@@ -764,17 +764,29 @@ async function hasDotGit(folder: string): Promise<boolean> {
 
 async function readSummary({ id, path }: StoredRepository): Promise<Repository> {
   if (!(await isFolder(path))) throw new GitError(FOLDER_NOT_FOUND)
-  const [currentBranch, changes, stashCount, lastFetch] = await Promise.all([
+  const [currentBranch, changes, stashCount, lastFetch, latestCommit] = await Promise.all([
     checkedOutBranch(path),
     readWorkingTree(path),
     readStashCount(path),
     lastFetchTime(path),
+    latestCommitTime(path),
   ])
-  return { id, name: basename(path), path, currentBranch, changedFileCount: changes.length, stashCount, lastFetch, problem: null }
+  const changedFileCount = changes.length
+  return { id, name: basename(path), path, currentBranch, changedFileCount, stashCount, lastFetch, latestCommit, problem: null }
 }
 
 function unreadableRepository({ id, path }: StoredRepository, problem: string): Repository {
-  return { id, name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, lastFetch: null, problem }
+  return { id, name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, lastFetch: null, latestCommit: null, problem }
+}
+
+/**
+ * When the newest commit on a local branch or a detached HEAD was committed; null in a repository with none. Git starts
+ * from every tip and shows the newest first. `--ignore-missing` lets a HEAD with no commit yet (a new branch) be passed over,
+ * and `--` a file called HEAD.
+ */
+async function latestCommitTime(folder: string): Promise<string | null> {
+  const time = await git(folder, ['log', '-1', '--format=%cI', '--branches', '--ignore-missing', 'HEAD', '--'])
+  return time.trim() || null
 }
 
 async function isFolder(path: string): Promise<boolean> {

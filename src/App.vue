@@ -154,7 +154,6 @@ const {
   findText,
   repositoryOrder,
   setRepositoryOrder,
-  settleRepositoryOrder,
   pinnedRepositories,
   togglePinnedRepository,
   cloneDialogOpen,
@@ -380,15 +379,12 @@ function findOnCtrlK(event: KeyboardEvent): void {
 onMounted(() => {
   void load()
   window.addEventListener('focus', refreshOnFocus)
-  // The list's order is brought up to date while nobody is about to click a row in it.
-  window.addEventListener('blur', settleRepositoryOrder)
   window.addEventListener('keydown', refreshOnF5)
   window.addEventListener('keydown', findOnCtrlK)
 })
 
 onUnmounted(() => {
   window.removeEventListener('focus', refreshOnFocus)
-  window.removeEventListener('blur', settleRepositoryOrder)
   window.removeEventListener('keydown', refreshOnF5)
   window.removeEventListener('keydown', findOnCtrlK)
 })

@@ -1,5 +1,5 @@
 import type { Repository } from '@/types/git'
-import { headLabel, pluralize } from './format'
+import { fullDateLabel, headLabel, pluralize } from './format'
 
 // What the app remembers of the repository list across restarts, and what follows from it. Pure: the record is kept by
 // repositoryListMemory.ts.
@@ -7,12 +7,15 @@ import { headLabel, pluralize } from './format'
 /** How much a row shows: one line, or three with the folder and the stashes. */
 export type RepositoryView = 'compact' | 'detailed'
 
-/** By name, or the one opened last first. */
-export type RepositoryOrder = 'name' | 'recent'
+/**
+ * By name, or by the latest commit, newest first. Never by what the user opened: that would move rows as they go through
+ * them, and moving them later instead (when the window loses the focus, say) left the list rearranged for no reason in sight.
+ */
+export type RepositoryOrder = 'name' | 'commit'
 
 /** What is remembered about the list. Repositories are named by id, so one that has left the list costs nothing. */
 export interface ListRecord {
-  /** When each repository was last opened, in milliseconds; one that never was has no entry. */
+  /** When each repository was last opened, in milliseconds, so that the app opens the last one again; one that never was has no entry. */
   openedAt: Readonly<Record<string, number>>
   view: RepositoryView
   order: RepositoryOrder
@@ -28,7 +31,7 @@ export function parseListRecord(text: string | null): ListRecord {
   return {
     openedAt: timesIn(saved['openedAt']),
     view: saved['view'] === 'detailed' ? 'detailed' : 'compact',
-    order: saved['order'] === 'recent' ? 'recent' : 'name',
+    order: saved['order'] === 'commit' ? 'commit' : 'name',
     pinned: textsIn(saved['pinned']),
   }
 }
@@ -99,17 +102,17 @@ export function byName(a: Repository, b: Repository): number {
   return compareNames(a.name, b.name) || compareNames(a.path, b.path)
 }
 
-/**
- * The repositories as the list shows them: the pinned ones first, and both groups in the order chosen. `openedAt` is when
- * each was opened as far as the order goes, which falls behind the record on purpose (`settleOrder` in
- * repositoryListMemory.ts); one never opened comes after those that were, by name.
- */
-export function arrange(
-  repositories: readonly Repository[],
-  { order, pinned, openedAt }: Pick<ListRecord, 'order' | 'pinned' | 'openedAt'>,
-): Repository[] {
-  const lastFirst = (a: Repository, b: Repository) => (openedAt[b.id] ?? 0) - (openedAt[a.id] ?? 0) || byName(a, b)
-  const sorted = [...repositories].sort(order === 'recent' ? lastFirst : byName)
+/** The latest commit first; those with none (no commits yet, or unreadable) after the rest. Then by name. */
+function byLatestCommit(a: Repository, b: Repository): number {
+  return committedAt(b) - committedAt(a) || byName(a, b)
+}
+
+/** Git writes the time in the committer's zone, so the text isn't comparable: the moment is. */
+const committedAt = (repo: Repository) => (repo.latestCommit === null ? -Infinity : Date.parse(repo.latestCommit))
+
+/** The repositories as the list shows them: the pinned ones first, and both groups in the order chosen. */
+export function arrange(repositories: readonly Repository[], { order, pinned }: Pick<ListRecord, 'order' | 'pinned'>): Repository[] {
+  const sorted = [...repositories].sort(order === 'commit' ? byLatestCommit : byName)
   const isPinned = (repo: Repository) => pinned.includes(repo.id)
   return [...sorted.filter(isPinned), ...sorted.filter((repo) => !isPinned(repo))]
 }
@@ -141,13 +144,17 @@ export function repositoryRowName(repo: Repository): string {
   return `${repo.name} ${repo.problem ?? `on ${headLabel(repo.currentBranch)}`}${changed}`
 }
 
-/** What a compact row leaves out or cuts short, in words: the folder, the branch, and the changes and stashes. */
+/**
+ * What a compact row leaves out or cuts short, in words: the folder, the branch, the changes and stashes, and the latest
+ * commit, which says why a row is where it is in that order.
+ */
 export function repositoryDetails(repo: Repository): string {
   const counts = [
     ...(repo.changedFileCount > 0 ? [pluralize(repo.changedFileCount, 'changed file', 'changed files')] : []),
     ...(repo.stashCount > 0 ? [pluralize(repo.stashCount, 'stash', 'stashes')] : []),
   ]
-  const lines = [repo.path, repo.problem ?? `On ${headLabel(repo.currentBranch)}`, counts.join(', ')]
+  const latest = repo.latestCommit === null ? '' : `Last commit ${fullDateLabel(repo.latestCommit)}`
+  const lines = [repo.path, repo.problem ?? `On ${headLabel(repo.currentBranch)}`, counts.join(', '), latest]
   return lines.filter(Boolean).join('\n')
 }
 
