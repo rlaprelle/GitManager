@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, normalize } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { folderKey, withoutTrailingSlash } from './folders'
 import type { AddedRepository, RepositoryCatalog, StoredRepository } from './git/GitCliDataSource'
 
 /**
@@ -54,8 +55,14 @@ export class RepositoryStore implements RepositoryCatalog {
   }
 
   /** Adds a folder, or finds the existing entry when that folder is already in the list. */
-  add(path: string): Promise<AddedRepository> {
-    return this.afterLastChange(() => this.addNow(path))
+  async add(path: string): Promise<AddedRepository> {
+    const [added] = await this.addAll([path])
+    return added!
+  }
+
+  /** The same for many folders, saved once: all of them are on the list afterwards, or, when the save fails, none. */
+  addAll(paths: string[]): Promise<AddedRepository[]> {
+    return this.afterLastChange(() => this.addNow(paths))
   }
 
   /** Forgets a repository. Never touches the folder itself. */
@@ -63,13 +70,20 @@ export class RepositoryStore implements RepositoryCatalog {
     return this.afterLastChange(() => this.removeNow(id))
   }
 
-  private async addNow(path: string): Promise<AddedRepository> {
+  private async addNow(paths: string[]): Promise<AddedRepository[]> {
     const contents = await this.read()
-    const existing = contents.repositories.find((repo) => sameFolder(repo.path, path))
-    if (existing) return { repository: existing, added: false }
-    const repository = { id: randomUUID(), path: withoutTrailingSlash(normalize(path)) }
-    await this.write({ ...contents, repositories: [...contents.repositories, repository] })
-    return { repository, added: true }
+    const repositories = [...contents.repositories]
+    const byFolder = new Map(repositories.map((repo) => [folderKey(repo.path), repo]))
+    const results = paths.map((path): AddedRepository => {
+      const listed = byFolder.get(folderKey(path))
+      if (listed) return { repository: listed, added: false }
+      const repository = { id: randomUUID(), path: withoutTrailingSlash(normalize(path)) }
+      repositories.push(repository)
+      byFolder.set(folderKey(path), repository)
+      return { repository, added: true }
+    })
+    if (results.some(({ added }) => added)) await this.write({ ...contents, repositories })
+    return results
   }
 
   private async removeNow(id: string): Promise<void> {
@@ -110,8 +124,8 @@ export class RepositoryStore implements RepositoryCatalog {
 
   /**
    * Writes a temporary file and renames it over the old one, so a crash can't leave half a list.
-   * Each save names its own: a second instance of the app saving during this one's retries would
-   * otherwise overwrite this one's file, or have it deleted by this one's tidying up.
+   * Each save names its own, so one left behind by a copy of the app that was ended part-way is never
+   * in another's way. (Only one copy at a time runs on a data folder; see startApp.)
    */
   private async write(contents: StoreFile): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true })
@@ -160,18 +174,4 @@ function parseStoreFile(text: string): StoreFile {
   const parsed = JSON.parse(text) as StoreFile
   if (!Array.isArray(parsed.repositories)) throw new Error('no repository list')
   return parsed
-}
-
-/** Windows paths: case-insensitive, either slash, trailing slashes ignored. */
-function sameFolder(a: string, b: string): boolean {
-  const key = (path: string) => withoutTrailingSlash(normalize(path)).toLowerCase()
-  return key(a) === key(b)
-}
-
-/** A drive root keeps its backslash: 'D:' alone means the current folder on drive D, not its root. */
-const DRIVE_ROOT = /^[a-zA-Z]:[\\/]+$/
-
-function withoutTrailingSlash(path: string): string {
-  if (DRIVE_ROOT.test(path)) return `${path.slice(0, 2)}\\`
-  return path.replace(/[\\/]+$/, '')
 }

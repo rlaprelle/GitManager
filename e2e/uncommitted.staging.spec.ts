@@ -50,7 +50,7 @@ test.describe('staging and committing', () => {
     await expect(staged(page)).toHaveCount(0)
     await expect(diffViewer(page)).toContainText('Nothing staged yet')
     // Unstaged, the rename is what git then sees: useBasket.ts deleted, and useCart.ts untracked.
-    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('9 changed')
+    await expect(sidebar(page).getByRole('button', { name: 'storefront-web on develop, 9 changed' })).toBeVisible()
   })
 
   test('a row’s button moves its file to the other group, and the selection stays in its group on the next row', async ({ page }) => {
@@ -122,7 +122,7 @@ test.describe('staging and committing', () => {
     await expect(staged(page)).toHaveCount(0)
     await expect(notStaged(page).getByRole('option')).toHaveCount(6)
     await expect(summary(page)).toHaveValue('')
-    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('6 changed')
+    await expect(sidebar(page).getByRole('button', { name: 'storefront-web on develop, 6 changed' })).toBeVisible()
 
     // Git now knows who commits: the next commit asks nothing.
     await diffViewer(page).getByRole('button', { name: 'Stage all', exact: true }).click()

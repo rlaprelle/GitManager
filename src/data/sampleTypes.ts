@@ -77,9 +77,9 @@ export interface SampleBlockedChanges {
 
 /**
  * Sample repositories are always readable, so they have no `problem`; the mock adds it. Their `changedFileCount`
- * and `stashCount` are counted from their lists.
+ * and `stashCount` are counted from their lists, and `latestCommit` read from their branches' commits.
  */
-export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount'> {
+export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount' | 'latestCommit'> {
   /** What differs from the last commit; empty when nothing does. */
   workingTree: SampleWorkingTreeChange[]
   /** Stashes, newest first; absent or empty when none. */

@@ -25,6 +25,9 @@ export type IconName =
   | 'pencil'
   | 'undo'
   | 'stash'
+  | 'list-options'
+  | 'pin'
+  | 'find'
 
 withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }>(), {
   size: 16,
@@ -156,6 +159,23 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
     <template v-else-if="name === 'undo'">
       <path d="M9 14L4 9l5-5" />
       <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </template>
+    <template v-else-if="name === 'find'">
+      <circle cx="11" cy="11" r="6" />
+      <path d="M20 20l-4.5-4.5" />
+    </template>
+    <template v-else-if="name === 'pin'">
+      <path d="M9 4h6" />
+      <path d="M10 4v6l-3 4h10l-3-4V4" />
+      <path d="M12 14v6" />
+    </template>
+    <template v-else-if="name === 'list-options'">
+      <path d="M4 7h10" />
+      <path d="M18 7h2" />
+      <circle cx="16" cy="7" r="2" />
+      <path d="M4 17h2" />
+      <path d="M10 17h10" />
+      <circle cx="8" cy="17" r="2" />
     </template>
     <template v-else-if="name === 'stash'">
       <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5V10H4z" />

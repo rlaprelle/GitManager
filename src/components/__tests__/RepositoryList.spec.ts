@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
+import { type RepositoryView, matching } from '@/lib/repositoryList'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
@@ -8,11 +9,12 @@ const listed: Repository[] = sampleRepositories.map((repo) => ({
   ...repo,
   changedFileCount: repo.workingTree.length,
   stashCount: repo.stashes?.length ?? 0,
+  latestCommit: null,
   problem: null,
 }))
 
-function mountList(selectedId = 'inventory', repositories = listed) {
-  return mount(RepositoryList, { props: { repositories, selectedId } })
+function mountList(selectedId = 'inventory', repositories = listed, view: RepositoryView = 'detailed') {
+  return mount(RepositoryList, { props: { repositories, selectedId, view } })
 }
 
 function rows(wrapper: ReturnType<typeof mountList>) {
@@ -100,6 +102,75 @@ describe('RepositoryList', () => {
   })
 })
 
+describe('RepositoryList in sight', () => {
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  /** jsdom has no scrollIntoView: records the rows it is asked for. */
+  function recordScrolling(): string[] {
+    const shown: string[] = []
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.querySelector('[aria-pressed]')!.getAttribute('aria-label')!.split(' ')[0]!)
+    }
+    return shown
+  }
+
+  it('shows the open repository when the list appears, when another opens, and when the view changes', async () => {
+    const shown = recordScrolling()
+    const wrapper = mountList('dotfiles')
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles']))
+    await wrapper.setProps({ selectedId: 'pricing' })
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api']))
+    await wrapper.setProps({ view: 'compact' })
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'pricing-api', 'pricing-api']))
+    await wrapper.setProps({ order: 'commit' })
+    await vi.waitFor(() => expect(shown).toHaveLength(4))
+  })
+
+  it('shows the row that was pinned, not the open one', async () => {
+    const shown = recordScrolling()
+    const wrapper = mountList('dotfiles')
+    await vi.waitFor(() => expect(shown).toHaveLength(1))
+    await wrapper.get('button[aria-label="Pin storefront-web"]').trigger('click')
+    expect(wrapper.emitted('togglePin')).toEqual([['storefront']])
+    await vi.waitFor(() => expect(shown).toEqual(['dotfiles', 'storefront-web']))
+  })
+
+  it('stays where the user scrolled it when a refresh reads the repositories again, even in another order', async () => {
+    const shown = recordScrolling()
+    const wrapper = mountList('dotfiles')
+    await vi.waitFor(() => expect(shown).toHaveLength(1))
+    await wrapper.setProps({ repositories: listed.map((repo) => ({ ...repo })).reverse() })
+    await wrapper.vm.$nextTick()
+    await wrapper.vm.$nextTick()
+    expect(shown).toHaveLength(1)
+  })
+})
+
+describe('RepositoryList view', () => {
+  it('is compact unless told otherwise, and passes on the view picked in its menu', async () => {
+    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory' } })
+    expect(wrapper.get('[role="grid"]').text()).not.toContain('C:\\dev')
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
+    expect(wrapper.emitted('view')).toEqual([['detailed']])
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
+    expect(wrapper.emitted('order')).toEqual([['commit']])
+  })
+
+  it('draws a line between the pinned repositories and the rest, only when there are both', () => {
+    const lines = (pinned: string[]) =>
+      mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', pinned } })
+        .findAll('[role="row"]')
+        .map((row) => row.classes().some((name) => name.startsWith('before:')))
+    expect(lines(['inventory', 'pricing'])).toEqual([false, false, true, false, false])
+    expect(lines([])).not.toContain(true)
+    expect(lines(listed.map((repo) => repo.id))).not.toContain(true)
+  })
+})
+
 describe('RepositoryList with the keyboard', () => {
   afterEach(() => {
     document.body.innerHTML = ''
@@ -114,10 +185,13 @@ describe('RepositoryList with the keyboard', () => {
   const removeOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
     wrapper.get<HTMLElement>(`button[aria-label="Remove ${name} from the list"]`)
   const tabStops = (wrapper: ReturnType<typeof mountList>) =>
-    wrapper.findAll('[role="grid"] button[tabindex="0"]').map((button) => button.attributes('aria-label') ?? 'row')
+    wrapper.findAll('[role="grid"] button[tabindex="0"]').map((button) => {
+      const label = button.attributes('aria-label')!
+      return /^(Pin|Remove) /.test(label) ? label : 'row'
+    })
   const focusedLabel = () => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent
 
-  it('is a grid: a row for each repository, with its own button and Remove as its cells', () => {
+  it('is a grid: a row for each repository, with its own button, Pin and Remove as its cells', () => {
     const wrapper = mountList()
     const grid = wrapper.get('[role="grid"]')
     expect(grid.attributes('aria-label')).toBe('Repositories')
@@ -125,8 +199,8 @@ describe('RepositoryList with the keyboard', () => {
     expect(gridRows).toHaveLength(5)
     for (const row of gridRows) {
       const cells = row.findAll('[role="gridcell"]')
-      expect(cells).toHaveLength(2)
-      expect(cells.map((cell) => cell.findAll('button')).map((buttons) => buttons.length)).toEqual([1, 1])
+      expect(cells).toHaveLength(3)
+      expect(cells.map((cell) => cell.findAll('button')).map((buttons) => buttons.length)).toEqual([1, 1, 1])
     }
   })
 
@@ -134,8 +208,8 @@ describe('RepositoryList with the keyboard', () => {
     expect(mountList('inventory', []).find('[role="grid"]').exists()).toBe(false)
   })
 
-  it('is one Tab stop and its row’s Remove: the selected repository’s', () => {
-    expect(tabStops(mountList('pricing'))).toEqual(['row', 'Remove pricing-api from the list'])
+  it('is one Tab stop and its row’s Pin and Remove: the selected repository’s', () => {
+    expect(tabStops(mountList('pricing'))).toEqual(['row', 'Pin pricing-api', 'Remove pricing-api from the list'])
   })
 
   it('moves between repositories with the arrow keys, asking for each to be opened when the keys stop', async () => {
@@ -152,12 +226,15 @@ describe('RepositoryList with the keyboard', () => {
     expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
   })
 
-  it('goes from a repository to its Remove with Right, and back with Left', async () => {
+  it('goes from a repository to its Pin and its Remove with Right, and back with Left', async () => {
     const wrapper = mountInDocument()
     rows(wrapper)[0]!.element.focus()
     await rows(wrapper)[0]!.trigger('keydown', { key: 'ArrowRight' })
+    expect(focusedLabel()).toBe('Pin inventory-service')
+    await wrapper.get(':focus').trigger('keydown', { key: 'ArrowRight' })
     expect(focusedLabel()).toBe('Remove inventory-service from the list')
     await removeOf(wrapper, 'inventory-service').trigger('keydown', { key: 'ArrowLeft' })
+    await wrapper.get(':focus').trigger('keydown', { key: 'ArrowLeft' })
     expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
     expect(wrapper.emitted('move')).toBeUndefined()
   })
@@ -169,14 +246,38 @@ describe('RepositoryList with the keyboard', () => {
     expect(wrapper.emitted('move')).toEqual([['storefront']])
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
     expect(rows(wrapper)[0]!.attributes('aria-pressed')).toBe('true')
-    expect(tabStops(wrapper)).toEqual(['row', 'Remove storefront-web from the list'])
+    expect(tabStops(wrapper)).toEqual(['row', 'Pin storefront-web', 'Remove storefront-web from the list'])
     expect(rows(wrapper)[2]!.attributes('tabindex')).toBe('0')
 
     // Once the focus is somewhere else, Tab comes back in at the open repository.
     wrapper.get<HTMLElement>('button[aria-label="Add repository"]').element.focus()
     await wrapper.vm.$nextTick()
-    expect(tabStops(wrapper)).toEqual(['row', 'Remove inventory-service from the list'])
+    expect(tabStops(wrapper)).toEqual(['row', 'Pin inventory-service', 'Remove inventory-service from the list'])
     expect(rows(wrapper)[0]!.attributes('tabindex')).toBe('0')
+  })
+
+  it('keeps the focus on the same button of a repository whose row moves', async () => {
+    const wrapper = mountInDocument()
+    const pin = wrapper.get<HTMLElement>('button[aria-label="Pin dotfiles"]').element
+    for (const order of [['dotfiles', 'inventory', 'pricing', 'storefront', 'buildtools'], ['buildtools', 'pricing', 'storefront', 'inventory', 'dotfiles']]) {
+      pin.focus()
+      await wrapper.setProps({ repositories: order.map((id) => listed.find((repo) => repo.id === id)!) })
+      expect(document.activeElement).toBe(pin)
+      expect(tabStops(wrapper)).toEqual(['row', 'Pin dotfiles', 'Remove dotfiles from the list'])
+    }
+  })
+
+  it('keeps the Tab stop on the row with the focus when another row moves past it', async () => {
+    const wrapper = mountInDocument()
+    const inOrder = (...ids: string[]) => ids.map((id) => listed.find((repo) => repo.id === id)!)
+    await wrapper.setProps({ repositories: inOrder('pricing', 'dotfiles'), selectedId: 'dotfiles' })
+    for (const order of [['dotfiles', 'pricing'], ['pricing', 'dotfiles']]) {
+      wrapper.get<HTMLElement>('button[aria-label="Pin pricing-api"]').element.focus()
+      await wrapper.setProps({ repositories: inOrder(...order) })
+      await wrapper.vm.$nextTick()
+      expect(focusedLabel()).toBe('Pin pricing-api')
+      expect(tabStops(wrapper), order.join()).toEqual(['row', 'Pin pricing-api', 'Remove pricing-api from the list'])
+    }
   })
 
   it('leaves Enter on a repository to its button, which is a click', async () => {
@@ -186,5 +287,175 @@ describe('RepositoryList with the keyboard', () => {
     expect(enter.defaultPrevented).toBe(false)
     await rows(wrapper)[2]!.trigger('click')
     expect(wrapper.emitted('select')).toEqual([['storefront']])
+  })
+})
+
+describe('RepositoryList finding a repository', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  /** The list as App has it: what it emits about the text comes back as the rows and the text it shows. */
+  function mountFinding(selectedId = 'inventory') {
+    const wrapper = mount(RepositoryList, {
+      props: {
+        repositories: listed,
+        selectedId,
+        pinned: ['inventory'],
+        onFind: (text: string) => wrapper.setProps({ findText: text, repositories: matching(listed, text) }),
+        onSelect: (id: string) => wrapper.setProps({ selectedId: id }),
+        onMove: (id: string) => wrapper.setProps({ selectedId: id }),
+      },
+      attachTo: document.body,
+    })
+    return wrapper
+  }
+  type Finding = ReturnType<typeof mountFinding>
+
+  const box = (wrapper: Finding) => wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]')
+  const names = (wrapper: Finding) => rows(wrapper).map((row) => row.attributes('aria-label')!.split(' ')[0])
+  const settled = async (wrapper: Finding) => {
+    for (let tick = 0; tick < 4; tick++) await wrapper.vm.$nextTick()
+  }
+  async function press(wrapper: Finding, key: string, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    document.activeElement!.dispatchEvent(event)
+    await settled(wrapper)
+    return event
+  }
+  async function find(wrapper: Finding, text: string) {
+    box(wrapper).element.focus()
+    await box(wrapper).setValue(text)
+    await settled(wrapper)
+  }
+
+  it('shows what matches, with no line for the pins, and says in words when nothing does', async () => {
+    const wrapper = mountFinding()
+    const said = () => wrapper.get('[data-testid="find-result"]').text()
+    await find(wrapper, 'o')
+    expect(names(wrapper).length).toBeLessThan(5)
+    expect(wrapper.html()).not.toContain('before:')
+    expect(said()).toBe('')
+    await find(wrapper, ' foo ')
+    expect(wrapper.find('[role="grid"]').exists()).toBe(false)
+    expect(said()).toBe('No repositories match “foo”')
+    expect(wrapper.get('[data-testid="find-result"]').attributes('role')).toBe('status')
+  })
+
+  it('opens the first match with Enter, clears the box, and puts the keyboard on its row', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'front')
+    expect((await press(wrapper, 'Enter')).defaultPrevented).toBe(true)
+    expect(wrapper.emitted('select')).toEqual([['storefront']])
+    expect(box(wrapper).element.value).toBe('')
+    expect(names(wrapper)).toHaveLength(5)
+    expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+  })
+
+  it('does nothing with Enter when there is no match or no text, or while a character is being composed', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, '')
+    await press(wrapper, 'Enter')
+    await find(wrapper, 'foo')
+    await press(wrapper, 'Enter')
+    await press(wrapper, 'ArrowDown')
+    await find(wrapper, 'front')
+    await press(wrapper, 'Enter', { isComposing: true })
+    await press(wrapper, 'Escape', { isComposing: true })
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(wrapper.emitted('move')).toBeUndefined()
+    expect(box(wrapper).element.value).toBe('front')
+    expect(document.activeElement).toBe(box(wrapper).element)
+  })
+
+  it('goes down through the matches with Down, keeping the text', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'i')
+    const [first, second] = names(wrapper)
+    await press(wrapper, 'ArrowDown')
+    expect(first).toBe('inventory-service')
+    // The open one already: there is nothing to ask for.
+    expect(wrapper.emitted('move')).toBeUndefined()
+    expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+    await press(wrapper, 'ArrowDown')
+    expect(wrapper.emitted('move')).toEqual([[listed.find((repo) => repo.name === second)!.id]])
+    expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
+    expect(box(wrapper).element.value).toBe('i')
+
+    await find(wrapper, 'front')
+    await press(wrapper, 'ArrowDown')
+    expect(wrapper.emitted('move')!.at(-1)).toEqual(['storefront'])
+  })
+
+  it('goes to the open repository with Down when nothing is typed, opening nothing', async () => {
+    const wrapper = mountFinding('storefront')
+    box(wrapper).element.focus()
+    await press(wrapper, 'ArrowDown')
+    expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+    expect(wrapper.emitted('move')).toBeUndefined()
+    await press(wrapper, 'x')
+    expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+  })
+
+  it('clears the text with Esc in the box or on a row, and goes to the open repository with a second one from the box', async () => {
+    const wrapper = mountFinding('storefront')
+    await find(wrapper, 'front')
+    await press(wrapper, 'ArrowDown')
+    await press(wrapper, 'Escape')
+    expect(names(wrapper)).toHaveLength(5)
+    expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+    // On a row with nothing typed, Esc has nothing to do.
+    await press(wrapper, 'Escape')
+    expect(wrapper.emitted('find')).toHaveLength(2)
+
+    await find(wrapper, 'api')
+    await press(wrapper, 'Escape')
+    expect(document.activeElement).toBe(box(wrapper).element)
+    await press(wrapper, 'Escape')
+    expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+  })
+
+  it('has a button that clears the text in place of the shortcut’s name, and leaves the keyboard in the box', async () => {
+    const wrapper = mountFinding()
+    expect(wrapper.get('kbd').text()).toBe('Ctrl K')
+    await find(wrapper, 'api')
+    expect(wrapper.find('kbd').exists()).toBe(false)
+    await wrapper.get('button[aria-label="Clear the text"]').trigger('click')
+    await settled(wrapper)
+    expect(box(wrapper).element.value).toBe('')
+    expect(document.activeElement).toBe(box(wrapper).element)
+  })
+
+  it('leaves the keyboard in the box when Esc is pressed on that button, which goes with the text', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'api')
+    const clear = wrapper.get<HTMLElement>('button[aria-label="Clear the text"]')
+    clear.element.focus()
+    await clear.trigger('keydown', { key: 'Escape' })
+    await settled(wrapper)
+    expect(box(wrapper).element.value).toBe('')
+    expect(document.activeElement).toBe(box(wrapper).element)
+  })
+
+  it('shows the first match at the top, and the open repository again once the text is gone', async () => {
+    const wrapper = mountFinding('storefront')
+    const scroller = wrapper.get('.overflow-auto').element
+    scroller.scrollTop = 40
+    await find(wrapper, 'i')
+    expect(scroller.scrollTop).toBe(0)
+    const shown = vi.fn()
+    Element.prototype.scrollIntoView = shown
+    await find(wrapper, '')
+    expect(shown).toHaveBeenCalled()
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  it('keeps the pane as tall as it was while something is being found', async () => {
+    const wrapper = mountFinding()
+    Object.defineProperty(wrapper.element, 'offsetHeight', { value: 240 })
+    await find(wrapper, 'api')
+    expect((wrapper.element as HTMLElement).style.flexBasis).toBe('240px')
+    await find(wrapper, '')
+    expect((wrapper.element as HTMLElement).style.flexBasis).toBe('')
   })
 })

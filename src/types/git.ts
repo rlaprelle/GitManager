@@ -183,6 +183,11 @@ export interface Repository {
   stashCount: number
   /** When the repository was last fetched, ISO 8601, or null if never. */
   lastFetch: string | null
+  /**
+   * When the newest commit on any local branch, or on a detached HEAD, was committed (ISO 8601); null when there is none.
+   * Remote branches don't count: a fetch of other people's work doesn't make a repository one the user has been busy in.
+   */
+  latestCommit: string | null
   /** Why the repository can't be read ('Folder not found'), or null when it can. */
   problem: string | null
 }
@@ -420,6 +425,31 @@ export interface AddRepositoryResult {
   repository: Repository | null
   /** For the status bar; '' when there's nothing to say (the user cancelled). */
   message: string
+  /**
+   * Set when the folder chosen is in no repository: it can be searched for the repositories in it
+   * (`findRepositories`). To show; the source remembers it.
+   */
+  folderToSearch?: string
+}
+
+/** A repository found in the folder chosen to be searched. */
+export interface FoundRepository {
+  /** What `addFoundRepositories` knows it by, until the next search. Not the id it has once it is listed. */
+  id: string
+  name: string
+  path: string
+  /** Where under the folder searched it is: '' directly in it, 'work\\old' further down. */
+  inside: string
+  /** It is in the list already. */
+  listed: boolean
+  /** The repository this is a worktree of, by name; null when it is a repository of its own. */
+  worktreeOf: string | null
+}
+
+/** How a search of a folder ended. */
+export interface FolderSearchResult {
+  /** How many folders under it couldn't be read, and so weren't searched. */
+  unreadable: number
 }
 
 /** What to clone, and the name of the folder to clone it into (inside the folder the user picked). */

@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
-import { GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
+import { type AddedRepository, GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
 import {
   type Fixtures,
   commitInFixture,
@@ -83,15 +83,17 @@ export async function failingPostCheckoutHook(folder: string, ...lines: string[]
 /** The repository list in memory, behaving like RepositoryStore (which has its own tests). */
 export function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
   let repositories = [...initial]
+  const addNow = (path: string): AddedRepository => {
+    const existing = repositories.find((repo) => repo.path.toLowerCase() === path.toLowerCase())
+    if (existing) return { repository: existing, added: false }
+    const repository = { id: `added-${repositories.length}`, path }
+    repositories = [...repositories, repository]
+    return { repository, added: true }
+  }
   return {
     list: async () => repositories,
-    add: async (path) => {
-      const existing = repositories.find((repo) => repo.path.toLowerCase() === path.toLowerCase())
-      if (existing) return { repository: existing, added: false }
-      const repository = { id: `added-${repositories.length}`, path }
-      repositories = [...repositories, repository]
-      return { repository, added: true }
-    },
+    add: async (path) => addNow(path),
+    addAll: async (paths) => paths.map(addNow),
     remove: async (id) => {
       repositories = repositories.filter((repo) => repo.id !== id)
     },
@@ -166,6 +168,16 @@ export const realGitSubjects: ContractSubjects = {
     await mkdir(join(parent, 'taken'))
     await writeFile(join(parent, 'taken', 'notes.txt'), 'mine\n')
     return { source: choosing(parent), url, takenName: 'taken' }
+  },
+  folderSearch: async () => {
+    const folder = join(fixtures.root, `folder-to-search-${++foldersToSearch}`)
+    await mkdir(join(folder, 'further', 'down'), { recursive: true })
+    const inFolder = (name: string) => createScratchRepository(fixtures, join(basename(folder), name))
+    const api = await inFolder('api')
+    await inFolder('tools')
+    await inFolder(join('further', 'down', 'buried'))
+    await gitInFixture(fixtures, api, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
+    return { source: choosing(folder, { id: 'api', path: api }) }
   },
   merge: async () => {
     const folder = await createMergeRepository(fixtures, `merge-contract-${++mergeRepositories}`)
@@ -265,9 +277,11 @@ async function changeInRuns(folder: string): Promise<void> {
  * GitCliDataSource.contractChanges.spec.ts, so a group added to the contract runs on real git without
  * being named anywhere.
  */
-export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = ['reading', 'clone', 'checkout', 'creatingBranch']
+export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = ['reading', 'clone', 'findingRepositories', 'checkout', 'creatingBranch']
 
 let cloneSetups = 0
+
+let foldersToSearch = 0
 
 /** A bare origin to clone over file:// (the smart transport, so git reports progress) and an empty folder to clone into. */
 export async function cloneSetup(): Promise<{ parent: string; url: string }> {

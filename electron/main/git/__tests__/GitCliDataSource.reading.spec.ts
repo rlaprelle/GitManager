@@ -1,12 +1,12 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CLONE_CANCELLED, cloneCancelledLeavingFiles, isCloneCancelled } from '../../../../src/lib/clone'
 import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
 import { nothingToStage, nothingToUnstage } from '../../../../src/lib/staging'
-import type { ChangeHalf, FileStatus, StagingGroup } from '../../../../src/types/git'
+import type { ChangeHalf, FileStatus, FoundRepository, StagingGroup } from '../../../../src/types/git'
 import { FOLDER_FILES_SHOWN } from '../workingTree'
 import { GitCliDataSource } from '../GitCliDataSource'
 import {
@@ -156,7 +156,7 @@ describe('GitCliDataSource cloning', () => {
     expect(await source.chooseCloneFolder()).toBe(parent)
     expect(await source.chooseCloneFolder()).toBeNull()
 
-    expect((await source.cloneRepository({ url, name: 'kept' })).message).toBe('Cloned kept')
+    expect((await source.cloneRepository({ url, name: 'kept' })).message).toBe(`Cloned kept, in ${join(parent, 'kept')}`)
     expect(await readdir(parent)).toEqual(['kept'])
   })
 
@@ -168,7 +168,7 @@ describe('GitCliDataSource cloning', () => {
     await expect(source.cloneRepository({ url, name: 'second' })).rejects.toThrow('A clone is already running')
     await first
 
-    expect((await source.cloneRepository({ url, name: 'second' })).message).toBe('Cloned second')
+    expect((await source.cloneRepository({ url, name: 'second' })).message).toBe(`Cloned second, in ${join(parent, 'second')}`)
     expect((await readdir(parent)).sort()).toEqual(['first', 'second'])
   })
 })
@@ -181,8 +181,30 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     const [main, empty, detached] = await sample().listRepositories()
     expect(main).toMatchObject({ id: 'sample', name: 'sample', path: fixtures.sample, currentBranch: 'main', changedFileCount: 1 })
     expect(Date.parse(main!.lastFetch!)).not.toBeNaN()
-    expect(empty).toMatchObject({ name: 'empty', currentBranch: 'main', changedFileCount: 0, lastFetch: null })
+    expect(empty).toMatchObject({ name: 'empty', currentBranch: 'main', changedFileCount: 0, lastFetch: null, latestCommit: null })
     expect(detached!.currentBranch).toBeNull()
+  })
+
+  it('dates a repository by the newest commit on a local branch or a detached HEAD, never a remote branch', async () => {
+    // Commits 1 to 3 on main, a minute apart from 2026-01-01T00:00Z.
+    const repo = await createLongRepository(fixtures, 'latest', 3)
+    const source = sourceFor({ id: 'latest', path: repo })
+    const latest = async () => Date.parse((await source.listRepositories())[0]!.latestCommit!)
+    const minutes = (n: number) => Date.UTC(2026, 0, 1, 0, n)
+    const third = (await gitInFixture(fixtures, repo, 'rev-parse', 'main')).trim()
+    await gitInFixture(fixtures, repo, 'branch', 'side')
+    await gitInFixture(fixtures, repo, 'reset', '--quiet', '--hard', 'main~2')
+    expect(await latest()).toBe(minutes(3))
+
+    await gitInFixture(fixtures, repo, 'update-ref', 'refs/remotes/origin/side', third)
+    await gitInFixture(fixtures, repo, 'branch', '-D', 'side')
+    expect(await latest()).toBe(minutes(1))
+    // A file of HEAD's name can't be taken for it.
+    await writeFile(join(repo, 'HEAD'), 'not a revision\n')
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--detach', third)
+    expect(await latest()).toBe(minutes(3))
+    await gitInFixture(fixtures, repo, 'switch', '--quiet', '--orphan', 'fresh')
+    expect(await latest()).toBe(minutes(1))
   })
 
   it('lists branches with what each tracks and how far it is from that, the remotes, and remote branches without origin/HEAD', async () => {
@@ -437,6 +459,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
       changedFileCount: 0,
       stashCount: 0,
       lastFetch: null,
+      latestCommit: null,
       problem: 'Folder not found',
     })
   })
@@ -538,7 +561,7 @@ describe('GitCliDataSource reading a commit’s details', () => {
 describe('GitCliDataSource adding repositories', () => {
   it('adds the repository a chosen folder is in, by its top folder', async () => {
     const result = await choosing(join(fixtures.sample, 'config')).addRepository()
-    expect(result.message).toBe('Added sample')
+    expect(result.message).toBe(`Added sample, in ${fixtures.sample}`)
     expect(result.repository).toMatchObject({ name: 'sample', path: fixtures.sample, currentBranch: 'main', problem: null })
   })
 
@@ -554,10 +577,46 @@ describe('GitCliDataSource adding repositories', () => {
     expect(await choosing(null).addRepository()).toEqual({ repository: null, message: '' })
   })
 
-  it('refuses a folder that isn’t inside a git repository', async () => {
+  it('answers a folder in no repository as one to search, by its own name even when reached through a link', async () => {
     const plainFolder = join(fixtures.root, 'not-a-repository')
     await mkdir(plainFolder, { recursive: true })
-    await expect(choosing(plainFolder).addRepository()).rejects.toThrow(`${plainFolder} isn’t inside a git repository`)
+    const link = join(fixtures.root, 'link-to-it')
+    await symlink(plainFolder, link, 'junction')
+    for (const chosen of [plainFolder, link]) {
+      expect(await choosing(chosen).addRepository()).toEqual({ repository: null, message: '', folderToSearch: plainFolder })
+    }
+  })
+
+  it('says what is wrong with a damaged or bare repository, rather than searching it', async () => {
+    const damaged = join(fixtures.root, 'damaged')
+    await mkdir(join(damaged, '.git'), { recursive: true })
+    await expect(choosing(damaged).addRepository()).rejects.toThrow(
+      `${damaged} has a .git folder, but git can’t read it as a repository`,
+    )
+    const bare = join(fixtures.root, 'chosen-bare.git')
+    await gitInFixture(fixtures, fixtures.root, 'init', '--quiet', '--bare', bare)
+    await expect(choosing(bare).addRepository()).rejects.toThrow(`Git can’t open ${bare}: this operation must be run in a work tree`)
+  })
+
+  it('says so when the folder to search can’t be read', async () => {
+    const goneSince = join(fixtures.root, 'gone-since')
+    await mkdir(goneSince)
+    const source = choosing(goneSince)
+    await source.addRepository()
+    await rmdir(goneSince)
+    await expect(source.findRepositories(() => {})).rejects.toThrow(`${goneSince} isn’t there any more`)
+  })
+
+  it('ends a search still running when another starts', async () => {
+    const source = choosing(fixtures.root)
+    await source.addRepository()
+    const heardByFirst: FoundRepository[] = []
+    const first = source.findRepositories((found) => heardByFirst.push(...found))
+    const heardBySecond: FoundRepository[] = []
+    await source.findRepositories((found) => heardBySecond.push(...found))
+    await first
+    expect(heardByFirst).toEqual([])
+    expect(heardBySecond.map((repo) => repo.path)).toContain(fixtures.sample)
   })
 })
 

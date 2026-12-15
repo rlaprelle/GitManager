@@ -10,6 +10,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       environment: 'jsdom',
+      setupFiles: ['vitest.setup.ts'],
       exclude: [...configDefaults.exclude, 'e2e/**', 'e2e-electron/*.spec.ts', '.claude/**'],
       root: fileURLToPath(new URL('./', import.meta.url)),
       // Only measured by `npm run test:coverage`; `npm test` stays as fast as it was.

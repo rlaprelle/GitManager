@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commitDateLabel, countLabel, headLabel, lastFetchLabel, pluralWord, pluralize, renameLabel, shortHash, splitPath, syncLabel } from '../format'
+import { commitDateLabel, countLabel, fullDateLabel, headLabel, lastFetchLabel, pluralWord, pluralize, renameLabel, shortHash, splitPath, syncLabel } from '../format'
 
 describe('splitPath', () => {
   it('splits a forward-slash path into file name and directory', () => {
@@ -78,6 +78,13 @@ function local(year: number, month: number, day: number, hours = 0, minutes = 0)
 }
 
 const now = local(2026, 11, 10, 15, 30)
+
+describe('fullDateLabel', () => {
+  it('says the day, the year and the time, in local time, whenever it is read', () => {
+    expect(fullDateLabel(new Date(2026, 11, 14, 6, 5).toISOString())).toBe('Dec 14, 2026, 06:05')
+    expect(fullDateLabel(new Date(2025, 0, 2, 23, 59).toISOString())).toBe('Jan 2, 2025, 23:59')
+  })
+})
 
 describe('commitDateLabel', () => {
   it('says Today or Yesterday with the time for the last two calendar days', () => {

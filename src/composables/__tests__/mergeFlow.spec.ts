@@ -324,7 +324,7 @@ describe('a merge with conflicts', () => {
 
     expect(gm.repository.value?.id).toBe('pricing')
     expect(gm.mergeSession.value).toBeNull()
-    expect(gm.status.value).toBe('Opened pricing-api')
+    expect(gm.status.value).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
     // Nothing had been chosen yet, so there is nothing to keep for inventory-service either.
     expect(storage.size).toBe(0)
   })
@@ -723,7 +723,7 @@ describe('a merge left unfinished', () => {
 
     expect(gm.repository.value?.id).toBe('pricing')
     expect(storage.has(KEY)).toBe(true)
-    expect(gm.status.value).toBe('Opened pricing-api')
+    expect(gm.status.value).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
   })
 
   it('keeps choices made in the resolver when a second look at the saved merge finishes late', async () => {

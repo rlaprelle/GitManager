@@ -1,7 +1,7 @@
 import { type ComputedRef, type Ref, ref } from 'vue'
 import { errorMessage } from '@/lib/errorMessage'
 import { unfinishedStashReason } from '@/lib/stash'
-import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
+import type { GitDataSource, RepositoryOperation, RunningOperation } from '@/services/GitDataSource'
 import type { Repository, StashEntry, StashRequest, UnfinishedOperation } from '@/types/git'
 import type { Reporter } from './reporter'
 
@@ -11,7 +11,7 @@ export interface StashFlowHost {
   report: Reporter
   repository: ComputedRef<Repository | undefined>
   operationRunning: ComputedRef<boolean>
-  runningOperation: Ref<RepositoryOperation | null>
+  runningOperation: Ref<RunningOperation | null>
   unfinished: Ref<UnfinishedOperation | null>
   runOperation(name: RepositoryOperation, progress: string, work: (repo: Repository) => Promise<void>): Promise<void>
   refreshFinished(): Promise<void> | null

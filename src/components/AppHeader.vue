@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ALL_OPERATIONS, type RepositoryOperation } from '@/services/GitDataSource'
+import { ALL_OPERATIONS, type RepositoryOperation, type RunningOperation } from '@/services/GitDataSource'
 import { type ButtonState, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons } from '@/lib/remoteButtons'
 import { type HeaderNote, noteText } from '@/lib/tracking'
 import GmIcon from './GmIcon.vue'
@@ -14,7 +14,7 @@ const props = withDefaults(
     /** The operations the host offers; Fetch, Pull, Merge and Push show only when listed. */
     operations?: readonly RepositoryOperation[]
     /** The operation running now, if any: every button is disabled, and that one says so. */
-    running?: RepositoryOperation | null
+    running?: RunningOperation | null
     /** A merge is being resolved: the repository must stay as it is, so nothing here can run. */
     locked?: boolean
     /** There is a branch to merge into (not with a detached HEAD). */

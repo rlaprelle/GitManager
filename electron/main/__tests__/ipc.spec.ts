@@ -4,7 +4,7 @@ import type { GitDataSource } from '../../../src/services/GitDataSource'
 import { sampleRepositories } from '../../../src/data/sampleRepositories'
 import { CART_DRAWER_ON_REDESIGN } from '../../../src/data/sampleWorkingTree'
 import { MockGitDataSource } from '../../../src/services/MockGitDataSource'
-import type { ConflictFile, MergePreview, OperationResult } from '../../../src/types/git'
+import type { ConflictFile, FoundRepository, MergePreview, OperationResult } from '../../../src/types/git'
 import { IpcChannel, IpcEvent } from '../../shared/channels'
 import { type IpcRegistrar, registerIpcHandlers } from '../ipc'
 
@@ -91,9 +91,35 @@ describe('registerIpcHandlers', () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.AddRepository)).toEqual({
       ok: true,
-      value: { repository: null, message: 'Add repository: choose a folder that contains a .git directory' },
+      value: { repository: null, message: '', folderToSearch: 'C:\\dev' },
     })
     expect(await invoke(IpcChannel.RemoveRepository, 'pricing')).toEqual({ ok: true, value: { message: 'Removed pricing-api from the list' } })
+  })
+
+  it('searches the chosen folder, sending what it finds to the window that asked, and adds by id', async () => {
+    const handlers = new Map<string, Handler>()
+    registerIpcHandlers({ handle: (channel, listener) => handlers.set(channel, listener as Handler) }, {
+      source: new MockGitDataSource(undefined, 0),
+      appVersion: '1.2.3',
+      checkGit: async () => ({ state: 'missing', minimum: '2.38' }),
+    })
+    const sent: [string, FoundRepository[]][] = []
+    const window = { sender: { send: (...args: [string, FoundRepository[]]) => sent.push(args) } }
+    const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(window, ...args)
+
+    expect(await invoke(IpcChannel.FindRepositories)).toEqual({ ok: false, message: 'Choose a folder to search first' })
+    await invoke(IpcChannel.AddRepository)
+    const answer = (await invoke(IpcChannel.FindRepositories)) as { ok: true; value: { unreadable: number; found: FoundRepository[] } }
+    expect(answer).toMatchObject({ ok: true, value: { unreadable: 0 } })
+    expect(answer.value.found).toEqual(sent.flatMap(([, found]) => found))
+    expect(new Set(sent.map(([channel]) => channel))).toEqual(new Set([IpcEvent.RepositoriesFound]))
+    const billing = sent.flatMap(([, found]) => found).find((repo) => repo.name === 'billing-service')!
+    expect(await invoke(IpcChannel.AddFoundRepositories, [billing.id])).toMatchObject({ ok: true, value: [{ name: 'billing-service' }] })
+    expect(await invoke(IpcChannel.AddFoundRepositories, 'found-1')).toEqual({ ok: false, message: 'Expected a list of text' })
+    expect(await invoke(IpcChannel.AddFoundRepositories, [{ path: 'C:\\' }])).toEqual({ ok: false, message: 'Expected text, got object' })
+    expect(await invoke(IpcChannel.StopFinding)).toEqual({ ok: true, value: undefined })
+    // A caller with no window to hear it still has its folder searched.
+    expect(await handlers.get(IpcChannel.FindRepositories)!(null)).toMatchObject({ ok: true, value: { unreadable: 0 } })
   })
 
   it('clones into the chosen folder, sending progress to the window that asked', async () => {
@@ -110,7 +136,7 @@ describe('registerIpcHandlers', () => {
       ok: true
       value: { message: string }
     }
-    expect(result.value.message).toBe('Cloned tools')
+    expect(result.value.message).toBe('Cloned tools, in C:\\dev\\tools')
     expect(sent[0]).toEqual([IpcEvent.CloneProgress, { phase: 'Receiving objects', percent: 0 }])
     expect(await handlers.get(IpcChannel.CancelClone)!(window)).toEqual({ ok: true, value: undefined })
   })
@@ -131,7 +157,7 @@ describe('registerIpcHandlers', () => {
       await handlers.get(IpcChannel.ChooseCloneFolder)!(event)
       expect(await handlers.get(IpcChannel.CloneRepository)!(event, { url: 'https://host/tools.git', name })).toMatchObject({
         ok: true,
-        value: { message: `Cloned ${name}` },
+        value: { message: `Cloned ${name}, in C:\\dev\\${name}` },
       })
     }
   })
@@ -462,7 +488,7 @@ describe('registerIpcHandlers', () => {
     source.setCommitIdentity = record
     source.commit = record
     const invoke = registeredHandlers(source)
-    const notAList = { ok: false, message: 'Expected a list of paths' }
+    const notAList = { ok: false, message: 'Expected a list of text' }
     expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt')).toEqual({ ok: false, message: 'Expected "staged" or "unstaged"' })
     expect(await invoke(IpcChannel.GetWorkingTreeDiff, 'storefront', 'a.txt', 'both')).toEqual({ ok: false, message: 'Expected "staged" or "unstaged"' })
     expect(await invoke(IpcChannel.Stage, 'storefront', 'a.txt')).toEqual(notAList)
