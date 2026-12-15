@@ -163,10 +163,10 @@ const hashGivesWay = (name: string) => (name === props.currentBranch ? '@max-[22
 const listId = useId()
 const hashId = (side: 'local' | 'remote', index: number) => `${listId}-${side}-hash-${index}`
 
-/** The selected branch's own button, once it is drawn, if it is shown. */
-function buttonOf(name: string | null | undefined): HTMLButtonElement | undefined {
-  const index = name == null ? -1 : rowNames.value.indexOf(name)
-  return scroller.value?.querySelectorAll<HTMLElement>('[data-list-row]')[index]?.querySelector('button') ?? undefined
+/** A branch's own button, once it is drawn, if it is shown. */
+function buttonOf(name: string | null | undefined): HTMLButtonElement | null | undefined {
+  const rows = scroller.value?.querySelectorAll('[data-list-row]')
+  return rows?.[rowNames.value.indexOf(name ?? '')]?.querySelector('button')
 }
 
 async function focusBranch(name: string | null | undefined): Promise<void> {

@@ -33,6 +33,14 @@ describe('FindBox', () => {
     expect([enter.defaultPrevented, down.defaultPrevented]).toEqual([true, true])
   })
 
+  it('leaves every other key to the box, as typing', () => {
+    const wrapper = mountBox('stock')
+    const key = new KeyboardEvent('keydown', { key: 'a', cancelable: true })
+    wrapper.get('input').element.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
+    expect(wrapper.emitted()).not.toHaveProperty('enter')
+  })
+
   it('ignores a key that only ends the composing of a character', async () => {
     const wrapper = mountBox('stock')
     await wrapper.get('input').trigger('keydown', { key: 'Enter', isComposing: true })

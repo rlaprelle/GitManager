@@ -584,6 +584,28 @@ describe('BranchList finding a branch', () => {
     expect(document.activeElement).toBe(rowOf(wrapper, 'main').element)
   })
 
+  it('leaves Esc on a row alone while a character is being composed, or when nothing is typed', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'main')
+    await press(wrapper, 'ArrowDown')
+    const composing = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true })
+    document.activeElement!.dispatchEvent(composing)
+    await settled(wrapper)
+    expect(shownNames(wrapper)).toEqual(['main', 'origin/main'])
+    await press(wrapper, 'Escape')
+    await press(wrapper, 'Escape')
+    expect(wrapper.emitted('find')!.filter(([text]) => text === '')).toHaveLength(1)
+  })
+
+  it('leaves the keyboard where it is when the box closes with no branch selected', async () => {
+    const wrapper = mountFinding()
+    await wrapper.setProps({ selectedBranch: null })
+    await find(wrapper, '')
+    await press(wrapper, 'Escape')
+    expect(hasBox(wrapper)).toBe(false)
+    expect(wrapper.element.contains(document.activeElement)).toBe(false)
+  })
+
   it('keeps one Tab stop in the list when the selected branch doesn’t match', async () => {
     const wrapper = mountFinding('feature/stock-reservations')
     await find(wrapper, 'main')
