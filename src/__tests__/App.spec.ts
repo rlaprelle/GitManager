@@ -846,26 +846,74 @@ describe('App', () => {
     // Before the list is there, there is nowhere to go.
     expect(ctrlK()).toBe(false)
     await flushPromises()
-    const box = wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]')
+    const findBox = () => wrapper.find<HTMLInputElement>('input[aria-label="Find a repository"]')
+    expect(findBox().exists()).toBe(false)
     for (const other of [{ ctrlKey: false }, { altKey: true }, { shiftKey: true }, { metaKey: true }, { key: 'j' }]) expect(ctrlK(other)).toBe(false)
 
     const dialog = wrapper.get('dialog').element
     dialog.setAttribute('open', '')
     expect(ctrlK()).toBe(false)
-    expect(document.activeElement).not.toBe(box.element)
+    await flushPromises()
+    expect(findBox().exists()).toBe(false)
     dialog.removeAttribute('open')
 
     expect(ctrlK()).toBe(true)
+    await flushPromises()
+    const box = findBox()
     expect(document.activeElement).toBe(box.element)
     await box.setValue('front')
     expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(1)
     await box.trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('storefront-web')
-    expect(box.element.value).toBe('')
+    expect(findBox().exists()).toBe(false)
     expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(5)
     wrapper.unmount()
     expect(ctrlK()).toBe(false)
+  })
+
+  it('shows the box that finds a branch with Ctrl+B, but not from a dialog, and selects what it finds without checking it out', async () => {
+    const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS }, attachTo: document.body })
+    const ctrlB = (init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true, ...init })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    const findBox = () => wrapper.find<HTMLInputElement>('input[aria-label="Find a branch"]')
+    const branchRows = () => wrapper.findAll('[aria-label="Local branches"] [role="row"], [aria-label="Remote branches"] [role="row"]')
+    expect(ctrlB()).toBe(false)
+    await flushPromises()
+    for (const other of [{ ctrlKey: false }, { altKey: true }, { shiftKey: true }, { metaKey: true }]) expect(ctrlB(other)).toBe(false)
+
+    const dialog = wrapper.get('dialog').element
+    dialog.setAttribute('open', '')
+    expect(ctrlB()).toBe(false)
+    dialog.removeAttribute('open')
+
+    expect(ctrlB()).toBe(true)
+    await flushPromises()
+    expect(document.activeElement).toBe(findBox().element)
+    await findBox().setValue('sku')
+    expect(branchRows()).toHaveLength(2)
+    await findBox().trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Local branches"] button[aria-pressed="true"]').text()).toContain('bugfix/sku-null-check')
+    expect(wrapper.get('[data-testid="header-branch"]').text()).toContain('feature/stock-reservations')
+    expect(findBox().exists()).toBe(false)
+    expect(branchRows()).toHaveLength(7)
+
+    await ctrlB()
+    await flushPromises()
+    await findBox().setValue('zzz')
+    await wrapper
+      .findAll('[aria-label="Repositories"] button[aria-pressed]')
+      .find((button) => button.text().includes('pricing-api'))!
+      .trigger('click')
+    await flushPromises()
+    expect(findBox().element.value).toBe('')
+    expect(branchRows().length).toBeGreaterThan(0)
+    wrapper.unmount()
+    expect(ctrlB()).toBe(false)
   })
 
   describe('cloning', () => {

@@ -1,5 +1,6 @@
 import type { Repository } from '@/types/git'
 import { fullDateLabel, headLabel, pluralize } from './format'
+import { hasEveryWord } from './find'
 
 // What the app remembers of the repository list across restarts, and what follows from it. Pure: the record is kept by
 // repositoryListMemory.ts.
@@ -117,23 +118,12 @@ export function arrange(repositories: readonly Repository[], { order, pinned }: 
   return [...sorted.filter(isPinned), ...sorted.filter((repo) => !isPinned(repo))]
 }
 
-/** The words of a text typed to find repositories; none when nothing is being looked for. */
-function wordsOf(text: string): string[] {
-  return text.toLowerCase().split(/\s+/).filter(Boolean)
-}
-
-/** Whether the text typed looks for anything: spaces alone don't. */
-export function isFinding(text: string): boolean {
-  return wordsOf(text).length > 0
-}
-
 /**
  * The repositories with every word of `text` somewhere in their name or folder, whatever the capitals. Those whose names
  * have them all come first: a word of a folder many share ('git') would otherwise find them all in no useful order.
  */
 export function matching(repositories: readonly Repository[], text: string): Repository[] {
-  const words = wordsOf(text)
-  const has = (where: string) => words.every((word) => where.toLowerCase().includes(word))
+  const has = (where: string) => hasEveryWord(where, text)
   const named = repositories.filter((repo) => has(repo.name))
   return [...named, ...repositories.filter((repo) => !has(repo.name) && has(`${repo.path}\n${repo.name}`))]
 }

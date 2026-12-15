@@ -152,6 +152,7 @@ const {
   setRepositoryView,
   foundRepositories,
   findText,
+  branchFindText,
   repositoryOrder,
   setRepositoryOrder,
   pinnedRepositories,
@@ -345,13 +346,13 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
  *
- * Branches and Stashes have a minimum of 120px and Repositories, with its box, one of 156px (each list's own classes
- * say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
+ * Stashes has a minimum of 120px, and Repositories and Branches, with their find boxes, one of 156px (each list's own
+ * classes say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
  * it alone. Where all three still can't have what they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
 const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
-const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_276px))]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_312px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the
@@ -367,26 +368,36 @@ function refreshOnF5(event: KeyboardEvent): void {
 }
 
 const repositoryList = useTemplateRef<InstanceType<typeof RepositoryList>>('repositoryList')
+const branchList = useTemplateRef<InstanceType<typeof BranchList>>('branchList')
 
-/** Ctrl+K goes to the box that finds a repository: not from a dialog, nor while a merge has taken the list's place. */
-function findOnCtrlK(event: KeyboardEvent): void {
-  if (event.key.toLowerCase() !== 'k' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
-  if (!repositoryList.value || document.querySelector('dialog[open]')) return
+/** The list whose find box a shortcut shows: Ctrl+K the repositories', Ctrl+B the branches'. */
+function listFoundBy(event: KeyboardEvent): { openFind(): Promise<void> } | null {
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return null
+  const key = event.key.toLowerCase()
+  if (key === 'k') return repositoryList.value
+  if (key === 'b') return branchList.value
+  return null
+}
+
+/** Ctrl+K and Ctrl+B show a list's find box: not from a dialog, nor while a merge has taken the lists' place. */
+function findOnShortcut(event: KeyboardEvent): void {
+  const list = listFoundBy(event)
+  if (!list || document.querySelector('dialog[open]')) return
   event.preventDefault()
-  repositoryList.value.focusFind()
+  void list.openFind()
 }
 
 onMounted(() => {
   void load()
   window.addEventListener('focus', refreshOnFocus)
   window.addEventListener('keydown', refreshOnF5)
-  window.addEventListener('keydown', findOnCtrlK)
+  window.addEventListener('keydown', findOnShortcut)
 })
 
 onUnmounted(() => {
   window.removeEventListener('focus', refreshOnFocus)
   window.removeEventListener('keydown', refreshOnF5)
-  window.removeEventListener('keydown', findOnCtrlK)
+  window.removeEventListener('keydown', findOnShortcut)
 })
 </script>
 
@@ -477,6 +488,7 @@ onUnmounted(() => {
             @reset="resetPaneSize('repositories')"
           />
           <BranchList
+            ref="branchList"
             :local-branches="branches.local"
             :remote-branches="branches.remote"
             :remotes="branches.remotes"
@@ -489,6 +501,7 @@ onUnmounted(() => {
             :deleting="deletingBranch"
             :can-create-branch="canCreateBranch"
             :can-delete="canDelete"
+            :find-text="branchFindText"
             @select="selectBranch"
             @move="moveToBranch"
             @checkout="checkoutBranch"
@@ -496,6 +509,7 @@ onUnmounted(() => {
             @new-branch="openNewBranchDialog"
             @delete="deleteBranch"
             @delete-refused="deleteRefused"
+            @find="branchFindText = $event"
           />
           <PaneDivider
             v-if="stashes.length > 0"

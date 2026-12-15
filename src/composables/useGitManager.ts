@@ -30,7 +30,8 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
-import { arrange, isFinding, lastOpenedId, matching, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
+import { isFinding } from '@/lib/find'
+import { arrange, lastOpenedId, matching, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -240,6 +241,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   )
 
   const branches = computed(() => branchesLoad.value.value)
+  /** What the user typed to find a branch; cleared when another repository opens, whose branches it wasn't about. */
+  const branchFindText = ref('')
   /** Remote branches the sidebar offers to check out (those with no local branch of their name). */
   const checkoutableRemotes = computed(() => remotesToCheckOut(branches.value))
   const remoteBranchNames = computed(() => branches.value.remote.map((branch) => branch.name))
@@ -415,6 +418,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function openRepository(repo: Repository, restMs = AT_ONCE): Promise<void> {
     selectedRepoId.value = repo.id
     selectedBranch.value = repo.currentBranch
+    branchFindText.value = ''
     pendingCheckout.value = null
     pendingBlockedChanges.value = null
     deleting.resetDelete()
@@ -1792,6 +1796,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     shownRepositories,
     foundRepositories,
     findText,
+    branchFindText,
     repositoryView: computed(() => listMemory.record.value.view),
     repositoryOrder: computed(() => listMemory.record.value.order),
     pinnedRepositories: computed(() => listMemory.record.value.pinned),
