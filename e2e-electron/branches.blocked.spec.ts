@@ -11,7 +11,9 @@ useDesktopApp()
 // A checkout or pull that finds changes in the way (it previews whether they could come back before it asks), stashing
 // and then switching or pulling, bringing a stash back, and stashing for a merge each run up to 45 git processes one
 // after another, about 0.1 s each on Windows, then re-read the repository: 2.5 to 4 s on the suite's 4 workers, and
-// past Playwright's default 5 s under load. The first wait after such a step gets this much instead.
+// past Playwright's default 5 s under load. A wait that holds until such a step has finished gets this much instead:
+// not only the first after it, since the screen can change before the step ends (a switch shows the branch, and
+// stashing for a merge clears its refusal, before the repository or the merge's preview is read again).
 const SLOW_GIT_STEP = { timeout: 15_000 }
 
 test.describe('switching branches, pulling, and merging with uncommitted changes in the way', () => {
@@ -45,7 +47,7 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await expect(dialog).toBeHidden()
     await expect(window.getByTestId('header-branch')).toHaveText('other', SLOW_GIT_STEP)
     await expect(status()).toHaveText('Switched to other; your changes were left in a stash')
-    await expect(sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(1)
+    await expect(sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(1, SLOW_GIT_STEP)
     await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
     const onOther = 'line 1\nother branch\nline 3\nline 4\nline 5\n'
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe(onOther)
@@ -176,6 +178,6 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await expect(mergeDialog.getByRole('alert')).toContainText('merge-file.txt')
     await mergeDialog.getByTestId('merge-stash').click()
     await expect(mergeDialog.getByRole('alert')).toHaveCount(0, SLOW_GIT_STEP)
-    await expect(mergeDialog.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled()
+    await expect(mergeDialog.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled(SLOW_GIT_STEP)
   })
 })
