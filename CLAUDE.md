@@ -23,7 +23,7 @@ npm run icon           # build/icon*.svg → build/icon.ico (committed)
 - One desktop e2e test without the full suite: `npx electron-vite build`, then `npx playwright test -c playwright.electron.config.ts -g "<title>"` (add `--repeat-each 20` to chase a flake). `test:e2e:app` always rebuilds first. Its windows are never shown; to watch one, `$env:GIT_MANAGER_HIDDEN_WINDOW='0'` and `--workers 1`.
 - `.claude/launch.json` config `git-manager-ui` = dev server on 5173 (`--strictPort`) for the preview pane.
 - While working: typecheck + `npm run test:affected`. "Done" (before a pull request) = typecheck + `npm test` + `npm run test:e2e` + `npm run test:e2e:app` all green, plus a visual spot-check for UI changes. `npm run test:coverage` must still pass its thresholds. A change that moves or splits tests also records a run before and after and shows `compare-runs` finds nothing lost.
-- Stop dev-mode Electron by command-line match: `Get-CimInstance Win32_Process | Where-Object CommandLine -match 'GitManager[^\\]*\\node_modules' | Stop-Process`.
+- Stop dev-mode Electron by command-line match, from the checkout that started it (a worktree's apps and test runs are left alone): `Get-CimInstance Win32_Process | Where-Object CommandLine -like "*$PWD\node_modules*" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`. Stop by `-Id`: piped straight to `Stop-Process`, a `Win32_Process` is looked up by its `Name` (`node.exe`), which matches no process.
 
 ## Structure
 
