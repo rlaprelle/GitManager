@@ -204,10 +204,16 @@ export async function previewStash(folder: string, ref: StashRef): Promise<Stash
   return (await planReturn(folder, await verifiedStash(folder, ref))).preview
 }
 
-/** The three versions of each file the user can resolve, refused if the files have changed since the preview. */
+/**
+ * The three versions of each file the user can resolve, refused if the files have changed since the preview, or if the
+ * stash can't come back now whatever is resolved (something stands where its changes go).
+ */
 export async function stashConflicts(folder: string, ref: StashRef, onto: string): Promise<ConflictFile[]> {
-  const { plan } = await planReturn(folder, await verifiedStash(folder, ref))
+  const entry = await verifiedStash(folder, ref)
+  const { plan, preview } = await planReturn(folder, entry)
   if (plan.onto !== onto) throw new GitError(STASH_MOVED_SINCE)
+  const refusal = stashRefusal(entry, preview)
+  if (refusal !== null) throw new GitError(refusal)
   return stashConflictFiles(folder, plan)
 }
 

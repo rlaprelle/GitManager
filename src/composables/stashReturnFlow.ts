@@ -196,6 +196,10 @@ export function useStashReturnFlow(host: StashReturnHost) {
     await host.runOperation('stash', 'Working out the conflicts…', async (repo) => {
       try {
         await host.refreshFinished()
+        if (!stillOpen(repo)) {
+          report.warn(message, about(repo))
+          return
+        }
         if (waitingBesides(repo, stash.hash)) found.question = () => ask(repo, stash, true, preview, message)
         else if (!(await openResolver(repo, stash, true, preview))) report.warn(message, about(repo))
       } catch {

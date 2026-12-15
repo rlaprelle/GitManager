@@ -32,6 +32,7 @@ import {
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
+  stashRefusal,
   stashWouldConflict,
 } from '@/lib/stash'
 import type {
@@ -1175,6 +1176,17 @@ function describeResolvingStashRules(name: string, createSubject: (what: InTheWa
       await expect(pop(other, [mine])).rejects.toThrow(STASH_MOVED_SINCE)
       await expect(source.getStashConflicts(repoId, stash, other)).rejects.toThrow(STASH_MOVED_SINCE)
       expect(await stateOf()).toEqual(before)
+    })
+
+    it('refuses to give the versions once something stands where the stash’s changes go, in the words bringing it back uses', async () => {
+      const { source, repoId, file, stash, preview, versions } = await clashing()
+      // An edit to a file the stash changes, not staged: the files it was worked out against are the same.
+      await source.applyStash(repoId, stash, { onto: preview.onto, files: [{ path: file, text: `edited\n${versions.ours}` }] })
+      const now = await source.previewStash(repoId, stash)
+      expect(now.onto).toBe(preview.onto)
+      const refusal = stashRefusal(stash, now)
+      expect(refusal).toContain(file)
+      await expect(source.getStashConflicts(repoId, stash, preview.onto)).rejects.toThrow(refusal!)
     })
 
     it('has nothing to resolve in a stash that fits', async () => {

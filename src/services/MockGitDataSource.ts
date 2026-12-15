@@ -379,6 +379,8 @@ export class MockGitDataSource implements GitDataSource {
   async getStashConflicts(repoId: string, stash: StashRef, onto: string): Promise<ConflictFile[]> {
     const { entry, preview } = await this.plannedReturn(repoId, stash)
     if (preview.onto !== onto) throw new Error(STASH_MOVED_SINCE)
+    const refusal = stashRefusal(stash, preview)
+    if (refusal !== null) throw new Error(refusal)
     return structuredClone(entry.onReturn?.conflicts ?? [])
   }
 

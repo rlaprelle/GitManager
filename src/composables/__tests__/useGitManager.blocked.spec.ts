@@ -5,6 +5,7 @@ import { CART_DRAWER_ON_REDESIGN } from '@/data/sampleWorkingTree'
 import { NOTHING_IN_QUESTION, STASH_MOVED_SINCE } from '@/lib/stash'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
+import { changeFromTexts } from '@/services/mockWorkingTree'
 import { type DraftStorage, mergeDrafts } from '../mergeDrafts'
 import { useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
@@ -121,6 +122,23 @@ describe('a switch that uncommitted changes are in the way of', () => {
     expect(previews).not.toHaveBeenCalled()
     // Once: the reload after the switch.
     expect(lists).toHaveBeenCalledTimes(1)
+  })
+
+  it('says where the changes are when something stands where they go by the time the resolver would open', async () => {
+    const found: { storefront?: SampleRepository } = {}
+    const source = behindDevelop(undefined, (storefront) => (found.storefront = storefront))
+    const gm = await onStorefront(source)
+    await gm.checkoutBranch('feature/cart-redesign')
+    const read = source.getStashConflicts.bind(source)
+    source.getStashConflicts = async (repoId, stash, onto) => {
+      // Edited meanwhile in an editor, not staged: what the preview was worked out against (`onto`) is the same.
+      found.storefront!.workingTree.push(changeFromTexts(CART, { head: 'cart\n', index: 'cart\n', workingTree: 'edited\n' }))
+      return read(repoId, stash, onto)
+    }
+    await gm.confirmBlockedChanges('carry')
+    expect(gm.mergeSession.value).toBeNull()
+    const message = `Switched to feature/cart-redesign, but your changes are still in a stash: bringing them back would conflict in ${CART}`
+    expect(raised(gm)).toEqual([{ kind: 'warning', message, context: 'storefront-web' }])
   })
 
   it.each([
