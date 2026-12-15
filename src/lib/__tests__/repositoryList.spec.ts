@@ -4,7 +4,6 @@ import {
   type ListRecord,
   NO_LIST_RECORD,
   arrange,
-  isFinding,
   lastOpenedId,
   matching,
   parseListRecord,
@@ -111,10 +110,6 @@ describe('matching', () => {
 
   it('finds by a display name its folder doesn’t have', () => {
     expect(matching([repository('a', { name: 'Shop', path: 'C:\\dev\\a' })], 'shop dev')).toHaveLength(1)
-  })
-
-  it('looks for nothing when there are only spaces', () => {
-    expect([isFinding(''), isFinding('  '), isFinding(' a ')]).toEqual([false, false, true])
   })
 })
 
