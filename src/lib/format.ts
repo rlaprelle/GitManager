@@ -68,6 +68,12 @@ function calendarDaysBefore(date: Date, now: Date): number {
   return Math.round((midnight(now) - midnight(date)) / DAY)
 }
 
+/** 'Dec 14, 2026, 06:05' in local time: the same whenever it is read, for what isn't redrawn as the clock moves on. */
+export function fullDateLabel(iso: string): string {
+  const date = new Date(iso)
+  return `${monthDay(date)}, ${date.getFullYear()}, ${clock(date)}`
+}
+
 /** 'Today 09:05', 'Yesterday 23:59', 'Nov 5 17:48', or 'Oct 30, 2025' for an earlier year. Local time. */
 export function commitDateLabel(iso: string, now: Date): string {
   const date = new Date(iso)

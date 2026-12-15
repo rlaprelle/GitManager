@@ -9,6 +9,8 @@ import { diffViewer, fixtures, launch, relaunch, sidebar, status, useDesktopApp,
 
 useDesktopApp()
 
+/** The open repository's row: a compact one says its stashes in its description. */
+const openRepository = () => sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('button', { pressed: true })
 const exists = async (path: string) => (await stat(path).catch(() => null)) !== null
 
 test.describe('stashing changes in real git', () => {
@@ -31,7 +33,7 @@ test.describe('stashing changes in real git', () => {
     await expect(dialog).toBeHidden()
 
     await expect(status()).toHaveText('Stashed changes on main: Pause feature work')
-    await expect(sidebar().getByTestId('repo-stashes')).toContainText('1 stash')
+    await expect(openRepository()).toHaveAccessibleDescription(/\b1 stash Last commit /)
     expect(await readFile(join(repo, 'notes.txt'), 'utf8')).toBe('base line\n')
     expect(await exists(join(repo, 'draft.txt'))).toBe(false)
 
@@ -61,7 +63,7 @@ test.describe('stashing changes in real git', () => {
     await gitInFixture(fixtures, repo, 'stash', 'push', '-u', '-m', 'From terminal')
     await window.keyboard.press('F5')
     await expect(stashes.getByTestId('stash-row')).toHaveCount(2)
-    await expect(sidebar().getByTestId('repo-stashes')).toContainText('2 stashes')
+    await expect(openRepository()).toHaveAccessibleDescription(/\b2 stashes Last commit /)
 
     // 5. Delete the older stash (asks first).
     await stashes.getByTestId('stash-row').nth(1).click()

@@ -22,7 +22,7 @@ test.describe('uncommitted changes', () => {
   })
 
   test('a repository with changes opens on their row, above the newest commit, with no author, date or hash', async ({ page }) => {
-    await expect(sidebar(page).getByRole('button', { name: /^storefront-web/ })).toContainText('7 changed')
+    await expect(sidebar(page).getByRole('button', { name: 'storefront-web on develop, 7 changed' })).toBeVisible()
     await expect(row(page)).toHaveAttribute('aria-selected', 'true')
     await expect(row(page)).toHaveAccessibleName('Uncommitted changes, 7 files, not committed yet')
     await expect(commits(page).getByRole('option').first()).toHaveAttribute('data-testid', 'uncommitted-row')

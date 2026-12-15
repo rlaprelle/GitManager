@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, toRaw } from 'vue'
+import { computed, onMounted, onUnmounted, toRaw, useTemplateRef } from 'vue'
 import { ALL_OPERATIONS, type GitDataSource, type RepositoryOperation } from '@/services/GitDataSource'
 import { useGitManager } from '@/composables/useGitManager'
 import { PARENT_SEARCH_LIMIT } from '@/composables/parentFlow'
@@ -8,6 +8,7 @@ import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
+import { byName } from '@/lib/repositoryList'
 import { discardQuestion, discardRunQuestion } from '@/lib/discard'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
@@ -17,6 +18,7 @@ import { uncommittedLane } from '@/lib/workingTree'
 import AppHeader from '@/components/AppHeader.vue'
 import BlockedChangesDialog from '@/components/BlockedChangesDialog.vue'
 import BranchList from '@/components/BranchList.vue'
+import AddFolderDialog from '@/components/AddFolderDialog.vue'
 import CloneDialog from '@/components/CloneDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DeleteBranchDialog from '@/components/DeleteBranchDialog.vue'
@@ -139,6 +141,21 @@ const {
   openNewBranchDialog,
   closeNewBranchDialog,
   createBranch,
+  folderSearch,
+  stopFolderSearch,
+  toggleFound,
+  tickAllFound,
+  untickAllFound,
+  addTickedRepositories,
+  closeFolderSearch,
+  repositoryView,
+  setRepositoryView,
+  foundRepositories,
+  findText,
+  repositoryOrder,
+  setRepositoryOrder,
+  pinnedRepositories,
+  togglePinnedRepository,
   cloneDialogOpen,
   cloneFolder,
   cloneProgress,
@@ -309,7 +326,7 @@ const compareView = computed(() => ({
   rightSide: rightSide.value,
   leftBranches: leftBranches.value,
   rightBranches: rightBranches.value,
-  repositories: repositories.value.filter((repo) => repo.problem === null).map(({ id, name }) => ({ id, name })),
+  repositories: repositories.value.filter((repo) => repo.problem === null).sort(byName).map(({ id, name }) => ({ id, name })),
   openRepoId: repository.value?.id ?? '',
   canChooseFiles: props.canChooseFiles,
 }))
@@ -328,13 +345,13 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
  *
- * Repositories, Branches and Stashes share one minimum (120px, written in each list's own classes too). Stashes
- * keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
+ * Branches and Stashes have a minimum of 120px and Repositories, with its box, one of 156px (each list's own classes
+ * say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
  * it alone. Where all three still can't have what they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
 const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
-const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_240px))]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_276px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the
@@ -349,15 +366,27 @@ function refreshOnF5(event: KeyboardEvent): void {
   void refresh({ announce: true })
 }
 
+const repositoryList = useTemplateRef<InstanceType<typeof RepositoryList>>('repositoryList')
+
+/** Ctrl+K goes to the box that finds a repository: not from a dialog, nor while a merge has taken the list's place. */
+function findOnCtrlK(event: KeyboardEvent): void {
+  if (event.key.toLowerCase() !== 'k' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+  if (!repositoryList.value || document.querySelector('dialog[open]')) return
+  event.preventDefault()
+  repositoryList.value.focusFind()
+}
+
 onMounted(() => {
   void load()
   window.addEventListener('focus', refreshOnFocus)
   window.addEventListener('keydown', refreshOnF5)
+  window.addEventListener('keydown', findOnCtrlK)
 })
 
 onUnmounted(() => {
   window.removeEventListener('focus', refreshOnFocus)
   window.removeEventListener('keydown', refreshOnF5)
+  window.removeEventListener('keydown', findOnCtrlK)
 })
 </script>
 
@@ -419,15 +448,24 @@ onUnmounted(() => {
           :class="paneSizes.sidebar !== null && sizedSidebar"
         >
           <RepositoryList
+            ref="repositoryList"
             :class="paneSizes.repositories !== null && sizedRepositories"
-            :repositories="repositories"
+            :repositories="foundRepositories"
             :selected-id="repository.id"
             :can-clone="canClone"
+            :view="repositoryView"
+            :order="repositoryOrder"
+            :pinned="pinnedRepositories"
+            :find-text="findText"
             @select="selectRepository"
             @move="moveToRepository"
             @add="addRepository"
             @clone="openCloneDialog"
             @remove="removeRepository"
+            @find="findText = $event"
+            @view="setRepositoryView"
+            @order="setRepositoryOrder"
+            @toggle-pin="togglePinnedRepository"
           />
           <PaneDivider
             orientation="horizontal"
@@ -761,6 +799,17 @@ onUnmounted(() => {
       :loading="branchFilePicker?.loading ?? false"
       @pick="pickBranchFile"
       @close="closeBranchFilePicker"
+    />
+
+    <AddFolderDialog
+      :search="folderSearch"
+      :busy="operationRunning"
+      @stop="stopFolderSearch"
+      @toggle="toggleFound"
+      @tick-all="tickAllFound"
+      @untick-all="untickAllFound"
+      @add="addTickedRepositories"
+      @close="closeFolderSearch"
     />
 
     <CloneDialog

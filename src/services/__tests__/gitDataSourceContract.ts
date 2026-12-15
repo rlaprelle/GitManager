@@ -32,6 +32,7 @@ import {
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
+  stashRefusal,
   stashWouldConflict,
 } from '@/lib/stash'
 import type {
@@ -39,6 +40,7 @@ import type {
   Commit,
   CompareSide,
   ConflictFile,
+  FoundRepository,
   Hunk,
   MergeResolution,
   OperationResult,
@@ -50,6 +52,7 @@ import type {
   UnsurePlace,
   WorkingTreeChange,
 } from '@/types/git'
+import { NO_FOLDER_CHOSEN, NOT_FOUND_BY_SEARCH } from '@/lib/addFolder'
 import type { GitDataSource } from '../GitDataSource'
 
 /**
@@ -88,6 +91,15 @@ export interface CloneSubject {
   /** A repository URL that clones without a network, with `main` as its default branch. */
   url: string
   takenName: string
+}
+
+/**
+ * A source for the rules of adding a folder of repositories: a fresh one per call, whose addRepository picks a folder
+ * in no repository. Under it are a repository the source lists, at least two it doesn't (one of them not directly in
+ * the folder), and a worktree it doesn't list of a repository it finds.
+ */
+export interface FolderSearchSubject {
+  source: GitDataSource
 }
 
 /** A repository for the merge rules: a fresh one per call, with a branch checked out. */
@@ -174,6 +186,7 @@ export interface ContractSubjects {
   repositories: () => Promise<ContractSubject>
   checkout: () => Promise<CheckoutSubject>
   clone: () => Promise<CloneSubject>
+  folderSearch: () => Promise<FolderSearchSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
   inTheWay: (what: InTheWay) => Promise<InTheWaySubject>
@@ -426,6 +439,16 @@ function describeStagingRules(name: string, createStagingSubject: (options: Stag
       expect(after.map((change) => change.path)).toEqual(before.filter((change) => change.unstagedHalf).map((change) => change.path))
       for (const change of after) expect(change, change.path).toMatchObject({ staged: 'none', stagedHalf: null })
       expect(await countOf(subject)).toBe(after.length)
+    })
+
+    it('makes a commit just made the repository’s latest', async () => {
+      const subject = await createStagingSubject({ identity: true })
+      const { source, repoId, branch } = subject
+      // Git keeps whole seconds.
+      const started = Math.floor(Date.now() / 1000) * 1000
+      await source.commit(repoId, { message: 'Show the empty cart', branch })
+      const { latestCommit } = (await source.listRepositories()).find((repo) => repo.id === repoId)!
+      expect(Date.parse(latestCommit!)).toBeGreaterThanOrEqual(started)
     })
 
     it('refuses to commit, committing nothing, with no summary, another branch named, or nothing staged', async () => {
@@ -969,7 +992,7 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
       expect(folder).toBeTruthy()
       const heard: CloneProgress[] = []
       const { repository, message } = await source.cloneRepository({ url, name: 'cloned' }, (progress) => heard.push(progress))
-      expect(message).toBe('Cloned cloned')
+      expect(message).toBe(`Cloned cloned, in ${repository!.path}`)
       expect(repository).toMatchObject({ name: 'cloned', currentBranch: 'main', changedFileCount: 0, problem: null })
       // The sample data is a Windows machine's; real git uses the platform's separator.
       const slashed = (path: string) => path.replaceAll('\\', '/').toLowerCase()
@@ -1001,6 +1024,99 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
     it('does nothing when asked to cancel with no clone running', async () => {
       const { source } = await createCloneSubject()
       await expect(source.cancelClone()).resolves.toBeUndefined()
+    })
+  })
+}
+
+function describeFindingRepositoriesRules(name: string, createSubject: () => Promise<FolderSearchSubject>): void {
+  describe(`${name} follows the GitDataSource contract for adding a folder of repositories`, () => {
+    const listedPaths = async (source: GitDataSource) => (await source.listRepositories()).map((repo) => repo.path)
+
+    /** Has a folder picked and searched to the end. */
+    async function searched(source: GitDataSource) {
+      const { folderToSearch } = await source.addRepository()
+      const found: FoundRepository[] = []
+      const result = await source.findRepositories((some) => found.push(...some))
+      return { folder: folderToSearch!, found, result, unlisted: found.filter((repo) => !repo.listed) }
+    }
+
+    it('adds nothing for a folder in no repository, and answers the folder to search', async () => {
+      const { source } = await createSubject()
+      const before = await listedPaths(source)
+      expect(await source.addRepository()).toEqual({ repository: null, message: '', folderToSearch: expect.any(String) })
+      expect(await listedPaths(source)).toEqual(before)
+    })
+
+    it('finds the repositories at any depth, and says which are listed, which are worktrees and where each is', async () => {
+      const { source } = await createSubject()
+      const { folder, found, result } = await searched(source)
+      expect(result).toEqual({ unreadable: 0 })
+      const listed = await listedPaths(source)
+      const slashed = (path: string) => path.replaceAll('\\', '/')
+      for (const repo of found) {
+        expect(repo.listed, repo.path).toBe(listed.includes(repo.path))
+        expect(slashed(repo.path)).toBe(slashed([folder, repo.inside, repo.name].filter(Boolean).join('/')))
+      }
+      expect(found.some((repo) => repo.listed)).toBe(true)
+      expect(found.some((repo) => repo.inside !== '')).toBe(true)
+      const worktrees = found.filter((repo) => repo.worktreeOf !== null)
+      expect(worktrees).toHaveLength(1)
+      expect(found.map((repo) => repo.name)).toContain(worktrees[0]!.worktreeOf)
+      expect(new Set(found.map((repo) => repo.id)).size).toBe(found.length)
+    })
+
+    it('adds those asked for, in that order, and can open them', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const before = await listedPaths(source)
+      const added = await source.addFoundRepositories(unlisted.map((repo) => repo.id))
+      expect(added.map(({ name, path, problem }) => ({ name, path, problem }))).toEqual(
+        unlisted.map(({ name, path }) => ({ name, path, problem: null })),
+      )
+      expect(await listedPaths(source)).toEqual([...before, ...unlisted.map((repo) => repo.path)])
+      for (const repo of added) expect((await source.getHistory(repo.id, 5)).commits.length, repo.name).toBeGreaterThan(0)
+    })
+
+    it('finds what it added as listed the next time, and adding it again lists it once', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const [first] = await source.addFoundRepositories([unlisted[0]!.id])
+      const { found } = await searched(source)
+      const again = found.find((repo) => repo.path === first!.path)!
+      expect(again.listed).toBe(true)
+      const listed = await listedPaths(source)
+      expect(await source.addFoundRepositories([again.id])).toEqual([first])
+      expect(await listedPaths(source)).toEqual(listed)
+    })
+
+    it('refuses an id the latest search didn’t give, and adds none of the others', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const before = await listedPaths(source)
+      await expect(source.addFoundRepositories([unlisted[0]!.id, 'found-elsewhere'])).rejects.toThrow(NOT_FOUND_BY_SEARCH)
+      await searched(source)
+      await expect(source.addFoundRepositories([unlisted[0]!.id])).rejects.toThrow(NOT_FOUND_BY_SEARCH)
+      expect(await listedPaths(source)).toEqual(before)
+    })
+
+    it('searches nothing before a folder is chosen', async () => {
+      const { source } = await createSubject()
+      await expect(source.findRepositories(() => {})).rejects.toThrow(NO_FOLDER_CHOSEN)
+    })
+
+    it('stops when asked to, and hears no more', async () => {
+      const { source } = await createSubject()
+      await source.addRepository()
+      const found: FoundRepository[] = []
+      const search = source.findRepositories((some) => found.push(...some))
+      await source.stopFinding()
+      await search
+      expect(found).toEqual([])
+    })
+
+    it('does nothing when asked to stop with no search running', async () => {
+      const { source } = await createSubject()
+      await expect(source.stopFinding()).resolves.toBeUndefined()
     })
   })
 }
@@ -1081,14 +1197,17 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
     })
 
-    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve', async () => {
+    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve and its preview', async () => {
       const subject = await createSubject('conflictingEdit')
       const result = (await attempt(subject, 'carry')) as OperationResult
-      const [{ index, hash }] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      const [stash] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      // The preview that found the conflicts, so that resolving them needn't ask for it again.
+      const preview = await subject.source.previewStash(subject.repoId, { index: stash.index, hash: stash.hash })
+      expect(preview.conflicts).toEqual([subject.file])
       expect(result).toEqual({
         message: `${done(subject)}, but your changes are still in a stash: bringing them back would conflict in ${subject.file}`,
         stashKept: true,
-        toResolve: { index, hash },
+        toResolve: { stash, preview },
       })
       expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
     })
@@ -1172,6 +1291,17 @@ function describeResolvingStashRules(name: string, createSubject: (what: InTheWa
       await expect(pop(other, [mine])).rejects.toThrow(STASH_MOVED_SINCE)
       await expect(source.getStashConflicts(repoId, stash, other)).rejects.toThrow(STASH_MOVED_SINCE)
       expect(await stateOf()).toEqual(before)
+    })
+
+    it('refuses to give the versions once something stands where the stash’s changes go, in the words bringing it back uses', async () => {
+      const { source, repoId, file, stash, preview, versions } = await clashing()
+      // An edit to a file the stash changes, not staged: the files it was worked out against are the same.
+      await source.applyStash(repoId, stash, { onto: preview.onto, files: [{ path: file, text: `edited\n${versions.ours}` }] })
+      const now = await source.previewStash(repoId, stash)
+      expect(now.onto).toBe(preview.onto)
+      const refusal = stashRefusal(stash, now)
+      expect(refusal).toContain(file)
+      await expect(source.getStashConflicts(repoId, stash, preview.onto)).rejects.toThrow(refusal!)
     })
 
     it('has nothing to resolve in a stash that fits', async () => {
@@ -1444,14 +1574,16 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
     const localBranch = async ({ source, repoId }: CheckoutSubject, branch: string) =>
       (await source.getBranches(repoId)).local.find((candidate) => candidate.name === branch)!
 
-    it('fetches, and records when', async () => {
+    it('fetches, and records when, leaving the latest commit as it was: other people’s work isn’t the user’s', async () => {
       const subject = await createCheckoutSubject()
+      const { latestCommit } = await repositoryOf(subject)
       // File times can trail the clock by a little; a fetch now is still well after this.
       const started = Date.now() - 2000
       expect((await subject.source.fetch(subject.repoId)).message).toMatch(/^Fetched: /)
-      const { lastFetch } = await repositoryOf(subject)
-      expect(lastFetch).not.toBeNull()
-      expect(Date.parse(lastFetch!)).toBeGreaterThanOrEqual(started)
+      const fetched = await repositoryOf(subject)
+      expect(fetched.lastFetch).not.toBeNull()
+      expect(Date.parse(fetched.lastFetch!)).toBeGreaterThanOrEqual(started)
+      expect(fetched.latestCommit).toBe(latestCommit)
     })
 
     it('pulls into the checked-out branch, which is then behind by nothing', async () => {
@@ -1594,9 +1726,10 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
       })
     })
 
-    it('dates every commit, and the last fetch if there was one, with an ISO 8601 timestamp', async () => {
+    it('dates every commit, the latest commit and the last fetch if there was one, with an ISO 8601 timestamp', async () => {
       await eachRepository(async (source, repo) => {
         if (repo.lastFetch !== null) expect(isIsoTimestamp(repo.lastFetch), repo.name).toBe(true)
+        if (repo.latestCommit !== null) expect(isIsoTimestamp(repo.latestCommit), repo.name).toBe(true)
         const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
         for (const commit of commits) expect(isIsoTimestamp(commit.date), `${commit.hash} ${commit.date}`).toBe(true)
       })
@@ -1836,6 +1969,7 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
 export const CONTRACT_GROUPS = {
   merging: (name: string, subjects: ContractSubjects) => describeMergingRules(name, subjects.merge),
   clone: (name: string, subjects: ContractSubjects) => describeCloneRules(name, subjects.clone),
+  findingRepositories: (name: string, subjects: ContractSubjects) => describeFindingRepositoriesRules(name, subjects.folderSearch),
   checkout: (name: string, subjects: ContractSubjects) => describeCheckoutRules(name, subjects.checkout),
   creatingBranch: (name: string, subjects: ContractSubjects) => describeCreatingBranchRules(name, subjects.checkout),
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),

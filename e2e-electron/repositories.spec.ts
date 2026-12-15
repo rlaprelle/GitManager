@@ -1,17 +1,20 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import {
   commitInFixture,
+  createLongRepository,
   createRepositoryWithRemote,
   createScratchRepository,
+  gitInFixture,
   originOf,
   switchToNewBranchInFixture,
 } from '../electron/main/git/__tests__/fixtures'
 import { IpcChannel } from '../electron/shared/channels'
 import { cloneCancelledLeavingFiles } from '../src/lib/clone'
+import { fullDateLabel } from '../src/lib/format'
 import {
   answerSlowly,
   closeApp,
@@ -21,6 +24,7 @@ import {
   folderPickerChooses,
   launch,
   pressEscapeRepeatedly,
+  relaunch,
   savedRepositoryPaths,
   sidebar,
   status,
@@ -40,7 +44,46 @@ test('on first run, invites the user to add a repository and opens the one they 
   await folderPickerChooses(join(fixtures.sample, 'config'))
   await window.getByRole('button', { name: 'Add repository…' }).click()
   await expect(window.getByTestId('header-repo')).toHaveText('sample')
-  await expect(status()).toHaveText('Added sample')
+  await expect(status()).toHaveText(`Added sample, in ${fixtures.sample}`)
+})
+
+test('on first run, adds the repositories in the folder the user picks, remembers them, and opens the first', async () => {
+  const folder = join(fixtures.root, 'folder-of-repositories')
+  await mkdir(join(folder, 'older'), { recursive: true })
+  for (const name of ['api', 'tools', join('older', 'site')]) {
+    await createScratchRepository(fixtures, join('folder-of-repositories', name))
+  }
+  await gitInFixture(fixtures, join(folder, 'api'), 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
+
+  await launch([])
+  await folderPickerChooses(folder)
+  await window.getByRole('button', { name: 'Add repository…' }).click()
+  const dialog = window.getByRole('dialog', { name: 'Add repositories' })
+  await expect(dialog.getByTestId('folder-searched')).toHaveText(folder)
+  await expect(dialog.getByTestId('folder-search-summary')).toHaveText('4 found')
+  await expect(dialog.getByRole('checkbox', { name: 'api-hotfix Worktree of api' })).not.toBeChecked()
+  await dialog.getByRole('checkbox', { name: 'tools' }).uncheck()
+  await dialog.getByRole('button', { name: 'Add 2 repositories' }).click()
+
+  await expect(status()).toHaveText('Added 2 repositories')
+  await expect(window.getByTestId('header-repo')).toHaveText('api')
+  expect(await savedRepositoryPaths()).toEqual([join(folder, 'api'), join(folder, 'older', 'site')])
+  await sidebar().getByRole('button', { name: /^site/ }).click()
+  await expect(window.getByTestId('header-repo')).toHaveText('site')
+
+  await folderPickerChooses(folder)
+  await sidebar().getByRole('button', { name: 'Add repository' }).click()
+  await expect(dialog.getByTestId('folder-search-summary')).toHaveText('4 found, 2 already in your list')
+})
+
+test('a folder git can’t read as a repository is said, not searched', async () => {
+  const damaged = join(fixtures.root, 'damaged-repository')
+  await mkdir(join(damaged, '.git'), { recursive: true })
+  await launch([])
+  await folderPickerChooses(damaged)
+  await window.getByRole('button', { name: 'Add repository…' }).click()
+  await expect(status()).toHaveText(`Failed: ${damaged} has a .git folder, but git can’t read it as a repository`)
+  await expect(window.getByRole('dialog', { name: 'Add repositories' })).toBeHidden()
 })
 
 test('on first run, clones a repository from its URL into the folder the user picks, and remembers it', async () => {
@@ -59,7 +102,7 @@ test('on first run, clones a repository from its URL into the folder the user pi
     await dialog.getByLabel('Folder name').fill('cloned')
     await dialog.getByRole('button', { name: 'Clone', exact: true }).click()
 
-    await expect(status()).toHaveText('Cloned cloned')
+    await expect(status()).toHaveText(`Cloned cloned, in ${join(parent, 'cloned')}`)
     await expect(window.getByTestId('header-repo')).toHaveText('cloned')
     await expect(window.getByTestId('header-branch')).toHaveText('main')
     await expect(window.getByRole('option', { name: /Work locally/ })).toBeVisible()
@@ -129,46 +172,148 @@ test('lists a repository whose folder is gone, says so, and lets the user remove
   await expect(sidebar().getByRole('button', { name: /^moved-away/ })).toHaveCount(0)
 })
 
-test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {
-  const after = await createScratchRepository(fixtures, 'after-gone')
+test('opens again on the repository it was left on, and on the first that can be read once that one’s folder is gone', async () => {
+  const second = await createScratchRepository(fixtures, 'was-open')
+  const parked = join(fixtures.root, 'was-open-elsewhere')
+  await launch([
+    { id: 'gone', path: join(fixtures.root, 'never-there') },
+    { id: 'sample', path: fixtures.sample },
+    { id: 'was-open', path: second },
+  ])
+  // Asked of the window each time: relaunching makes another.
+  const openRepository = () => window.getByTestId('header-repo')
+  // The first one added has no folder, so the app starts on the first one shown that has.
+  await expect(openRepository()).toHaveText('sample')
+  await sidebar().getByRole('button', { name: /^was-open/ }).click()
+  await expect(openRepository()).toHaveText('was-open')
+  await expect(window.getByRole('option', { name: /Start/ })).toBeVisible()
+
+  await relaunch()
+  await expect(openRepository()).toHaveText('was-open')
+  await expect(window.getByRole('option', { name: /Start/ })).toBeVisible()
+  await expect(status()).toHaveText('Ready')
+
+  await closeApp()
+  await rename(second, parked)
+  await relaunch()
+  await expect(openRepository()).toHaveText('sample')
+  await expect(sidebar().getByRole('button', { name: /^was-open/ })).toContainText('Folder not found')
+})
+
+test('the list is compact until Detailed is picked, which is remembered', async () => {
+  await launch([{ id: 'sample', path: fixtures.sample }])
+  const row = () => sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('button', { name: /^sample on main/ })
+  await expect(row()).toHaveAccessibleDescription(new RegExp(`^${fixtures.sample.replaceAll('\\', '\\\\')} On main`))
+  await expect(row()).not.toContainText(fixtures.sample)
+  await sidebar().getByRole('button', { name: 'List options' }).click()
+  await window.getByRole('menuitemradio', { name: 'Detailed' }).click()
+  await expect(row()).toContainText(fixtures.sample)
+
+  await relaunch()
+  await expect(row()).toContainText(fixtures.sample)
+})
+
+test('pins and the order of the list are kept, and by the latest commit a repository moves up once one is made in it', async () => {
+  // Its three commits are from 2026-01-01, long before the one this test makes.
+  const [old, web] = [await createLongRepository(fixtures, 'old', 3), await createScratchRepository(fixtures, 'web')]
+  await launch([
+    { id: 'web', path: web },
+    { id: 'sample', path: fixtures.sample },
+    { id: 'old', path: old },
+  ])
+  const rows = () => sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const expectOrder = (...names: string[]) => expect(rows()).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  await expectOrder('old', 'sample', 'web')
+  // The order is by name, but until one has been opened the app opens the first added.
+  await expect(window.getByTestId('header-repo')).toHaveText('web')
+
+  await rows().filter({ hasText: 'sample' }).hover()
+  await sidebar().getByRole('button', { name: 'Pin sample' }).click()
+  await sidebar().getByRole('button', { name: 'List options' }).click()
+  await window.getByRole('menuitemradio', { name: 'Latest commit' }).click()
+  await expectOrder('sample', 'web', 'old')
+  const third = new Date(Date.UTC(2026, 0, 1, 0, 3)).toISOString()
+  await expect(sidebar().getByRole('button', { name: /^old/ })).toHaveAccessibleDescription(new RegExp(`Last commit ${fullDateLabel(third)}$`))
+  await sidebar().getByRole('button', { name: /^old/ }).click()
+  await expect(window.getByTestId('header-repo')).toHaveText('old')
+  await expectOrder('sample', 'web', 'old')
+
+  // Made outside the app, and so found by a refresh. A commit in the same second as web's goes first by name.
+  await commitInFixture(fixtures, old, 'later.txt', 'later\n', 'Later')
+  await window.keyboard.press('F5')
+  await expectOrder('sample', 'old', 'web')
+
+  await relaunch()
+  await expect(window.getByTestId('header-repo')).toHaveText('old')
+  await expectOrder('sample', 'old', 'web')
+})
+
+test('finds a repository by its name or its folder, and opens it with Enter', async () => {
+  const [api, web] = [await createScratchRepository(fixtures, 'find-api'), await createScratchRepository(fixtures, 'find-web')]
   await launch([
     { id: 'sample', path: fixtures.sample },
-    { id: 'gone', path: join(fixtures.root, 'moved-away') },
+    { id: 'api', path: api },
+    { id: 'web', path: web },
+  ])
+  const rows = sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const box = sidebar().getByRole('textbox', { name: 'Find a repository' })
+  await expect(rows).toHaveCount(3)
+  await window.keyboard.press('Control+k')
+  await expect(box).toBeFocused()
+  // Every one is in the fixtures' folder.
+  await window.keyboard.type(basename(fixtures.root))
+  await expect(rows).toHaveCount(3)
+  await window.keyboard.type(' WEB')
+  await expect(rows).toHaveCount(1)
+  await window.keyboard.press('Enter')
+  await expect(window.getByTestId('header-repo')).toHaveText('find-web')
+  await expect(box).toHaveValue('')
+  await expect(rows).toHaveCount(3)
+})
+
+test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {
+  const after = await createScratchRepository(fixtures, 'upstream')
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'gone', path: join(fixtures.root, 'taken-away') },
     { id: 'after', path: after },
   ])
   const repositories = sidebar().getByRole('grid', { name: 'Repositories' })
   const repository = (name: string) => repositories.getByRole('button', { name: new RegExp(`^${name}`) })
-  const remove = repositories.getByRole('button', { name: 'Remove moved-away from the list' })
+  const remove = repositories.getByRole('button', { name: 'Remove taken-away from the list' })
   const openRepository = window.getByTestId('header-repo')
   await expect(diffHeading()).toBeVisible()
 
   await repository('sample').focus()
   await window.keyboard.press('ArrowDown')
-  await expect(repository('moved-away')).toBeFocused()
+  await expect(repository('taken-away')).toBeFocused()
   // Well past the third of a second the keys rest before a repository is opened.
   await window.waitForTimeout(800)
   await expect(openRepository).toHaveText('sample')
-  await expect(repository('moved-away')).toHaveAttribute('aria-pressed', 'false')
+  await expect(repository('taken-away')).toHaveAttribute('aria-pressed', 'false')
   await expect(status()).toHaveText('Ready')
 
   // Removing it is the fix, so Tab goes to its Remove, though another repository is the open one.
   await window.keyboard.press('Tab')
+  await window.keyboard.press('Tab')
   await expect(remove).toBeFocused()
   await window.keyboard.press('ArrowLeft')
-  await expect(repository('moved-away')).toBeFocused()
+  await window.keyboard.press('ArrowLeft')
+  await expect(repository('taken-away')).toBeFocused()
 
   // The keys go on past it, and the repository they stop on opens.
   await window.keyboard.press('ArrowDown')
-  await expect(repository('after-gone')).toBeFocused()
-  await expect(openRepository).toHaveText('after-gone')
+  await expect(repository('upstream')).toBeFocused()
+  await expect(openRepository).toHaveText('upstream')
   await expect(diffViewer()).toContainText('Start')
 
   // Enter still tries to open it, as a click does.
   await window.keyboard.press('ArrowUp')
-  await expect(openRepository).toHaveText('after-gone')
+  await expect(openRepository).toHaveText('upstream')
   await window.keyboard.press('Enter')
-  await expect(openRepository).toHaveText('moved-away')
+  await expect(openRepository).toHaveText('taken-away')
 
+  await window.keyboard.press('ArrowRight')
   await window.keyboard.press('ArrowRight')
   await expect(remove).toBeFocused()
   await window.keyboard.press('Enter')

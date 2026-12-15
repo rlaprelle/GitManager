@@ -121,7 +121,9 @@ describe('withStashedChanges', () => {
   })
 
   it('names the stash to resolve only when resolving is all it takes', () => {
-    const toResolve = { index: 0, hash: 'f00d123' }
+    const stash = { index: 0, hash: 'f00d123', message: 'WIP', branch: 'main', date: '2026-12-14T10:00:00Z' }
+    const preview = { ...NOTHING_IN_QUESTION, conflicts: ['a.txt'], onto: 'beef456', blockedBy: { changed: [], untracked: [] } }
+    const toResolve = { stash, preview }
     expect(keptStashResult({ kind: 'back' })).toEqual({})
     expect(keptStashResult({ kind: 'left' })).toEqual({})
     expect(keptStashResult({ kind: 'stuck', reason: 'x' })).toEqual({ stashKept: true })

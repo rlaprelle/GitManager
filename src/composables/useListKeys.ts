@@ -1,4 +1,4 @@
-import { type Ref, nextTick, ref, watch } from 'vue'
+import { type Ref, nextTick, onUpdated, ref } from 'vue'
 import { isPressKey, rowAfterKey, rowsPerPage, stopAfterKey } from '@/lib/listKeys'
 
 // Moves the keyboard's focus through a list of rows: the history, a commit's changed files, and the
@@ -147,17 +147,13 @@ export function useListKeys(options: ListKeysOptions): ListKeys {
     focusedRow.value = rowHolding(event.target as Node, followed)
   }
 
-  // Whenever the number of rows changes, the focus is looked for again among the rows as they are now.
+  // Whenever the list is drawn again with the focus on a row, the focus is looked for again among the rows as they are now.
   // A row removed with the focus on it takes the focus with it, and not every browser says so with a
   // focusout: without one, the row that moved into its place would be taken for the focused one. And a
-  // row added or removed above the focused one moves it to another place in the list.
-  watch(
-    options.count,
-    () => {
-      focusedRow.value = followed ? rowHolding(document.activeElement, followed) : null
-    },
-    { flush: 'post' },
-  )
+  // row added, removed or moved past the focused one changes its place in the list.
+  onUpdated(() => {
+    if (focusedRow.value !== null && followed) focusedRow.value = rowHolding(document.activeElement, followed)
+  })
 
   function onFocusout(event: FocusEvent): void {
     // Going from one row, or one button, to another is not leaving: the focusin that follows says where to.

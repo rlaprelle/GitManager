@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { heldSource } from '@/composables/__tests__/heldSource'
 import { longRepository } from '@/composables/__tests__/longRepository'
+import AddFolderDialog from '@/components/AddFolderDialog.vue'
 import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
 import { LARGE_DIFF_LINES } from '@/lib/largeDiff'
 import App from '../App.vue'
+
+// An app left mounted would go on answering the window's keys and focus, in the tests after it.
+enableAutoUnmount(afterEach)
 
 async function mountApp(source: GitDataSource = new MockGitDataSource()) {
   const wrapper = mount(App, { props: { source, comparePaths: SAMPLE_COMPARE_PATHS } })
@@ -21,7 +25,7 @@ function statusText(wrapper: Awaited<ReturnType<typeof mountApp>>) {
   return wrapper.get('footer [role="status"]').text()
 }
 
-function buttonByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) {
+function buttonByText(wrapper: Pick<Awaited<ReturnType<typeof mountApp>>, 'findAll'>, text: string) {
   return wrapper.findAll('button').find((b) => b.text().includes(text))!
 }
 
@@ -32,7 +36,7 @@ function rowByText(wrapper: Awaited<ReturnType<typeof mountApp>>, text: string) 
 
 /** A branch row in the sidebar, by its exact name. */
 function branchRow(wrapper: Awaited<ReturnType<typeof mountApp>>, name: string) {
-  return wrapper.findAll('nav button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
+  return wrapper.findAll('[role="grid"][aria-label$=" branches"] button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
 }
 
 // Checks the wiring between the composable and the components; behaviour details live in their own tests.
@@ -188,7 +192,7 @@ describe('App', () => {
       await flushPromises()
 
       expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
-      expect(statusText(wrapper)).toBe('Opened pricing-api')
+      expect(statusText(wrapper)).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
       expect(wrapper.text()).toContain('Loading history…')
 
       // Long enough for a commit or a branch, not for a repository.
@@ -443,7 +447,7 @@ describe('App', () => {
     await buttonByText(wrapper, 'Checkout').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('release/2.4')
-    const local = wrapper.findAll('nav button[aria-pressed]').map((button) => button.text())
+    const local = wrapper.findAll('[aria-label="Local branches"] button[aria-pressed]').map((button) => button.text())
     expect(local.some((text) => text.startsWith('release/2.4') && text.includes('HEAD'))).toBe(true)
   })
 
@@ -591,6 +595,38 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
     expect(statusText(wrapper)).toBe('Added pricing-api')
+  })
+
+  it('adds the repositories found in a folder, from the first-run screen', async () => {
+    const wrapper = await mountApp(new MockGitDataSource([], 0))
+    await buttonByText(wrapper, 'Add repository…').trigger('click')
+    const dialog = wrapper.getComponent(AddFolderDialog)
+    await vi.waitFor(() => expect(dialog.text()).toContain('13 found'))
+    await buttonByText(dialog, 'Untick all').trigger('click')
+    await buttonByText(dialog, 'Tick all').trigger('click')
+    expect(buttonByText(dialog, 'Add 13 repositories').exists()).toBe(true)
+    const row = (name: string) => dialog.findAll('label').find((label) => label.text().startsWith(name))!
+    await row('api-gateway').get('input').setValue(false)
+    await row('website').get('input').setValue(false)
+    await buttonByText(dialog, 'Add 11 repositories').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('billing-service')
+    expect(wrapper.find('button[aria-label="Remove website from the list"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="Remove search-index from the list"]').exists()).toBe(true)
+    expect(statusText(wrapper)).toBe('Added 11 repositories')
+  })
+
+  it('stops looking in a folder, and closes adding nothing', async () => {
+    const wrapper = await mountApp(new MockGitDataSource(undefined, 5))
+    await wrapper.get('button[aria-label="Add repository"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.getComponent(AddFolderDialog)
+    await buttonByText(dialog, 'Stop looking').trigger('click')
+    await flushPromises()
+    expect(dialog.text()).toContain('Stopped before the end')
+    await buttonByText(dialog, 'Cancel').trigger('click')
+    expect(dialog.props('search')).toBeNull()
+    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(5)
   })
 
   it('reports a failed add on the first-run screen', async () => {
@@ -764,6 +800,74 @@ describe('App', () => {
     expect(withoutPicker.find('button[aria-label="Browse for the left file"]').exists()).toBe(false)
   })
 
+  it('shows the repositories in the view picked in their menu, also after a restart', async () => {
+    const rows = (wrapper: Awaited<ReturnType<typeof mountApp>>) => wrapper.get('[role="grid"][aria-label="Repositories"]').text()
+    const wrapper = await mountApp()
+    expect(rows(wrapper)).not.toContain('C:\\dev\\pricing-api')
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
+    expect(rows(wrapper)).toContain('C:\\dev\\pricing-api')
+    expect(rows(await mountApp())).toContain('C:\\dev\\pricing-api')
+  })
+
+  it('sorts by the latest commit when that is picked, which opening one doesn’t change, and lists Compare’s by name', async () => {
+    const names = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
+      wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
+    const wrapper = await mountApp()
+    const byName = ['build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web']
+    expect(names(wrapper)).toEqual(byName)
+    await wrapper.get('button[aria-label="List options"]').trigger('click')
+    await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
+    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles']
+    expect(names(wrapper)).toEqual(sorted)
+
+    await wrapper.get('[aria-label="dotfiles on main"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('dotfiles')
+    window.dispatchEvent(new Event('blur'))
+    await flushPromises()
+    expect(names(wrapper)).toEqual(sorted)
+
+    await wrapper.get('button[aria-label="Pin pricing-api"]').trigger('click')
+    expect(names(wrapper)[0]).toBe('pricing-api')
+    await buttonByText(wrapper, 'Compare').trigger('click')
+    await flushPromises()
+    const options = wrapper.findAll('select').map((select) => select.findAll('option').map((option) => option.text()))
+    expect(options.some((texts) => byName.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
+  })
+
+  it('goes to the box that finds a repository with Ctrl+K, but not from a dialog, and opens what it finds', async () => {
+    const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS }, attachTo: document.body })
+    const ctrlK = (init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true, ...init })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    // Before the list is there, there is nowhere to go.
+    expect(ctrlK()).toBe(false)
+    await flushPromises()
+    const box = wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]')
+    for (const other of [{ ctrlKey: false }, { altKey: true }, { shiftKey: true }, { metaKey: true }, { key: 'j' }]) expect(ctrlK(other)).toBe(false)
+
+    const dialog = wrapper.get('dialog').element
+    dialog.setAttribute('open', '')
+    expect(ctrlK()).toBe(false)
+    expect(document.activeElement).not.toBe(box.element)
+    dialog.removeAttribute('open')
+
+    expect(ctrlK()).toBe(true)
+    expect(document.activeElement).toBe(box.element)
+    await box.setValue('front')
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(1)
+    await box.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('storefront-web')
+    expect(box.element.value).toBe('')
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(5)
+    wrapper.unmount()
+    expect(ctrlK()).toBe(false)
+  })
+
   describe('cloning', () => {
     function stubDialogs() {
       HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
@@ -791,8 +895,8 @@ describe('App', () => {
       const wrapper = await mountApp(new MockGitDataSource(undefined, 0))
       await wrapper.get('button[aria-label="Clone repository"]').trigger('click')
       await cloneThroughDialog(wrapper)
-      expect(statusText(wrapper)).toBe('Cloned tools')
-      expect(wrapper.get('nav').text()).toContain('C:\\dev\\tools')
+      expect(statusText(wrapper)).toBe('Cloned tools, in C:\\dev\\tools')
+      expect(wrapper.get('nav [aria-label="tools on main"]').attributes('aria-pressed')).toBe('true')
     })
 
     it('clones from the first-run screen', async () => {

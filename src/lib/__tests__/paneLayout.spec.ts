@@ -18,9 +18,10 @@ describe('clampPaneSize', () => {
 })
 
 describe('PANE_LIMITS', () => {
-  it('gives the three lists of the sidebar one minimum, which is also what Branches, beside each of the others, keeps', () => {
+  it('gives Branches and Stashes one minimum, which Branches keeps beside each of the others, and Repositories more for its box', () => {
     const { repositories, stashes } = PANE_LIMITS
-    expect(new Set([repositories.min, repositories.reserve, stashes.min, stashes.reserve]).size).toBe(1)
+    expect(new Set([repositories.reserve, stashes.min, stashes.reserve]).size).toBe(1)
+    expect(repositories.min).toBeGreaterThan(stashes.min)
   })
 })
 

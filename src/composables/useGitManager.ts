@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
+import type { GitDataSource, RepositoryOperation, RunningOperation } from '@/services/GitDataSource'
 import type {
   BlockedChanges,
   Branches,
@@ -20,7 +20,7 @@ import type {
   Repository,
   StashEntry,
   StashMode,
-  StashRef,
+  StashToResolve,
   UnfinishedOperation,
 } from '@/types/git'
 import { blockedElsewhereMessage, destinationOf, remotesToCheckOut } from '@/lib/checkout'
@@ -30,6 +30,7 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
+import { arrange, isFinding, lastOpenedId, matching, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -38,12 +39,15 @@ import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
 import { isWorkingTreeChange } from '@/lib/workingTree'
 import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
+import { type DiffModeMemory, diffModeMemory } from './diffModeMemory'
 import { type LatestLoad, latestLoad } from './latestLoad'
+import { useFolderSearchFlow } from './folderSearchFlow'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
 import { useConflictResolver } from './conflictResolver'
 import { useMergeFlow } from './mergeFlow'
 import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
+import { type RepositoryListMemory, repositoryListMemory } from './repositoryListMemory'
 import { type RowChoice, useStagingFlow } from './stagingFlow'
 import { useStashFlow } from './stashFlow'
 import { useStashReturnFlow } from './stashReturnFlow'
@@ -84,6 +88,10 @@ export interface GitManagerOptions {
   clipboard?: ClipboardLike
   /** Where half-written commit messages are kept across restarts; localStorage unless a test says otherwise. */
   commitDrafts?: CommitDrafts
+  /** What is remembered about the repository list across restarts; localStorage unless a test says otherwise. */
+  repositoryListMemory?: RepositoryListMemory
+  /** Where the diff view the user chose is kept; localStorage unless a test says otherwise. */
+  diffModeMemory?: DiffModeMemory
 }
 
 /** The part of the browser's clipboard the app uses. */
@@ -125,7 +133,7 @@ export type PendingBlockedChanges =
 /** A switch or a pull that went ahead, whose stashed changes conflict where it went, and what the source said. */
 interface LeftStashed {
   repo: Repository
-  stash: StashRef
+  toResolve: StashToResolve
   message: string
 }
 
@@ -159,7 +167,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** A stash in the sidebar is selected (identified by its commit hash), rather than a commit or uncommitted changes. */
   const selectedStashHash = ref<string | null>(null)
   const selectedFileIndex = ref(0)
-  const chosenDiffMode = ref<DiffMode>('git')
+  const listMemory = options.repositoryListMemory ?? repositoryListMemory()
+  const rememberedDiffMode = options.diffModeMemory ?? diffModeMemory()
+  const chosenDiffMode = ref<DiffMode>(rememberedDiffMode.load())
 
   // Each area loads separately when its selection changes; see latestLoad.
   const branchesLoad = latestLoad<Branches>(NO_BRANCHES)
@@ -183,7 +193,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   const loadingMoreHistory = ref(false)
 
   /** The operation running now (one at a time), or null. */
-  const runningOperation = ref<RepositoryOperation | null>(null)
+  const runningOperation = ref<RunningOperation | null>(null)
   const operationRunning = computed(() => runningOperation.value !== null)
   const pendingCheckout = ref<PendingCheckout | null>(null)
   const pendingBlockedChanges = ref<PendingBlockedChanges | null>(null)
@@ -215,7 +225,18 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   // ---- derived state ----
 
   const repository = computed<Repository | undefined>(
-    () => repositories.value.find((r) => r.id === selectedRepoId.value) ?? repositories.value[0],
+    () => repositories.value.find((r) => r.id === selectedRepoId.value),
+  )
+
+  /** The repositories in the order the list shows them. */
+  const shownRepositories = computed(() => arrange(repositories.value, listMemory.record.value))
+  /** What the user typed to find a repository; kept through a refresh, and cleared when one is added. */
+  const findText = ref('')
+  /** Those of them the text finds, where a pin lifts nothing; all of them when there is none. */
+  const foundRepositories = computed(() =>
+    isFinding(findText.value)
+      ? matching(arrange(repositories.value, { ...listMemory.record.value, pinned: [] }), findText.value)
+      : shownRepositories.value,
   )
 
   const branches = computed(() => branchesLoad.value.value)
@@ -362,7 +383,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   async function load(): Promise<void> {
     const listed = await readRepositoryList()
-    if (listed) await openFirstRepositoryOrClose()
+    // The first one added, until one has been opened: the order shown may differ, and nothing says it is wanted first.
+    if (listed) await openRepositoryOrClose(lastOpenedId(listMemory.record.value) ?? repositories.value[0]?.id)
   }
 
   /** The first read of the list, which `loading` covers. Resolves whether it succeeded. */
@@ -401,6 +423,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     staging.resetStaging()
     stashing.resetStash()
     historyLimit.value = HISTORY_LIMIT
+    const readHistory = () => {
+      // Read now, so opened: one the arrow keys only passed never gets here.
+      listMemory.opened(repo.id)
+      return source.getHistory(repo.id, historyLimit.value)
+    }
     parents.resetParentSearch()
     // A repository with uncommitted changes (or in amend mode) opens on them. They don't need the history, so they
     // are read beside it, and stay readable when it fails; a commit's files wait for it.
@@ -408,7 +435,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded, , stashesLoaded] = await Promise.all([
       start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
-      start(historyLoad, restMs, () => source.getHistory(repo.id, historyLimit.value), reportFailure('history')),
+      start(historyLoad, restMs, readHistory, reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
       start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes')),
     ])
@@ -573,7 +600,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function selectRepository(id: string): Promise<void> {
     const repo = repositories.value.find((r) => r.id === id)
     if (!repo) return
-    report.info(`Opened ${repo.name}`)
+    report.info(repositoryMessage('Opened', repo))
     await openRepository(repo)
   }
 
@@ -585,7 +612,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function moveToRepository(id: string): Promise<void> {
     const repo = repositories.value.find((r) => r.id === id)
     if (!repo || repo.problem) return
-    report.info(`Opened ${repo.name}`)
+    report.info(repositoryMessage('Opened', repo))
     await openRepository(repo, REPOSITORY_KEYS_REST_MS)
   }
 
@@ -682,6 +709,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   function setDiffMode(mode: DiffMode): void {
     if (compareOpen.value) return
     chosenDiffMode.value = mode
+    rememberedDiffMode.save(mode)
   }
 
   // ---- compare two files ----
@@ -886,7 +914,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       // The changes stashed for it may not have come back.
       if (!switched && request.options.stash) await reload()
     })
-    if (found.left) await returning.resolveAfterMove(found.left.repo, found.left.stash, found.left.message)
+    if (found.left) await returning.resolveAfterMove(found.left.repo, found.left.toResolve, found.left.message)
   }
 
   /**
@@ -932,7 +960,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * answered instead: what resolves them says it (`resolveAfterMove`), or warns that they are still stashed.
    */
   function reportMove(repo: Repository, { message, stashKept, toResolve }: OperationResult): LeftStashed | undefined {
-    if (toResolve) return { repo, stash: toResolve, message }
+    if (toResolve) return { repo, toResolve, message }
     if (stashKept) report.warn(message, about(repo))
     else report.info(message)
     return undefined
@@ -1060,7 +1088,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       }
     }
     if (found.diverged && options.canMerge !== false) await offerMergeAfterPull(found.diverged)
-    if (left) await returning.resolveAfterMove(left.repo, left.stash, left.message)
+    if (left) await returning.resolveAfterMove(left.repo, left.toResolve, left.message)
   }
 
   /**
@@ -1142,15 +1170,36 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   // ---- the repository list ----
 
-  /** Adds the repository the user picks (or explains, in the browser) and opens it. */
+  /** Adds the repository the user picks and opens it, or searches the folder they pick for repositories. */
   async function addRepository(): Promise<void> {
     await attempt(addChosenRepository)
   }
 
   async function addChosenRepository(): Promise<void> {
-    const { repository: added, message } = await source.addRepository()
+    const { repository: added, message, folderToSearch } = await source.addRepository()
     if (message) report.info(message)
     if (added) await listAndOpen(added)
+    // Not waited for: adding is over, and the search goes on in its dialog.
+    if (folderToSearch !== undefined) void adding.searchFolder(folderToSearch)
+  }
+
+  // ---- adding the repositories under a folder (see folderSearchFlow.ts) ----
+
+  const adding = useFolderSearchFlow({ source, report, runAdding, listAdded })
+
+  async function runAdding(work: (refreshed: Promise<void>) => Promise<void>): Promise<void> {
+    if (operationRunning.value) return
+    runningOperation.value = 'addRepositories'
+    try {
+      await work(refreshInFlight ?? Promise.resolve())
+    } finally {
+      runningOperation.value = null
+    }
+  }
+
+  async function listAdded(added: Repository[]): Promise<void> {
+    for (const repo of added) list(repo)
+    if (!repository.value) await openRepositoryOrClose(added[0]?.id)
   }
 
   // ---- cloning ----
@@ -1221,11 +1270,19 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** Puts a repository the source just added on the list (once) and opens it. */
   async function listAndOpen(added: Repository): Promise<void> {
-    if (!repositories.value.some((repo) => repo.id === added.id)) repositories.value.push(added)
-    await openRepository(repositories.value.find((repo) => repo.id === added.id)!)
+    list(added)
+    await openRepository(repositoryWithId(added.id)!)
   }
 
-  /** Takes a repository off the list; if it was open, opens the first one left. */
+  function list(added: Repository): void {
+    if (repositoryWithId(added.id)) return
+    repositories.value.push(added)
+    listChanges++
+    // So that it can be seen.
+    findText.value = ''
+  }
+
+  /** Takes a repository off the list; if it was open, opens another. */
   async function removeRepository(id: string): Promise<void> {
     const wasOpen = repository.value?.id === id
     const removed = await attempt(async () => {
@@ -1234,22 +1291,27 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (!removed) return
     resolving.control.forgetSaved(id)
     staging.forgetCommitDraft(id)
+    listMemory.forget(id)
     repositories.value = repositories.value.filter((repo) => repo.id !== id)
-    if (wasOpen) await openFirstRepositoryOrClose()
+    listChanges++
+    if (wasOpen) await openRepositoryOrClose()
   }
 
   function repositoryWithId(id: string): Repository | undefined {
     return repositories.value.find((repo) => repo.id === id)
   }
 
-  /** Opens the first repository on the list, or shows none when the list is empty. */
-  async function openFirstRepositoryOrClose(): Promise<void> {
-    const first = repositories.value[0]
-    if (first) await openRepository(first)
+  /** Opens the repository wanted, or the one to open in its place (`repositoryToOpen`), or shows none when the list is empty. */
+  async function openRepositoryOrClose(wantedId?: string): Promise<void> {
+    const repo = repositoryToOpen(shownRepositories.value, wantedId)
+    if (repo) await openRepository(repo)
     else closeRepository()
   }
 
   // ---- refreshing ----
+
+  /** How often a repository has been added to the list or removed from it. */
+  let listChanges = 0
 
   /** The refresh running now, if any. */
   let refreshInFlight: Promise<void> | null = null
@@ -1260,7 +1322,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * reloads, and the selected commit stays selected if it still exists. `announce` reports it
    * in the status bar (an explicit refresh); otherwise it's silent (the window regaining focus).
    * Skipped while an operation runs, since it reloads what it changed itself, and while a
-   * repository opens, since its reload would replace the opening one and lose a branch picked meanwhile.
+   * repository opens, since its reload would replace the opening one and lose a branch picked meanwhile;
+   * one that begins to open while the list is read is left to itself too.
    */
   async function refresh(options: { announce?: boolean } = {}): Promise<void> {
     if (refreshInFlight || loading.value || operationRunning.value || openingRepository()) return
@@ -1286,17 +1349,33 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   async function rereadEverything(announce: boolean): Promise<void> {
-    repositories.value = await source.listRepositories()
+    repositories.value = await listedNow()
     await refreshOpenRepository()
     if (announce && repository.value) report.info(`Refreshed ${repository.value.name}`)
+  }
+
+  /**
+   * The list, read again if a repository was added or removed meanwhile: reading a long one takes seconds, and what was
+   * read before would take the one added off the screen, or put the one removed back on it. The folder picker makes this
+   * common: closing it gives the window the focus, which starts a refresh.
+   */
+  async function listedNow(): Promise<Repository[]> {
+    for (;;) {
+      const before = listChanges
+      const listed = await source.listRepositories()
+      if (listChanges === before) return listed
+    }
   }
 
   async function refreshOpenRepository(): Promise<void> {
     const open = repositories.value.find((repo) => repo.id === selectedRepoId.value)
     if (!open) {
-      await openFirstRepositoryOrClose()
+      await openRepositoryOrClose()
       return
     }
+    // The user went to another, or one was added, while the list was read: it is being read already, and reloading it
+    // here would take its place.
+    if (openingRepository()) return
     const [, , stashesLoaded] = await Promise.all([
       branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches')),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
@@ -1703,6 +1782,22 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     pull,
     push,
     addRepository,
+    folderSearch: adding.folderSearch,
+    stopFolderSearch: adding.stopSearch,
+    toggleFound: adding.toggleFound,
+    tickAllFound: adding.tickAllFound,
+    untickAllFound: adding.untickAllFound,
+    addTickedRepositories: adding.addTicked,
+    closeFolderSearch: adding.closeFolderSearch,
+    shownRepositories,
+    foundRepositories,
+    findText,
+    repositoryView: computed(() => listMemory.record.value.view),
+    repositoryOrder: computed(() => listMemory.record.value.order),
+    pinnedRepositories: computed(() => listMemory.record.value.pinned),
+    setRepositoryView: listMemory.setView,
+    setRepositoryOrder: listMemory.setOrder,
+    togglePinnedRepository: listMemory.togglePin,
     removeRepository,
     newBranchDialogOpen,
     newBranchError,

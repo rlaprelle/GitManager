@@ -20,6 +20,8 @@ import type {
   DeletePreview,
   FileChange,
   FileDiff,
+  FolderSearchResult,
+  FoundRepository,
   HistoryPage,
   Hunk,
   IdentityCheck,
@@ -182,6 +184,31 @@ export class IpcGitDataSource implements GitDataSource {
   /** Main shows the folder picker. */
   addRepository(): Promise<AddRepositoryResult> {
     return this.git.addRepository()
+  }
+
+  /** Listens for what is found while the search runs; the answer has all of it, for events that come after it. */
+  async findRepositories(onFound: (found: FoundRepository[]) => void): Promise<FolderSearchResult> {
+    const heard = new Set<string>()
+    const stopListening = this.git.onRepositoriesFound((found) => {
+      for (const { id } of found) heard.add(id)
+      onFound(found)
+    })
+    try {
+      const { found, ...result } = await this.git.findRepositories()
+      const unheard = found.filter(({ id }) => !heard.has(id))
+      if (unheard.length > 0) onFound(unheard)
+      return result
+    } finally {
+      stopListening()
+    }
+  }
+
+  stopFinding(): Promise<void> {
+    return this.git.stopFinding()
+  }
+
+  addFoundRepositories(ids: string[]): Promise<Repository[]> {
+    return this.git.addFoundRepositories([...ids])
   }
 
   removeRepository(repoId: string): Promise<OperationResult> {

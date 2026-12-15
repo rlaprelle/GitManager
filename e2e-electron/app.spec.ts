@@ -21,8 +21,10 @@ import {
   newDataFolder,
   open,
   packageVersion,
+  relaunch,
   savedRepositoryPaths,
   sidebar,
+  startAnotherCopy,
   status,
   useDesktopApp,
   userData,
@@ -51,6 +53,35 @@ test.describe('with git installed', () => {
     await expect(window.getByRole('option', { name: /Describe the sample/ })).toBeVisible()
   })
 
+  test('started again while it runs, the new copy ends by itself and the running one hears of it', async () => {
+    // Whether the window then comes to the front is startApp.spec's: this suite never shows one.
+    await app!.evaluate(({ app: running }) => {
+      const heard = globalThis as { copiesStarted?: number }
+      heard.copiesStarted = 0
+      running.on('second-instance', () => heard.copiesStarted!++)
+    })
+    expect(await startAnotherCopy()).toBe(0)
+    expect(await app!.evaluate(() => (globalThis as { copiesStarted?: number }).copiesStarted)).toBe(1)
+    expect(app!.windows()).toHaveLength(1)
+    await expect(window.getByTestId('header-repo')).toHaveText('sample')
+  })
+
+  test('opens where and at the size it was closed', async () => {
+    const bounds = () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getBounds())
+    // Sizes that fit on CI's small screen too, where a bigger window would be made to fit.
+    await app!.evaluate(({ BrowserWindow, screen }) => {
+      const { x, y } = screen.getPrimaryDisplay().workArea
+      const [opened] = BrowserWindow.getAllWindows()
+      opened!.setBounds({ x: x + 7, y: y + 5, width: 1050, height: 690 })
+    })
+    const left = await bounds()
+    // Electron saves a move some 200 ms after the last one, and has nothing to say when it has.
+    await window.waitForTimeout(1000)
+    await relaunch()
+    await expect(window.getByTestId('header-repo')).toHaveText('sample')
+    expect(await bounds()).toEqual(left)
+  })
+
   test('offers Checkout on another branch, and Fetch, Pull and Push', async () => {
     await branchRow('feature/search').click()
     await expect(diffViewer()).toContainText('Add search')
@@ -77,7 +108,7 @@ test.describe('with git installed', () => {
   test('adds a repository chosen in the folder picker, opens it and remembers it', async () => {
     await folderPickerChooses(fixtures.detached)
     await sidebar().getByRole('button', { name: 'Add repository' }).click()
-    await expect(status()).toHaveText('Added detached')
+    await expect(status()).toHaveText(`Added detached, in ${fixtures.detached}`)
     await expect(window.getByTestId('header-repo')).toHaveText('detached')
     await expect(window.getByTestId('header-branch')).toHaveText('detached HEAD')
     expect(await savedRepositoryPaths()).toEqual([fixtures.sample, fixtures.detached])
@@ -86,7 +117,7 @@ test.describe('with git installed', () => {
   test('removes a repository from the list, and from the saved list', async () => {
     await folderPickerChooses(fixtures.detached)
     await sidebar().getByRole('button', { name: 'Add repository' }).click()
-    await expect(status()).toHaveText('Added detached')
+    await expect(status()).toHaveText(`Added detached, in ${fixtures.detached}`)
 
     await sidebar().getByRole('button', { name: 'Remove detached from the list' }).click()
     await expect(status()).toHaveText('Removed detached from the list')
