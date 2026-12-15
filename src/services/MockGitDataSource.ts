@@ -329,7 +329,7 @@ export class MockGitDataSource implements GitDataSource {
 
   async getStashes(repoId: string): Promise<StashEntry[]> {
     const repo = this.repository(repoId)
-    return (repo.stashes ?? []).map(({ hash, message, branch, date }, index) => ({ index, hash, message, branch, date }))
+    return (repo.stashes ?? []).map(listedStash)
   }
 
   async getStashFiles(repoId: string, stash: StashRef): Promise<FileChange[]> {
@@ -379,6 +379,8 @@ export class MockGitDataSource implements GitDataSource {
   async getStashConflicts(repoId: string, stash: StashRef, onto: string): Promise<ConflictFile[]> {
     const { entry, preview } = await this.plannedReturn(repoId, stash)
     if (preview.onto !== onto) throw new Error(STASH_MOVED_SINCE)
+    const refusal = stashRefusal(stash, preview)
+    if (refusal !== null) throw new Error(refusal)
     return structuredClone(entry.onReturn?.conflicts ?? [])
   }
 
@@ -451,7 +453,10 @@ export class MockGitDataSource implements GitDataSource {
     const ref = { index: 0, hash: stash.hash }
     const comesTo = sampleReturn(stash.onReturn)
     if (comesTo.unresolvable.length > 0) return { kind: 'stuck', reason: bringingBackWouldConflict(comesTo) }
-    if (comesTo.conflicts.length > 0) return { kind: 'stuck', reason: bringingBackWouldConflict(comesTo), toResolve: ref }
+    if (comesTo.conflicts.length > 0) {
+      const { entry, preview } = await this.plannedReturn(repoId, ref)
+      return { kind: 'stuck', reason: bringingBackWouldConflict(comesTo), toResolve: { stash: listedStash(entry, ref.index), preview } }
+    }
     await this.popStash(repoId, ref)
     return { kind: 'back' }
   }
@@ -847,6 +852,11 @@ export class MockGitDataSource implements GitDataSource {
 /** The samples' made-up address for a name: 'M. Okafor' → 'm.okafor@example.com'. */
 function sampleEmail(name: string): string {
   return `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@example.com`
+}
+
+/** A stash as the list shows it, at this place in the stack. */
+function listedStash({ hash, message, branch, date }: SampleStash, index: number): StashEntry {
+  return { index, hash, message, branch, date }
 }
 
 function summaryOf({ id, name, path, currentBranch, workingTree, stashes, lastFetch }: SampleRepository): Repository {

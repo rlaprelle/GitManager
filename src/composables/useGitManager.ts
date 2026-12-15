@@ -20,7 +20,7 @@ import type {
   Repository,
   StashEntry,
   StashMode,
-  StashRef,
+  StashToResolve,
   UnfinishedOperation,
 } from '@/types/git'
 import { blockedElsewhereMessage, destinationOf, remotesToCheckOut } from '@/lib/checkout'
@@ -125,7 +125,7 @@ export type PendingBlockedChanges =
 /** A switch or a pull that went ahead, whose stashed changes conflict where it went, and what the source said. */
 interface LeftStashed {
   repo: Repository
-  stash: StashRef
+  toResolve: StashToResolve
   message: string
 }
 
@@ -886,7 +886,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       // The changes stashed for it may not have come back.
       if (!switched && request.options.stash) await reload()
     })
-    if (found.left) await returning.resolveAfterMove(found.left.repo, found.left.stash, found.left.message)
+    if (found.left) await returning.resolveAfterMove(found.left.repo, found.left.toResolve, found.left.message)
   }
 
   /**
@@ -932,7 +932,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * answered instead: what resolves them says it (`resolveAfterMove`), or warns that they are still stashed.
    */
   function reportMove(repo: Repository, { message, stashKept, toResolve }: OperationResult): LeftStashed | undefined {
-    if (toResolve) return { repo, stash: toResolve, message }
+    if (toResolve) return { repo, toResolve, message }
     if (stashKept) report.warn(message, about(repo))
     else report.info(message)
     return undefined
@@ -1060,7 +1060,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       }
     }
     if (found.diverged && options.canMerge !== false) await offerMergeAfterPull(found.diverged)
-    if (left) await returning.resolveAfterMove(left.repo, left.stash, left.message)
+    if (left) await returning.resolveAfterMove(left.repo, left.toResolve, left.message)
   }
 
   /**

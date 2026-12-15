@@ -32,6 +32,7 @@ import {
   stashCreatedMessage,
   stashDroppedMessage,
   stashPoppedMessage,
+  stashRefusal,
   stashWouldConflict,
 } from '@/lib/stash'
 import type {
@@ -1081,14 +1082,17 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
     })
 
-    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve', async () => {
+    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve and its preview', async () => {
       const subject = await createSubject('conflictingEdit')
       const result = (await attempt(subject, 'carry')) as OperationResult
-      const [{ index, hash }] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      const [stash] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      // The preview that found the conflicts, so that resolving them needn't ask for it again.
+      const preview = await subject.source.previewStash(subject.repoId, { index: stash.index, hash: stash.hash })
+      expect(preview.conflicts).toEqual([subject.file])
       expect(result).toEqual({
         message: `${done(subject)}, but your changes are still in a stash: bringing them back would conflict in ${subject.file}`,
         stashKept: true,
-        toResolve: { index, hash },
+        toResolve: { stash, preview },
       })
       expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
     })
@@ -1172,6 +1176,17 @@ function describeResolvingStashRules(name: string, createSubject: (what: InTheWa
       await expect(pop(other, [mine])).rejects.toThrow(STASH_MOVED_SINCE)
       await expect(source.getStashConflicts(repoId, stash, other)).rejects.toThrow(STASH_MOVED_SINCE)
       expect(await stateOf()).toEqual(before)
+    })
+
+    it('refuses to give the versions once something stands where the stash’s changes go, in the words bringing it back uses', async () => {
+      const { source, repoId, file, stash, preview, versions } = await clashing()
+      // An edit to a file the stash changes, not staged: the files it was worked out against are the same.
+      await source.applyStash(repoId, stash, { onto: preview.onto, files: [{ path: file, text: `edited\n${versions.ours}` }] })
+      const now = await source.previewStash(repoId, stash)
+      expect(now.onto).toBe(preview.onto)
+      const refusal = stashRefusal(stash, now)
+      expect(refusal).toContain(file)
+      await expect(source.getStashConflicts(repoId, stash, preview.onto)).rejects.toThrow(refusal!)
     })
 
     it('has nothing to resolve in a stash that fits', async () => {
