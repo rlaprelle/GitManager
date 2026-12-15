@@ -9,12 +9,14 @@ import {
   ONLY_UNTRACKED_TO_STASH,
   STASH_LIST_CHANGED,
 } from '../../../../src/lib/stash'
+import type { StashEntry } from '../../../../src/types/git'
 import {
   applyStashEntry,
   autoStash,
   createStash,
   dropStashEntry,
   parseStashList,
+  previewStash,
   readStashCount,
   readStashFileDiff,
   readStashFiles,
@@ -487,13 +489,15 @@ describe('withChangesStashed', () => {
     expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({ kind: 'stuck', reason: STASH_LIST_CHANGED })
   })
 
-  it('leaves the changes stashed, and the files clean, when they would conflict where the move went, and names the stash to resolve', async () => {
+  it('leaves the changes stashed, and the files clean, when they would conflict where the move went, and names the stash to resolve and its preview', async () => {
     const folder = await edited()
     const move = () => commitInFixture(fixtures, folder, 'notes.txt', 'moved on\nline 2\nline 3\n', 'Moved on')
-    expect((await withChangesStashed(folder, 'auto', 'carry', move)).stashed).toEqual({
+    const { stashed } = await withChangesStashed(folder, 'auto', 'carry', move)
+    const [stash] = (await readStashes(folder)) as [StashEntry]
+    expect(stashed).toEqual({
       kind: 'stuck',
       reason: 'bringing them back would conflict in notes.txt',
-      toResolve: { index: 0, hash: (await readStashes(folder))[0]!.hash },
+      toResolve: { stash, preview: await previewStash(folder, stash) },
     })
     expect(await readWorkingTree(folder)).toEqual([])
     expect(await readStashCount(folder)).toBe(1)

@@ -403,5 +403,5 @@ function stillStashed(error: unknown): StashedChanges {
   if (!(error instanceof StashWouldConflict)) return { kind: 'stuck', reason: errorMessage(error) }
   const { entry, preview } = error
   const reason = bringingBackWouldConflict(preview)
-  return preview.unresolvable.length > 0 ? { kind: 'stuck', reason } : { kind: 'stuck', reason, toResolve: { index: entry.index, hash: entry.hash } }
+  return preview.unresolvable.length > 0 ? { kind: 'stuck', reason } : { kind: 'stuck', reason, toResolve: { stash: entry, preview } }
 }

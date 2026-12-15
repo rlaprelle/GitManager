@@ -1,4 +1,4 @@
-import type { OperationResult, StashEntry, StashPreview, StashRef, StashReturn, UnfinishedOperation } from '@/types/git'
+import type { OperationResult, StashEntry, StashPreview, StashRef, StashReturn, StashToResolve, UnfinishedOperation } from '@/types/git'
 import { fileList, overwriteRefusal } from './overwrite'
 import { CONFLICTS_LEFT, unfinishedReason } from './unfinished'
 
@@ -96,7 +96,7 @@ export type StashedChanges =
   /** Brought back, and their stash removed. */
   | { kind: 'back' }
   /** Not brought back, for this reason; they are all still in the stash (`toResolve`, when resolving its conflicts is all it takes). */
-  | { kind: 'stuck'; reason: string; toResolve?: StashRef }
+  | { kind: 'stuck'; reason: string; toResolve?: StashToResolve }
 
 /** The changes were to come back, and the stash is still needed. */
 export type KeptStash = Extract<StashedChanges, { kind: 'stuck' }>

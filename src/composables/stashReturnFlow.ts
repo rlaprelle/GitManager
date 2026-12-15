@@ -5,7 +5,7 @@ import { type MergeFile, carryChoices, resultText, toMergeFile } from '@/lib/mer
 import { LEFT_STASHED, NOTHING_ON_DISK, type SavedResolution, type StashSession, savedResolutionOf } from '@/lib/resolving'
 import { STASH_MOVED_SINCE, needsAnswer, stashRefName, stashRefusal } from '@/lib/stash'
 import type { GitDataSource, RepositoryOperation } from '@/services/GitDataSource'
-import type { Branches, Repository, StashEntry, StashPreview, StashRef } from '@/types/git'
+import type { Branches, Repository, StashEntry, StashPreview, StashRef, StashToResolve } from '@/types/git'
 import { type ResolverControl, pathToShow, toResolveMessage } from './conflictResolver'
 import type { ReportOptions, Reporter } from './reporter'
 
@@ -183,10 +183,11 @@ export function useStashReturnFlow(host: StashReturnHost) {
 
   /**
    * A switch or a pull went ahead (`message` says so), and the changes stashed for it conflict where it went: goes
-   * straight on to resolving them, as the user was told it would. The stash goes once they are back, as it would have
+   * straight on to resolving them, as the user was told it would, from the stash and preview the source answered with
+   * (reading the files to resolve checks that they still hold). The stash goes once they are back, as it would have
    * without conflicts. When that can't start, they are told where their changes are instead.
    */
-  async function resolveAfterMove(moved: Repository, stash: StashRef, message: string): Promise<void> {
+  async function resolveAfterMove(moved: Repository, { stash, preview }: StashToResolve, message: string): Promise<void> {
     if (!stillOpen(moved)) {
       report.warn(message, about(moved))
       return
@@ -195,14 +196,8 @@ export function useStashReturnFlow(host: StashReturnHost) {
     await host.runOperation('stash', 'Working out the conflicts…', async (repo) => {
       try {
         await host.refreshFinished()
-        const entry = await entryOf(repo, stash.hash)
-        const preview = entry && (await source.previewStash(repo.id, refOf(entry)))
-        if (!entry || !preview || !stillOpen(repo) || stashRefusal(entry, preview) !== null) {
-          report.warn(message, about(repo))
-          return
-        }
-        if (preview.conflicts.length === 0 || waitingBesides(repo, entry.hash)) found.question = () => ask(repo, entry, true, preview, message)
-        else if (!(await openResolver(repo, entry, true, preview))) report.warn(message, about(repo))
+        if (waitingBesides(repo, stash.hash)) found.question = () => ask(repo, stash, true, preview, message)
+        else if (!(await openResolver(repo, stash, true, preview))) report.warn(message, about(repo))
       } catch {
         report.warn(message, about(repo))
       }

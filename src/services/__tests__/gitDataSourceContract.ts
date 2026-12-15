@@ -1081,14 +1081,17 @@ function describeChangesInTheWayRules(name: string, createSubject: (what: InTheW
       expect(await stateOf(subject)).toMatchObject({ changes: before.changes, stashes: 0 })
     })
 
-    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve', async () => {
+    it('goes ahead and leaves the changes stashed, and no file conflicted, when they would conflict on the way back, naming the stash to resolve and its preview', async () => {
       const subject = await createSubject('conflictingEdit')
       const result = (await attempt(subject, 'carry')) as OperationResult
-      const [{ index, hash }] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      const [stash] = (await subject.source.getStashes(subject.repoId)) as [StashEntry]
+      // The preview that found the conflicts, so that resolving them needn't ask for it again.
+      const preview = await subject.source.previewStash(subject.repoId, { index: stash.index, hash: stash.hash })
+      expect(preview.conflicts).toEqual([subject.file])
       expect(result).toEqual({
         message: `${done(subject)}, but your changes are still in a stash: bringing them back would conflict in ${subject.file}`,
         stashKept: true,
-        toResolve: { index, hash },
+        toResolve: { stash, preview },
       })
       expect(await stateOf(subject)).toMatchObject({ changes: [], stashes: 1 })
     })
