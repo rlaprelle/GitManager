@@ -439,3 +439,169 @@ describe('BranchList with the keyboard', () => {
     expect(document.activeElement).toBe(rowOf(busy, 'main').element)
   })
 })
+
+describe('BranchList finding a branch', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  /** The list as App has it: the text it emits comes back as the text it narrows by. */
+  function mountFinding(selectedBranch = 'feature/stock-reservations', props: Record<string, unknown> = {}) {
+    const wrapper = mount(BranchList, {
+      props: {
+        localBranches: inventory.localBranches,
+        remoteBranches: inventory.remoteBranches,
+        remotes: ['origin'],
+        currentBranch: 'feature/stock-reservations',
+        selectedBranch,
+        onFind: (text: string) => wrapper.setProps({ findText: text }),
+        onSelect: (name: string) => wrapper.setProps({ selectedBranch: name }),
+        onMove: (name: string) => wrapper.setProps({ selectedBranch: name }),
+        ...props,
+      },
+      attachTo: document.body,
+    })
+    return wrapper
+  }
+  type Finding = ReturnType<typeof mountFinding>
+
+  const hasBox = (wrapper: Finding) => wrapper.find('input[aria-label="Find a branch"]').exists()
+  const box = (wrapper: Finding) => wrapper.get<HTMLInputElement>('input[aria-label="Find a branch"]')
+  const searchButton = (wrapper: Finding) => wrapper.get('button[aria-label="Find a branch"]')
+  const shownNames = (wrapper: Finding) => wrapper.findAll('button[aria-pressed]').map((b) => b.get('span.font-mono').text())
+  const settled = async (wrapper: Finding) => {
+    for (let tick = 0; tick < 4; tick++) await wrapper.vm.$nextTick()
+  }
+  async function press(wrapper: Finding, key: string) {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(event)
+    await settled(wrapper)
+    return event
+  }
+  async function find(wrapper: Finding, text: string) {
+    if (!hasBox(wrapper)) await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+    await box(wrapper).setValue(text)
+    await settled(wrapper)
+  }
+
+  it('has no box until its button shows it, with the keyboard in it, and hides it again, every branch back', async () => {
+    const wrapper = mountFinding()
+    expect(hasBox(wrapper)).toBe(false)
+    expect(searchButton(wrapper).attributes()).toMatchObject({
+      'aria-expanded': 'false',
+      'aria-keyshortcuts': 'Control+B',
+      title: 'Find a branch (Ctrl+B)',
+    })
+    await find(wrapper, '')
+    expect(document.activeElement).toBe(box(wrapper).element)
+    expect(searchButton(wrapper).attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('kbd').text()).toBe('Ctrl B')
+    await find(wrapper, 'stock')
+    expect(shownNames(wrapper)).toHaveLength(2)
+    await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+    expect(hasBox(wrapper)).toBe(false)
+    expect(wrapper.emitted('find')!.at(-1)).toEqual([''])
+    expect(shownNames(wrapper)).toHaveLength(7)
+  })
+
+  it('keeps the search button out of what scrolls, beside New branch', () => {
+    const wrapper = mountFinding('main', { canCreateBranch: true })
+    const scroller = wrapper.get('[role="grid"]').element.closest('.overflow-auto')!
+    expect(scroller.contains(searchButton(wrapper).element)).toBe(false)
+  })
+
+  it('shows the local and the remote branches that match, each under its heading, local first', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'stock')
+    expect(shownNames(wrapper)).toEqual(['feature/stock-reservations', 'origin/feature/stock-reservations'])
+    expect(wrapper.findAll('h3').map((h) => h.text())).toEqual(['Local', 'Remote · origin'])
+    await find(wrapper, 'release')
+    expect(wrapper.findAll('h3').map((h) => h.text())).toEqual(['Remote · origin'])
+    expect(wrapper.find('[aria-label="Local branches"]').exists()).toBe(false)
+  })
+
+  it('says in words when no branch matches', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, ' zzz ')
+    expect(wrapper.get('[data-testid="find-result"]').text()).toBe('No branches match “zzz”')
+    expect(wrapper.find('[role="grid"]').exists()).toBe(false)
+    await find(wrapper, '   ')
+    expect(wrapper.get('[data-testid="find-result"]').text()).toBe('')
+    expect(shownNames(wrapper)).toHaveLength(7)
+  })
+
+  it('selects the first match with Enter, never checking it out, and closes the box with the keyboard on its row', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'sku')
+    expect((await press(wrapper, 'Enter')).defaultPrevented).toBe(true)
+    expect(wrapper.emitted('select')).toEqual([['bugfix/sku-null-check']])
+    expect(wrapper.emitted('checkout')).toBeUndefined()
+    expect(hasBox(wrapper)).toBe(false)
+    expect(shownNames(wrapper)).toHaveLength(7)
+    expect(document.activeElement).toBe(rowOf(wrapper, 'bugfix/sku-null-check').element)
+  })
+
+  it('selects the first remote match with Enter when no local branch matches, and does nothing with no match', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'zzz')
+    await press(wrapper, 'Enter')
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(hasBox(wrapper)).toBe(true)
+    await find(wrapper, 'release')
+    await press(wrapper, 'Enter')
+    expect(wrapper.emitted('select')).toEqual([['origin/release/2.4']])
+  })
+
+  it('goes to the first match with Down, selecting it, and keeps the text', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'main')
+    await press(wrapper, 'ArrowDown')
+    expect(wrapper.emitted('move')).toEqual([['main']])
+    expect(document.activeElement).toBe(rowOf(wrapper, 'main').element)
+    expect(box(wrapper).element.value).toBe('main')
+  })
+
+  it('goes to the selected branch with Down when nothing is typed, selecting nothing', async () => {
+    const wrapper = mountFinding('main')
+    await find(wrapper, '')
+    await press(wrapper, 'ArrowDown')
+    expect(wrapper.emitted('move')).toBeUndefined()
+    expect(document.activeElement).toBe(rowOf(wrapper, 'main').element)
+  })
+
+  it('clears the text with Esc on a row, keeping the box, and closes the box with Esc in it when it is empty', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'main')
+    await press(wrapper, 'ArrowDown')
+    await press(wrapper, 'Escape')
+    expect(shownNames(wrapper)).toHaveLength(7)
+    expect(hasBox(wrapper)).toBe(true)
+    box(wrapper).element.focus()
+    await press(wrapper, 'Escape')
+    expect(hasBox(wrapper)).toBe(false)
+    expect(document.activeElement).toBe(rowOf(wrapper, 'main').element)
+  })
+
+  it('keeps one Tab stop in the list when the selected branch doesn’t match', async () => {
+    const wrapper = mountFinding('feature/stock-reservations')
+    await find(wrapper, 'main')
+    expect(wrapper.findAll('[role="grid"] button[tabindex="0"]')).toHaveLength(1)
+  })
+
+  it('shows an empty box, saying nothing, when the text is cleared from outside (another repository opened)', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'zzz')
+    await wrapper.setProps({ findText: '' })
+    expect(hasBox(wrapper)).toBe(true)
+    expect(box(wrapper).element.value).toBe('')
+    expect(wrapper.get('[data-testid="find-result"]').text()).toBe('')
+  })
+
+  it('shows the box, or selects what is typed in it, when asked to (Ctrl+B)', async () => {
+    const wrapper = mountFinding()
+    await (wrapper.vm as unknown as { openFind(): Promise<void> }).openFind()
+    expect(document.activeElement).toBe(box(wrapper).element)
+  })
+})
