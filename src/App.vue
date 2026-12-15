@@ -352,7 +352,7 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
 const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
-const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_276px))]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_312px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the

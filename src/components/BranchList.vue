@@ -229,7 +229,7 @@ const deleteCell = 'mr-1 flex flex-none'
     list of branches would otherwise take height from them, and give it back, as either boundary moves.
   -->
   <section
-    class="flex min-h-0 flex-auto flex-col border-t border-gm-line pt-3 max-[860px]:max-h-[440px] min-[860px]:min-h-[120px] min-[860px]:basis-0"
+    class="flex min-h-0 flex-auto flex-col border-t border-gm-line pt-3 max-[860px]:max-h-[440px] min-[860px]:min-h-[156px] min-[860px]:basis-0"
     @keydown.esc="onEscape"
   >
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->

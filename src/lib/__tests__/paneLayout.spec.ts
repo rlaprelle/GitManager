@@ -18,10 +18,11 @@ describe('clampPaneSize', () => {
 })
 
 describe('PANE_LIMITS', () => {
-  it('gives Branches and Stashes one minimum, which Branches keeps beside each of the others, and Repositories more for its box', () => {
+  it('keeps Branches’ one minimum beside each of the others, and gives Repositories and Branches more than Stashes for their find boxes', () => {
     const { repositories, stashes } = PANE_LIMITS
-    expect(new Set([repositories.reserve, stashes.min, stashes.reserve]).size).toBe(1)
+    expect(repositories.reserve).toBe(stashes.reserve)
     expect(repositories.min).toBeGreaterThan(stashes.min)
+    expect(stashes.reserve).toBeGreaterThan(stashes.min)
   })
 })
 

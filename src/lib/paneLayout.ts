@@ -14,10 +14,13 @@ export const NO_PANE_SIZES: Readonly<PaneSizes> = {
 
 const PANES = Object.keys(NO_PANE_SIZES) as Pane[]
 
-/** The least height of Branches and Stashes (px): in Branches its heading, Local and one whole branch, a second line included (116). */
-const SIDEBAR_LIST_MIN = 120
+/** The least height of Stashes (px): its heading and one whole stash. */
+const STASHES_MIN = 120
 
-/** And of Repositories, which also has the box to find one: its heading, the box and one whole detailed row. */
+/** Of Branches: its heading, the box to find one, Local and one whole branch, a second line included. */
+const BRANCHES_MIN = 156
+
+/** And of Repositories: its heading, the box to find one and one whole detailed row. */
 const REPOSITORIES_MIN = 156
 
 /**
@@ -26,9 +29,10 @@ const REPOSITORIES_MIN = 156
  * side (720), the diff column beside the file list (480), History's own minimum (220), Branches' own.
  */
 export const PANE_LIMITS: Readonly<Record<Pane, { min: number; reserve: number }>> = {
-  sidebar: { min: 180, reserve: 720 },
-  repositories: { min: REPOSITORIES_MIN, reserve: SIDEBAR_LIST_MIN },
-  stashes: { min: SIDEBAR_LIST_MIN, reserve: SIDEBAR_LIST_MIN },
+  // The sidebar's least width keeps Repositories' heading whole: its name and four buttons.
+  sidebar: { min: 250, reserve: 720 },
+  repositories: { min: REPOSITORIES_MIN, reserve: BRANCHES_MIN },
+  stashes: { min: STASHES_MIN, reserve: BRANCHES_MIN },
   diff: { min: 240, reserve: 220 },
   fileList: { min: 160, reserve: 480 },
 }
