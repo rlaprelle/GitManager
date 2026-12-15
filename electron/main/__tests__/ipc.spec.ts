@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
+import { sampleRepositories } from '../../../src/data/sampleRepositories'
+import { CART_DRAWER_ON_REDESIGN } from '../../../src/data/sampleWorkingTree'
 import { MockGitDataSource } from '../../../src/services/MockGitDataSource'
-import type { ConflictFile, FoundRepository, MergePreview } from '../../../src/types/git'
+import type { ConflictFile, FoundRepository, MergePreview, OperationResult } from '../../../src/types/git'
 import { IpcChannel, IpcEvent } from '../../shared/channels'
 import { type IpcRegistrar, registerIpcHandlers } from '../ipc'
 
@@ -376,6 +378,18 @@ describe('registerIpcHandlers', () => {
       ok: true,
       value: { message: 'Pushed 2 commits to origin/feature/stock-reservations' },
     })
+  })
+
+  it('answers a pull that left changes to resolve with their stash and its preview, which reach the window whole', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const storefront = repositories.find((repo) => repo.id === 'storefront')!
+    Object.assign(storefront.localBranches.find((branch) => branch.name === 'develop')!, { ahead: 0, behind: 2 })
+    storefront.pullBlockedBy = { changed: ['src/cart/CartDrawer.tsx'], onReturn: { conflicts: [CART_DRAWER_ON_REDESIGN] } }
+    const invoke = registeredHandlers(new MockGitDataSource(repositories, 0))
+    const answer = (await invoke(IpcChannel.Pull, 'storefront', 'develop', { stash: 'carry' })) as { ok: true; value: OperationResult }
+    expect(answer.value.toResolve).toMatchObject({ stash: { index: 0 }, preview: { conflicts: ['src/cart/CartDrawer.tsx'] } })
+    // Electron copies an answer this way on its way to the window: anything but plain data would be lost or refused.
+    expect(structuredClone(answer)).toEqual(answer)
   })
 
   it('previews a merge, gives its conflicts, and completes it', async () => {

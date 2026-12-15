@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleBlockedChanges, SampleRepository } from '@/data/sampleTypes'
 import { CART_DRAWER_ON_REDESIGN } from '@/data/sampleWorkingTree'
-import { NOTHING_IN_QUESTION } from '@/lib/stash'
+import { NOTHING_IN_QUESTION, STASH_MOVED_SINCE } from '@/lib/stash'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
+import { changeFromTexts } from '@/services/mockWorkingTree'
 import { type DraftStorage, mergeDrafts } from '../mergeDrafts'
 import { useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
@@ -110,9 +111,38 @@ describe('a switch that uncommitted changes are in the way of', () => {
     expect(raised(gm).filter(({ kind }) => kind !== 'notice')).toEqual([])
   })
 
+  it('opens the resolver from the stash and the preview the switch answered with, asking for neither again', async () => {
+    const source = behindDevelop()
+    const gm = await onStorefront(source)
+    await gm.checkoutBranch('feature/cart-redesign')
+    const previews = vi.spyOn(source, 'previewStash')
+    const lists = vi.spyOn(source, 'getStashes')
+    await gm.confirmBlockedChanges('carry')
+    expect(gm.mergeSession.value).toMatchObject({ kind: 'stash', pop: true, path: CART })
+    expect(previews).not.toHaveBeenCalled()
+    // Once: the reload after the switch.
+    expect(lists).toHaveBeenCalledTimes(1)
+  })
+
+  it('says where the changes are when something stands where they go by the time the resolver would open', async () => {
+    const found: { storefront?: SampleRepository } = {}
+    const source = behindDevelop(undefined, (storefront) => (found.storefront = storefront))
+    const gm = await onStorefront(source)
+    await gm.checkoutBranch('feature/cart-redesign')
+    const read = source.getStashConflicts.bind(source)
+    source.getStashConflicts = async (repoId, stash, onto) => {
+      // Edited meanwhile in an editor, not staged: what the preview was worked out against (`onto`) is the same.
+      found.storefront!.workingTree.push(changeFromTexts(CART, { head: 'cart\n', index: 'cart\n', workingTree: 'edited\n' }))
+      return read(repoId, stash, onto)
+    }
+    await gm.confirmBlockedChanges('carry')
+    expect(gm.mergeSession.value).toBeNull()
+    const message = `Switched to feature/cart-redesign, but your changes are still in a stash: bringing them back would conflict in ${CART}`
+    expect(raised(gm)).toEqual([{ kind: 'warning', message, context: 'storefront-web' }])
+  })
+
   it.each([
     ['during the switch', 'checkout'],
-    ['while they were looked at', 'previewStash'],
     ['while their files were read', 'getStashConflicts'],
   ] as const)('says where the changes are when another repository was opened %s', async (_when, method) => {
     const held = heldSource(behindDevelop())
@@ -130,8 +160,8 @@ describe('a switch that uncommitted changes are in the way of', () => {
   })
 
   it.each<[string, (source: MockGitDataSource) => void]>([
-    ['the stash can’t be read', (source) => (source.previewStash = async () => Promise.reject(new Error('locked')))],
-    ['the stash has gone', (source) => (source.getStashes = async () => [])],
+    ['the stash can’t be read', (source) => (source.getStashConflicts = async () => Promise.reject(new Error('locked')))],
+    ['the files have changed since the switch looked', (source) => (source.getStashConflicts = async () => Promise.reject(new Error(STASH_MOVED_SINCE)))],
   ])('says where the changes are when %s', async (_why, breakIt) => {
     const source = behindDevelop()
     const gm = await onStorefront(source)
@@ -213,6 +243,19 @@ describe('a pull that uncommitted changes are in the way of', () => {
     expect(gm.branches.value.local.find(({ name }) => name === 'develop')?.behind).toBe(0)
     expect(gm.mergeSession.value).toMatchObject({ kind: 'stash', pop: true, into: 'develop', path: CART })
     expect(raised(gm).filter(({ kind }) => kind !== 'notice')).toEqual([])
+  })
+
+  it('opens the resolver from the stash and the preview the pull answered with, asking for neither again', async () => {
+    const source = behindDevelop({ changed: [CART], onReturn: { conflicts: [CART_DRAWER_ON_REDESIGN] } })
+    const gm = await onStorefront(source)
+    await gm.pull()
+    const previews = vi.spyOn(source, 'previewStash')
+    const lists = vi.spyOn(source, 'getStashes')
+    await gm.confirmBlockedChanges('carry')
+    expect(gm.mergeSession.value).toMatchObject({ kind: 'stash', pop: true, path: CART })
+    expect(previews).not.toHaveBeenCalled()
+    // Once: the reload after the pull.
+    expect(lists).toHaveBeenCalledTimes(1)
   })
 
   it('says so, and where to go, when the user has opened another repository meanwhile', async () => {

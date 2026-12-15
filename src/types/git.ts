@@ -242,6 +242,16 @@ export interface StashPreview extends StashReturn {
   blockedBy: { changed: string[]; untracked: string[] }
 }
 
+/**
+ * A stash that a switch or a pull left with conflicts the user can resolve in the app, and the preview that found them,
+ * so that resolving them starts from it rather than asking again. What reads the files to resolve still checks it
+ * against the files as they are by then (`onto`).
+ */
+export interface StashToResolve {
+  stash: StashEntry
+  preview: StashPreview
+}
+
 /** The user's text for each file a stash conflicts in, and the `StashPreview.onto` it was chosen against. */
 export interface StashResolutions {
   onto: string
@@ -267,7 +277,7 @@ export interface OperationResult {
    */
   stashKept?: boolean
   /** That stash, when all that kept it there are conflicts the user can resolve in the app. */
-  toResolve?: StashRef
+  toResolve?: StashToResolve
 }
 
 /**
@@ -360,7 +370,7 @@ export interface CheckoutOptions {
  * happened yet because uncommitted changes would be overwritten; only a checkout with `stash` stashes them first.
  */
 export type CheckoutResult =
-  | { kind: 'switched'; branch: string; message: string; stashKept?: boolean; toResolve?: StashRef }
+  | { kind: 'switched'; branch: string; message: string; stashKept?: boolean; toResolve?: StashToResolve }
   | { kind: 'confirm'; commitsLeft: number }
   | ({ kind: 'blocked' } & BlockedChanges)
 

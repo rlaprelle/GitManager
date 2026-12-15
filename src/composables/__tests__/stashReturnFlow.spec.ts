@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository, SampleReturn } from '@/data/sampleTypes'
-import { STASH_MOVED_SINCE } from '@/lib/stash'
+import type { StashSession } from '@/lib/resolving'
+import { STASH_MOVED_SINCE, stashRefusal } from '@/lib/stash'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
-import type { ConflictFile, UnsurePlace } from '@/types/git'
-import { type DraftStorage, mergeDraftKey, mergeDrafts } from '../mergeDrafts'
+import { changeFromTexts } from '@/services/mockWorkingTree'
+import type { ConflictFile, StashEntry, UnsurePlace } from '@/types/git'
+import { useConflictResolver } from '../conflictResolver'
+import { type DraftStorage, type MergeDrafts, mergeDraftKey, mergeDrafts } from '../mergeDrafts'
+import { useReporter } from '../reporter'
 import { repositoryListMemory } from '../repositoryListMemory'
+import { useStashReturnFlow } from '../stashReturnFlow'
 import { useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
 
@@ -276,6 +281,20 @@ describe('a stash that conflicts', () => {
     await gm.startStashReturn()
     expect(gm.mergeSession.value).toBeNull()
     expect(gm.stashReturn.value?.problem).toBe(STASH_MOVED_SINCE)
+  })
+
+  it('shows in the dialog that something now stands where its changes go', async () => {
+    const { source, storefront } = samples(CLASH)
+    const gm = await onStorefront(source)
+    const { index, hash } = gm.stashes.value[0]!
+    await gm.popStash(gm.stashes.value[0]!)
+    // Edited in an editor meanwhile, not staged: the files the conflicts were worked out against are the same.
+    storefront.workingTree.push(changeFromTexts(INPUT, { head: 'a\n', index: 'a\n', workingTree: 'mine\n' }))
+    await gm.startStashReturn()
+    expect(gm.mergeSession.value).toBeNull()
+    const refusal = stashRefusal({ index }, await source.previewStash('storefront', { index, hash }))
+    expect(refusal).toContain(INPUT)
+    expect(gm.stashReturn.value?.problem).toBe(refusal)
   })
 
   it('opens nothing over another repository opened while its files were read', async () => {
@@ -681,5 +700,50 @@ describe('only one set of choices is kept for a repository', () => {
     deleting.gm.askDropStash(deleting.gm.stashes.value[0]!)
     await deleting.gm.confirmDropStash()
     expect(kept.has(KEY)).toBe(false)
+  })
+})
+
+describe('going straight on to resolving after a switch or a pull', () => {
+  /** The flow on its own host, whose refresh is still running when it starts: it waits for that before it looks. */
+  async function withRefreshRunning() {
+    const { source } = samples(CLASH)
+    const repositories = await source.listRepositories()
+    const open = ref(repositories.find((repo) => repo.id === 'storefront')!)
+    const other = repositories.find((repo) => repo.id === 'inventory')!
+    const { report, toasts } = useReporter()
+    const repository = computed(() => open.value)
+    const operationRunning = computed(() => false)
+    // Choices saved for another stash: resolving this one would replace them, so it asks first.
+    const older: StashSession = { kind: 'stash', stash: { hash: '9'.repeat(40), message: 'Older' }, onto: 'f00d', pop: true, into: 'develop', files: [], path: '' }
+    const drafts: MergeDrafts = { load: () => older, save: () => true, clear: () => {} }
+    const refresh = { finish: () => {} }
+    const refreshing = new Promise<void>((resolve) => (refresh.finish = resolve))
+    const flow = useStashReturnFlow({
+      source,
+      report,
+      repository,
+      branches: computed(() => ({ local: [], remote: [], remotes: [] })),
+      operationRunning,
+      runOperation: (_name, _progress, work) => work(open.value),
+      refreshFinished: () => refreshing,
+      reload: async () => {},
+      resolver: useConflictResolver({ report, repository, operationRunning, drafts }).control,
+      mayShowSaved: () => true,
+      resumeSaved: async () => {},
+    })
+    const [stash] = (await source.getStashes('storefront')) as [StashEntry]
+    const toResolve = { stash, preview: await source.previewStash('storefront', stash) }
+    return { flow, open, other, toasts, refresh, toResolve }
+  }
+
+  it('says where the changes are, about the repository they are in, when another was opened before it could look', async () => {
+    const { flow, open, other, toasts, refresh, toResolve } = await withRefreshRunning()
+    const message = 'Switched to develop, but your changes are still in a stash: bringing them back would conflict in two files'
+    const resolving = flow.resolveAfterMove(open.value, toResolve, message)
+    open.value = other
+    refresh.finish()
+    await resolving
+    expect(flow.screen.stashReturn.value).toBeNull()
+    expect(toasts.value.map(({ kind, message, context }) => ({ kind, message, context }))).toEqual([{ kind: 'warning', message, ...HERE }])
   })
 })
