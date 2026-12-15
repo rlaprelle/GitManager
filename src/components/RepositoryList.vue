@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUpdate, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUpdate, onMounted, onUpdated, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Repository } from '@/types/git'
 import { useFindBox } from '@/composables/useFindBox'
 import { useListKeys } from '@/composables/useListKeys'
@@ -40,6 +40,9 @@ const emit = defineEmits<{
   togglePin: [id: string]
   find: [text: string]
 }>()
+
+/** Names the pane by its heading, a region of its own. */
+const headingId = useId()
 
 /**
  * The rows are one Tab stop, and the arrow keys move through them. The keys can rest on a repository
@@ -166,13 +169,14 @@ const headerButton =
 <template>
   <section
     ref="pane"
+    :aria-labelledby="headingId"
     class="flex max-h-[46%] min-h-0 flex-[0_1_auto] flex-col pt-3 min-[860px]:min-h-[156px]"
     :style="{ flexBasis: heldHeight }"
     @keydown.esc="onEscape"
   >
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->
     <div class="flex flex-none items-center justify-between px-4 pb-2">
-      <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
+      <h2 :id="headingId" class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
       <div class="flex items-center gap-0.5">
         <button
           type="button"

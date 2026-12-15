@@ -209,7 +209,7 @@ test.describe('finding a repository', () => {
     await expect(box(page)).toHaveValue('dev')
 
     await box(page).fill('nothing like it')
-    await expect(sidebar(page).getByTestId('find-result')).toHaveText('No repositories match “nothing like it”')
+    await expect(sidebar(page).getByRole('region', { name: 'Repositories' }).getByTestId('find-result')).toHaveText('No repositories match “nothing like it”')
     await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
     await page.keyboard.press('Escape')
     await expect(rows(page)).toHaveCount(5)

@@ -485,6 +485,14 @@ describe('BranchList finding a branch', () => {
     await settled(wrapper)
   }
 
+  it('is a region named by its heading, so what it says about a search is found in it alone', () => {
+    const wrapper = mountFinding()
+    const section = wrapper.get('section')
+    const heading = wrapper.get(`#${section.attributes('aria-labelledby')}`)
+    expect(heading.element.tagName).toBe('H2')
+    expect(heading.text()).toBe('Branches')
+  })
+
   it('has no box until its button shows it, with the keyboard in it, and hides it again, every branch back', async () => {
     const wrapper = mountFinding()
     expect(hasBox(wrapper)).toBe(false)

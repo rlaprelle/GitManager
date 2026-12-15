@@ -215,7 +215,7 @@ test.describe('finding a branch', () => {
     await expectCommit(page, 'e5d9a72', 'Extract pricing client')
 
     await box(page).fill('no such branch')
-    await expect(sidebar(page).getByTestId('find-result')).toHaveText('No branches match “no such branch”')
+    await expect(sidebar(page).getByRole('region', { name: 'Branches' }).getByTestId('find-result')).toHaveText('No branches match “no such branch”')
     await button(page).click()
     await expect(box(page)).toHaveCount(0)
     await expect(branchRows(page)).toHaveCount(7)
@@ -252,9 +252,9 @@ test.describe('finding a branch', () => {
   test('opening another repository clears the text', async ({ page }) => {
     await button(page).click()
     await page.keyboard.type('zzz')
-    await expect(sidebar(page).getByTestId('find-result')).toHaveText('No branches match “zzz”')
+    await expect(sidebar(page).getByRole('region', { name: 'Branches' }).getByTestId('find-result')).toHaveText('No branches match “zzz”')
     await sidebar(page).getByRole('button', { name: /^pricing-api/ }).click()
     await expect(box(page)).toHaveValue('')
-    await expect(sidebar(page).getByTestId('find-result')).toHaveText('')
+    await expect(sidebar(page).getByRole('region', { name: 'Branches' }).getByTestId('find-result')).toHaveText('')
   })
 })

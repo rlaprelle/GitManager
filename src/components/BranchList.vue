@@ -161,6 +161,8 @@ const hashGivesWay = (name: string) => (name === props.currentBranch ? '@max-[22
  * sync state), so a screen reader says "main" first and finding a branch by name doesn't need its hash.
  */
 const listId = useId()
+/** Names the pane by its heading, a region of its own. */
+const headingId = useId()
 const hashId = (side: 'local' | 'remote', index: number) => `${listId}-${side}-hash-${index}`
 
 /** A branch's own button, once it is drawn, if it is shown. */
@@ -253,12 +255,13 @@ const deleteCell = 'mr-1 flex flex-none'
     list of branches would otherwise take height from them, and give it back, as either boundary moves.
   -->
   <section
+    :aria-labelledby="headingId"
     class="flex min-h-0 flex-auto flex-col border-t border-gm-line pt-3 max-[860px]:max-h-[440px] min-[860px]:min-h-[156px] min-[860px]:basis-0"
     @keydown.esc="onEscape"
   >
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->
     <div class="flex flex-none items-center justify-between px-4 pb-2">
-      <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>
+      <h2 :id="headingId" class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>
       <div class="flex items-center gap-0.5">
         <button
           ref="searchButton"

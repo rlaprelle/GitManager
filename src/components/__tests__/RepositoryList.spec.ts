@@ -336,6 +336,14 @@ describe('RepositoryList finding a repository', () => {
     await settled(wrapper)
   }
 
+  it('is a region named by its heading, so what it says about a search is found in it alone', () => {
+    const wrapper = mountFinding()
+    const section = wrapper.get('section')
+    const heading = wrapper.get(`#${section.attributes('aria-labelledby')}`)
+    expect(heading.element.tagName).toBe('H2')
+    expect(heading.text()).toBe('Repositories')
+  })
+
   it('shows what matches, with no line for the pins, and says in words when nothing does', async () => {
     const wrapper = mountFinding()
     const said = () => wrapper.get('[data-testid="find-result"]').text()
