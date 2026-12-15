@@ -196,3 +196,65 @@ test.describe('creating a branch', () => {
     await expect(status(page)).toHaveText('Ready')
   })
 })
+
+test.describe('finding a branch', () => {
+  const box = (page: Page) => sidebar(page).getByRole('textbox', { name: 'Find a branch' })
+  const button = (page: Page) => sidebar(page).getByRole('button', { name: 'Find a branch', exact: true })
+  const branchRows = (page: Page) =>
+    sidebar(page).locator('[aria-label="Local branches"] [role="row"], [aria-label="Remote branches"] [role="row"]')
+
+  test('with the mouse: the button shows the box, typing narrows Local and Remote, and a click selects', async ({ page }) => {
+    await expect(box(page)).toHaveCount(0)
+    await expect(branchRows(page)).toHaveCount(7)
+    await button(page).click()
+    await expect(box(page)).toBeFocused()
+    await page.keyboard.type('release')
+    await expect(branchRows(page)).toHaveCount(1)
+    await expect(sidebar(page).getByRole('grid', { name: 'Local branches' })).toHaveCount(0)
+    await sidebar(page).getByRole('button', { name: 'origin/release/2.4', exact: true }).click()
+    await expectCommit(page, 'e5d9a72', 'Extract pricing client')
+
+    await box(page).fill('no such branch')
+    await expect(sidebar(page).getByRole('region', { name: 'Branches' }).getByTestId('find-result')).toHaveText('No branches match “no such branch”')
+    await button(page).click()
+    await expect(box(page)).toHaveCount(0)
+    await expect(branchRows(page)).toHaveCount(7)
+  })
+
+  test('with the keyboard: Ctrl+B, a few letters and Enter select the branch without checking it out, and the box goes', async ({ page }) => {
+    await expect(branchRows(page)).toHaveCount(7)
+    await page.keyboard.press('Control+b')
+    await expect(box(page)).toBeFocused()
+    await page.keyboard.type('SKU null')
+    await expect(branchRows(page)).toHaveCount(2)
+    await page.keyboard.press('Enter')
+    await expectCommit(page, '2d6e914', 'Guard against null SKU in lookup')
+    const row = sidebar(page).getByRole('button', { name: 'bugfix/sku-null-check', exact: true })
+    await expect(row).toHaveAttribute('aria-pressed', 'true')
+    await expect(row).toBeFocused()
+    await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
+    await expect(box(page)).toHaveCount(0)
+    await expect(branchRows(page)).toHaveCount(7)
+
+    // Down goes into what it found, Esc there clears the text, and Esc in the empty box closes it.
+    await page.keyboard.press('Control+b')
+    await page.keyboard.type('main')
+    await page.keyboard.press('ArrowDown')
+    await expect(sidebar(page).getByRole('button', { name: 'main', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(branchRows(page)).toHaveCount(7)
+    await box(page).focus()
+    await page.keyboard.press('Escape')
+    await expect(box(page)).toHaveCount(0)
+    await expect(sidebar(page).getByRole('button', { name: 'main', exact: true })).toBeFocused()
+  })
+
+  test('opening another repository clears the text', async ({ page }) => {
+    await button(page).click()
+    await page.keyboard.type('zzz')
+    await expect(sidebar(page).getByRole('region', { name: 'Branches' }).getByTestId('find-result')).toHaveText('No branches match “zzz”')
+    await sidebar(page).getByRole('button', { name: /^pricing-api/ }).click()
+    await expect(box(page)).toHaveValue('')
+    await expect(sidebar(page).getByRole('region', { name: 'Branches' }).getByTestId('find-result')).toHaveText('')
+  })
+})

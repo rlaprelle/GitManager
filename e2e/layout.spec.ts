@@ -199,8 +199,8 @@ test.describe('resizing the panes', () => {
   test('the repository list, diff panel and file list resize by dragging too', async ({ page }) => {
     const repositoryList = sidebar(page).locator('section').first()
     const repositoriesBefore = await heightOf(repositoryList)
-    await drag(page, 'Resize the repository list', 0, -60)
-    expect(await heightOf(repositoryList)).toBe(repositoriesBefore - 60)
+    await drag(page, 'Resize the repository list', 0, -40)
+    expect(await heightOf(repositoryList)).toBe(repositoriesBefore - 40)
 
     expect(await heightOf(diffViewer(page))).toBe(400)
     await drag(page, 'Resize the diff panel', 0, -100)
@@ -220,8 +220,19 @@ test.describe('resizing the panes', () => {
 
     const sidebarBefore = await widthOf(sidebar(page))
     await separator(page, 'Resize the sidebar').focus()
-    await page.keyboard.press('ArrowLeft')
-    expect(await widthOf(sidebar(page))).toBe(sidebarBefore - 16)
+    await page.keyboard.press('ArrowRight')
+    expect(await widthOf(sidebar(page))).toBe(sidebarBefore + 16)
+  })
+
+  test('at the sidebar’s narrowest, each list’s heading keeps its name and every button in sight', async ({ page }) => {
+    await page.setViewportSize(SMALLEST_DESKTOP)
+    await drag(page, 'Resize the sidebar', -600, 0)
+    for (const name of ['Repositories', 'Branches']) {
+      const row = sidebar(page).getByRole('heading', { name, exact: true }).locator('..')
+      const fits = await row.evaluate((element) => element.scrollWidth <= element.clientWidth)
+      expect(fits, `${name}’s heading fits`).toBe(true)
+      for (const button of await row.getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 })
+    }
   })
 
   test('at the smallest desktop size, dragging every divider to its limit still fits the window', async ({ page }) => {
@@ -246,8 +257,12 @@ test.describe('resizing the panes', () => {
   })
 
   test.describe('the three lists of the sidebar', () => {
-    /** A heading and one whole row, with all its lines; Repositories' has the box to find one too. */
-    const MINIMUM = { repositories: 156, branches: 120, stashes: 120 }
+    /** A heading and one whole row, with all its lines; Repositories' and Branches' have room for their find boxes too. */
+    const MINIMUM = { repositories: 156, branches: 156, stashes: 120 }
+    const showFindBoxes = async (page: Page) => {
+      for (const name of ['Find a repository', 'Find a branch']) await sidebar(page).getByRole('button', { name, exact: true }).click()
+      await expect(sidebar(page).getByRole('textbox')).toHaveCount(2)
+    }
     const pane = (page: Page, name: 'Repositories' | 'Branches' | 'Stashes') =>
       sidebar(page).locator('section').filter({ has: page.getByRole('heading', { name: new RegExp(`^${name}`) }) })
     const heights = async (page: Page) => ({
@@ -338,6 +353,7 @@ test.describe('resizing the panes', () => {
         await drag(page, 'Resize the stashes', 0, -900)
         expect((await heights(page)).branches).toBe(MINIMUM.branches)
         expect((await heights(page)).repositories).toBe(MINIMUM.repositories)
+        await showFindBoxes(page)
         const firstRow = (name: 'Repositories' | 'Branches') => pane(page, name).getByRole('row').first()
         const scroller = (name: 'Repositories' | 'Branches') => pane(page, name).locator('.overflow-auto')
         for (const name of ['Repositories', 'Branches'] as const) {
@@ -348,8 +364,9 @@ test.describe('resizing the panes', () => {
       })
     }
 
-    test('a branch with a second line fits whole in Branches at its minimum', async ({ page }) => {
+    test('a branch with a second line fits whole in Branches at its minimum, with its find box shown', async ({ page }) => {
       await drag(page, 'Resize the repository list', 0, 900)
+      await showFindBoxes(page)
       const scroller = pane(page, 'Branches').locator('.overflow-auto')
       // No sample has such a branch first, so its line is put on the first one here: the row is as tall as one that has it.
       const row = pane(page, 'Branches').getByRole('row').first()

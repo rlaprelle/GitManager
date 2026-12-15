@@ -18,10 +18,11 @@ describe('clampPaneSize', () => {
 })
 
 describe('PANE_LIMITS', () => {
-  it('gives Branches and Stashes one minimum, which Branches keeps beside each of the others, and Repositories more for its box', () => {
+  it('keeps Branches’ one minimum beside each of the others, and gives Repositories and Branches more than Stashes for their find boxes', () => {
     const { repositories, stashes } = PANE_LIMITS
-    expect(new Set([repositories.reserve, stashes.min, stashes.reserve]).size).toBe(1)
+    expect(repositories.reserve).toBe(stashes.reserve)
     expect(repositories.min).toBeGreaterThan(stashes.min)
+    expect(stashes.reserve).toBeGreaterThan(stashes.min)
   })
 })
 
@@ -68,9 +69,17 @@ describe('parsePaneSizes', () => {
     )
   })
 
+  it('widens a size saved below its pane’s minimum, which may have been raised since', () => {
+    expect(parsePaneSizes('{"sidebar":200,"repositories":100}')).toEqual({
+      ...NO_PANE_SIZES,
+      sidebar: PANE_LIMITS.sidebar.min,
+      repositories: PANE_LIMITS.repositories.min,
+    })
+  })
+
   it('round-trips through serializePaneSizes, which leaves out unsized panes', () => {
-    const sizes = { ...NO_PANE_SIZES, repositories: 150, stashes: 180, fileList: 260 }
-    expect(serializePaneSizes(sizes)).toBe('{"repositories":150,"stashes":180,"fileList":260}')
+    const sizes = { ...NO_PANE_SIZES, repositories: 160, stashes: 180, fileList: 260 }
+    expect(serializePaneSizes(sizes)).toBe('{"repositories":160,"stashes":180,"fileList":260}')
     expect(parsePaneSizes(serializePaneSizes(sizes))).toEqual(sizes)
   })
 })

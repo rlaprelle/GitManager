@@ -86,6 +86,12 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Opened pricing-api, in C:\\dev\\pricing-api')
     })
 
+    it('clears what was typed to find a branch when another repository opens', async () => {
+      gm.branchFindText.value = 'stock'
+      await gm.selectRepository('pricing')
+      expect(gm.branchFindText.value).toBe('')
+    })
+
     it('says nothing in the header for a branch that is level with origin’s branch of its name', async () => {
       await gm.selectRepository('pricing')
       expect(gm.headerSync.value).toBeNull()
