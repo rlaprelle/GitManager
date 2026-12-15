@@ -346,8 +346,8 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
  *
- * Branches and Stashes have a minimum of 120px and Repositories, with its box, one of 156px (each list's own classes
- * say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
+ * Stashes has a minimum of 120px, and Repositories and Branches, with their find boxes, one of 156px (each list's own
+ * classes say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
  * it alone. Where all three still can't have what they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'

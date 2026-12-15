@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
 import type { LocalBranch, TrackedBranch } from '@/types/git'
@@ -597,13 +597,61 @@ describe('BranchList finding a branch', () => {
     expect(wrapper.emitted('find')!.filter(([text]) => text === '')).toHaveLength(1)
   })
 
-  it('leaves the keyboard where it is when the box closes with no branch selected', async () => {
+  it('with no branch selected (a detached HEAD), Down and Esc go to the first branch, or to the search button when there is none', async () => {
     const wrapper = mountFinding()
     await wrapper.setProps({ selectedBranch: null })
     await find(wrapper, '')
+    await press(wrapper, 'ArrowDown')
+    expect(document.activeElement).toBe(rowOf(wrapper, 'feature/stock-reservations').element)
+    box(wrapper).element.focus()
     await press(wrapper, 'Escape')
     expect(hasBox(wrapper)).toBe(false)
-    expect(wrapper.element.contains(document.activeElement)).toBe(false)
+    expect(document.activeElement).toBe(rowOf(wrapper, 'feature/stock-reservations').element)
+
+    await wrapper.setProps({ localBranches: [], remoteBranches: [] })
+    await find(wrapper, '')
+    await press(wrapper, 'Escape')
+    expect(document.activeElement).toBe(searchButton(wrapper).element)
+  })
+
+  it('keeps the keyboard on the search button that hid the box', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'main')
+    ;(searchButton(wrapper).element as HTMLElement).focus()
+    await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+    expect(document.activeElement).toBe(searchButton(wrapper).element)
+  })
+
+  it('focuses only the branch Enter selected, never the one selected before', async () => {
+    const wrapper = mountFinding('main')
+    const focused: string[] = []
+    wrapper.element.addEventListener('focusin', (event: Event) => focused.push((event.target as HTMLElement).textContent ?? ''))
+    await find(wrapper, 'sku')
+    focused.length = 0
+    await press(wrapper, 'Enter')
+    expect(focused).toHaveLength(1)
+    expect(focused[0]).toContain('bugfix/sku-null-check')
+  })
+
+  it('shows its box with the text still typed when it is drawn again (after the merge screen), never a hidden box narrowing it', () => {
+    const wrapper = mountFinding('main', { findText: 'sku' })
+    expect(box(wrapper).element.value).toBe('sku')
+    expect(searchButton(wrapper).attributes('aria-expanded')).toBe('true')
+  })
+
+  it('starts at its first match as it narrows, and shows the selected branch again once the text is gone', async () => {
+    const wrapper = mountFinding('origin/release/2.4')
+    const scroller = wrapper.get('.overflow-auto').element
+    scroller.scrollTop = 40
+    await find(wrapper, 'o')
+    expect(scroller.scrollTop).toBe(0)
+    const shown = vi.fn()
+    Element.prototype.scrollIntoView = shown
+    await find(wrapper, '')
+    expect(shown).toHaveBeenCalled()
+    expect(shown.mock.contexts.at(-1)).toBe(rowOf(wrapper, 'origin/release/2.4').element)
+    delete (Element.prototype as Partial<Element>).scrollIntoView
   })
 
   it('keeps one Tab stop in the list when the selected branch doesn’t match', async () => {

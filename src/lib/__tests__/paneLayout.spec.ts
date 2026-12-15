@@ -69,9 +69,17 @@ describe('parsePaneSizes', () => {
     )
   })
 
+  it('widens a size saved below its pane’s minimum, which may have been raised since', () => {
+    expect(parsePaneSizes('{"sidebar":200,"repositories":100}')).toEqual({
+      ...NO_PANE_SIZES,
+      sidebar: PANE_LIMITS.sidebar.min,
+      repositories: PANE_LIMITS.repositories.min,
+    })
+  })
+
   it('round-trips through serializePaneSizes, which leaves out unsized panes', () => {
-    const sizes = { ...NO_PANE_SIZES, repositories: 150, stashes: 180, fileList: 260 }
-    expect(serializePaneSizes(sizes)).toBe('{"repositories":150,"stashes":180,"fileList":260}')
+    const sizes = { ...NO_PANE_SIZES, repositories: 160, stashes: 180, fileList: 260 }
+    expect(serializePaneSizes(sizes)).toBe('{"repositories":160,"stashes":180,"fileList":260}')
     expect(parsePaneSizes(serializePaneSizes(sizes))).toEqual(sizes)
   })
 })

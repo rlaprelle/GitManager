@@ -367,6 +367,20 @@ describe('RepositoryList finding a repository', () => {
     expect(names(wrapper)).toHaveLength(5)
   })
 
+  it('shows its box with the text still typed when it is drawn again (after the merge screen), never a hidden box narrowing it', () => {
+    const wrapper = mount(RepositoryList, { props: { repositories: matching(listed, 'front'), selectedId: 'inventory', findText: 'front' } })
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]').element.value).toBe('front')
+  })
+
+  it('keeps the keyboard on the search button that hid the box', async () => {
+    const wrapper = mountFinding()
+    await find(wrapper, 'front')
+    ;(searchButton(wrapper).element as HTMLElement).focus()
+    await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+    expect(document.activeElement).toBe(searchButton(wrapper).element)
+  })
+
   it('shows the box, or selects what is typed in it, when asked to (Ctrl+K)', async () => {
     const wrapper = mountFinding()
     await (wrapper.vm as unknown as { openFind(): Promise<void> }).openFind()

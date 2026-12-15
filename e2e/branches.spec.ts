@@ -251,7 +251,8 @@ test.describe('finding a branch', () => {
 
   test('opening another repository clears the text', async ({ page }) => {
     await button(page).click()
-    await page.keyboard.type('stock')
+    await page.keyboard.type('zzz')
+    await expect(sidebar(page).getByTestId('find-result')).toHaveText('No branches match “zzz”')
     await sidebar(page).getByRole('button', { name: /^pricing-api/ }).click()
     await expect(box(page)).toHaveValue('')
     await expect(sidebar(page).getByTestId('find-result')).toHaveText('')

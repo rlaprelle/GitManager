@@ -73,8 +73,14 @@ const {
   open: openFind,
   close: closeFind,
   toggle: toggleFind,
-} = useFindBox({ clear: () => emit('find', ''), afterClose: () => void focusRow(props.selectedId) })
+} = useFindBox({ clear: () => emit('find', ''), startsShown: props.findText !== '' })
 defineExpose({ openFind })
+
+/** Esc in the empty box: the box goes, and the keyboard to the open repository. */
+function closeToList(): void {
+  closeFind()
+  void focusRow(props.selectedId)
+}
 
 /**
  * The pane's height while something is being found: the one it had before, so that Branches doesn't move up and down as
@@ -206,7 +212,7 @@ const headerButton =
       @find="$emit('find', $event)"
       @enter="openFirstMatch"
       @down="goToMatches"
-      @close="closeFind"
+      @close="closeToList"
     />
 
     <div ref="scroller" class="min-h-0 flex-auto overflow-auto px-2 pb-2">

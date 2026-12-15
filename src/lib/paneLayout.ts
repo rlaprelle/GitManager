@@ -76,7 +76,8 @@ export function parsePaneSizes(text: string | null): PaneSizes {
   const sizes: PaneSizes = { ...NO_PANE_SIZES }
   for (const pane of PANES) {
     const value = saved[pane]
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) sizes[pane] = Math.round(value)
+    // A minimum may have been raised since the size was saved (the sidebar's was, to fit four buttons in a heading).
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) sizes[pane] = Math.max(PANE_LIMITS[pane].min, Math.round(value))
   }
   return sizes
 }

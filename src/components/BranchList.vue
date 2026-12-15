@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, useId } from 'vue'
+import { computed, nextTick, useId, useTemplateRef, watch } from 'vue'
 import type { ListedBranch, LocalBranch, RemoteBranch } from '@/types/git'
 import { useFindBox } from '@/composables/useFindBox'
 import { useListKeys } from '@/composables/useListKeys'
@@ -164,12 +164,12 @@ const listId = useId()
 const hashId = (side: 'local' | 'remote', index: number) => `${listId}-${side}-hash-${index}`
 
 /** A branch's own button, once it is drawn, if it is shown. */
-function buttonOf(name: string | null | undefined): HTMLButtonElement | null | undefined {
+function buttonOf(name: string | undefined): HTMLButtonElement | null | undefined {
   const rows = scroller.value?.querySelectorAll('[data-list-row]')
-  return rows?.[rowNames.value.indexOf(name ?? '')]?.querySelector('button')
+  return rows?.[rowNames.value.findIndex((shown) => shown === name)]?.querySelector('button')
 }
 
-async function focusBranch(name: string | null | undefined): Promise<void> {
+async function focusBranch(name: string | undefined): Promise<void> {
   await nextTick()
   const button = buttonOf(name)
   button?.scrollIntoView?.({ block: 'nearest' })
@@ -183,8 +183,32 @@ const {
   open: openFind,
   close: closeFind,
   toggle: toggleFind,
-} = useFindBox({ clear: () => emit('find', ''), afterClose: () => void focusBranch(props.selectedBranch) })
+} = useFindBox({ clear: () => emit('find', ''), startsShown: props.findText !== '' })
 defineExpose({ openFind })
+
+/** The branch the keys start from: the selected one, or the first shown (a detached HEAD selects none). */
+const startingBranch = () => props.selectedBranch ?? rowNames.value[0]
+
+const searchButton = useTemplateRef<HTMLButtonElement>('searchButton')
+
+/** Esc in the empty box: the box goes, and the keyboard to the list, or to the search button when it has no branch. */
+async function closeToList(): Promise<void> {
+  closeFind()
+  const name = startingBranch()
+  if (name === undefined) searchButton.value?.focus()
+  else await focusBranch(name)
+}
+
+// What is found starts at its first match, the one Enter selects; with the text gone, the selected branch is shown again.
+// After the rows are drawn ('post'), and only while the list is: there is always a scroller then.
+watch(
+  () => props.findText,
+  () => {
+    if (finding.value) scroller.value!.scrollTop = 0
+    else buttonOf(startingBranch())?.scrollIntoView?.({ block: 'nearest' })
+  },
+  { flush: 'post' },
+)
 
 /** Enter in the box: selects the first match (never checks it out), and shows it among all the others again, the box gone. */
 function selectFirstMatch(): void {
@@ -199,7 +223,7 @@ function selectFirstMatch(): void {
 function goToMatches(): void {
   const [first] = rowNames.value
   if (finding.value && first !== undefined && first !== props.selectedBranch) emit('move', first)
-  void focusBranch(finding.value ? first : props.selectedBranch)
+  void focusBranch(finding.value ? first : startingBranch())
 }
 
 /** Esc on a row clears the text, showing every branch again; in the box, the box has its own say. */
@@ -237,6 +261,7 @@ const deleteCell = 'mr-1 flex flex-none'
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Branches</h2>
       <div class="flex items-center gap-0.5">
         <button
+          ref="searchButton"
           type="button"
           aria-label="Find a branch"
           aria-keyshortcuts="Control+B"
@@ -271,7 +296,7 @@ const deleteCell = 'mr-1 flex flex-none'
       @find="$emit('find', $event)"
       @enter="selectFirstMatch"
       @down="goToMatches"
-      @close="closeFind"
+      @close="closeToList"
     />
 
     <!--

@@ -6,11 +6,13 @@ export interface FindBoxHandle {
 }
 
 /**
- * Whether a list's find box is on screen. It starts hidden, and hiding it always clears its text first, so a hidden box
- * never leaves its list narrowed. `afterClose` says where the keyboard goes once it has gone.
+ * Whether a list's find box is on screen. It starts hidden, and hiding it always clears its text, so a hidden box never
+ * leaves its list narrowed. A list drawn again while text is still typed (it was off screen while the merge screen had
+ * its place) starts with the box shown instead, for the same reason. Where the keyboard goes as the box hides is for
+ * whoever hid it: the button that hid it keeps it.
  */
-export function useFindBox(options: { clear: () => void; afterClose: () => void }) {
-  const shown = ref(false)
+export function useFindBox(options: { clear: () => void; startsShown?: boolean }) {
+  const shown = ref(options.startsShown ?? false)
   /** The box itself, once it is drawn: bound with `ref` on the list's `FindBox`. */
   const box = ref<FindBoxHandle | null>(null)
 
@@ -24,7 +26,6 @@ export function useFindBox(options: { clear: () => void; afterClose: () => void 
   function close(): void {
     options.clear()
     shown.value = false
-    options.afterClose()
   }
 
   async function toggle(): Promise<void> {

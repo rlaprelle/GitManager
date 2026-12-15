@@ -3,7 +3,7 @@ import { useFindBox } from '../useFindBox'
 
 function findBox() {
   const calls: string[] = []
-  const box = useFindBox({ clear: () => calls.push('clear'), afterClose: () => calls.push('afterClose') })
+  const box = useFindBox({ clear: () => calls.push('clear') })
   const focus = vi.fn()
   box.box.value = { focus }
   return { ...box, calls, focus }
@@ -22,12 +22,17 @@ describe('useFindBox', () => {
     expect(focus).toHaveBeenCalledTimes(2)
   })
 
-  it('clears the text before hiding, then says it has closed', async () => {
+  it('clears the text as it hides, leaving the keyboard to whoever closed it', async () => {
     const { shown, open, close, calls } = findBox()
     await open()
     close()
     expect(shown.value).toBe(false)
-    expect(calls).toEqual(['clear', 'afterClose'])
+    expect(calls).toEqual(['clear'])
+  })
+
+  it('starts shown when asked, for a list drawn again with text still typed', () => {
+    const { shown } = useFindBox({ clear: () => {}, startsShown: true })
+    expect(shown.value).toBe(true)
   })
 
   it('opens and closes in turn', async () => {
@@ -36,6 +41,6 @@ describe('useFindBox', () => {
     expect(shown.value).toBe(true)
     await toggle()
     expect(shown.value).toBe(false)
-    expect(calls).toEqual(['clear', 'afterClose'])
+    expect(calls).toEqual(['clear'])
   })
 })
