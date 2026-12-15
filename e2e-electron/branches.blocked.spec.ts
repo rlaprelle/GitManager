@@ -8,7 +8,16 @@ import { branchRow, fixtures, launch, sidebar, status, useDesktopApp, window } f
 
 useDesktopApp()
 
+// A checkout or pull that finds changes in the way (it previews whether they could come back before it asks), stashing
+// and then switching or pulling, bringing a stash back, and stashing for a merge each run up to 45 git processes one
+// after another, about 0.1 s each on Windows, then re-read the repository: 2.5 to 4 s on the suite's 4 workers, and
+// past Playwright's default 5 s under load. The first wait after such a step gets this much instead.
+const SLOW_GIT_STEP = { timeout: 15_000 }
+
 test.describe('switching branches, pulling, and merging with uncommitted changes in the way', () => {
+  // A test here takes 4 to 25 s alone and up to 50 s beside another suite: the first runs four such steps after launch.
+  test.describe.configure({ timeout: 90_000 })
+
   test('never leaves a conflicted file: changes that conflict stay stashed until they are resolved, and others are brought back', async () => {
     const repo = await createScratchRepository(fixtures, 'e2e-blocked-checkout')
     await commitInFixture(fixtures, repo, 'shared.txt', 'line 1\nbase\nline 3\nline 4\nline 5\n', 'Base')
@@ -23,7 +32,7 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await branchRow('other').click()
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     const dialog = window.getByRole('dialog', { name: 'Stash changes before switching to other?' })
-    await expect(dialog).toBeVisible()
+    await expect(dialog).toBeVisible(SLOW_GIT_STEP)
     await expect(dialog.getByTestId('blocked-return')).toContainText('would conflict in shared.txt')
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()
@@ -34,7 +43,7 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     await dialog.getByTestId('blocked-stash-keep').click()
     await expect(dialog).toBeHidden()
-    await expect(window.getByTestId('header-branch')).toHaveText('other')
+    await expect(window.getByTestId('header-branch')).toHaveText('other', SLOW_GIT_STEP)
     await expect(status()).toHaveText('Switched to other; your changes were left in a stash')
     await expect(sidebar().getByRole('listbox', { name: 'Stashes' }).getByTestId('stash-row')).toHaveCount(1)
     await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
@@ -50,12 +59,12 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     await dialog.getByRole('button', { name: 'Stash, switch, and resolve' }).click()
     const resolver = window.getByTestId('merge-resolver')
-    await expect(resolver).toBeVisible()
+    await expect(resolver).toBeVisible(SLOW_GIT_STEP)
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe(onOther)
     expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe('')
     await resolver.getByRole('button', { name: 'Bring in theirs for conflict 1' }).click()
     await window.getByRole('button', { name: 'Pop stash', exact: true }).click()
-    await expect(resolver).toBeHidden()
+    await expect(resolver).toBeHidden(SLOW_GIT_STEP)
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe('line 1\nlocal wip\nline 3\nline 4\nline 5\n')
     expect(await gitInFixture(fixtures, repo, 'stash', 'list')).toBe('')
     await expect(window.getByTestId('unfinished-operation')).toHaveCount(0)
@@ -67,7 +76,7 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     const backDialog = window.getByRole('dialog', { name: 'Stash changes before switching to main?' })
     await backDialog.getByTestId('blocked-stash-carry').click()
     await expect(backDialog).toBeHidden()
-    await expect(window.getByTestId('header-branch')).toHaveText('main')
+    await expect(window.getByTestId('header-branch')).toHaveText('main', SLOW_GIT_STEP)
     await expect(status()).toHaveText('Switched to main and brought your stashed changes back')
     expect((await readFile(join(repo, 'shared.txt'), 'utf8')).replaceAll('\r\n', '\n')).toBe(
       'line 1\nbase\nline 3\nline 4\nedited on other\n',
@@ -89,11 +98,11 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     const dialog = window.getByRole('dialog', { name: 'Stash changes before pulling main?' })
     await dialog.getByRole('button', { name: 'Stash, pull, and resolve' }).click()
     const resolver = window.getByTestId('merge-resolver')
-    await expect(resolver).toBeVisible()
+    await expect(resolver).toBeVisible(SLOW_GIT_STEP)
     expect((await readFile(join(repo, 'README.md'), 'utf8')).trim()).toBe('# Theirs')
     await resolver.getByRole('button', { name: 'Bring in theirs for conflict 1' }).click()
     await window.getByRole('button', { name: 'Pop stash', exact: true }).click()
-    await expect(resolver).toBeHidden()
+    await expect(resolver).toBeHidden(SLOW_GIT_STEP)
     expect((await readFile(join(repo, 'README.md'), 'utf8')).trim()).toBe('# Mine')
     expect(await gitInFixture(fixtures, repo, 'status', '--porcelain')).toBe(' M README.md\n')
     expect(await gitInFixture(fixtures, repo, 'stash', 'list')).toBe('')
@@ -114,12 +123,12 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await branchRow('other').click()
     await sidebar().getByRole('button', { name: 'Checkout', exact: true }).click()
     const dialog = window.getByRole('dialog', { name: 'Stash changes before switching to other?' })
-    await expect(dialog.getByTestId('blocked-files')).toContainText(['notes.txt', 'draft.txt'])
+    await expect(dialog.getByTestId('blocked-files')).toContainText(['notes.txt', 'draft.txt'], SLOW_GIT_STEP)
     await expect(dialog).not.toContainText('can come back')
     await expect(dialog.getByTestId('blocked-stash-carry')).toHaveCount(0)
     await dialog.getByRole('button', { name: 'Stash and switch' }).click()
     await expect(dialog).toBeHidden()
-    await expect(status()).toHaveText('Switched to other; your changes were left in a stash')
+    await expect(status()).toHaveText('Switched to other; your changes were left in a stash', SLOW_GIT_STEP)
     expect(await readFile(join(repo, 'draft.txt'), 'utf8')).toBe('theirs\n')
     expect(await gitInFixture(fixtures, repo, 'show', 'stash@{0}^3:draft.txt')).toBe('mine\n')
   })
@@ -150,11 +159,11 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await launch([{ id: 'pull-blocked', path: repo }])
     await window.getByRole('banner').getByRole('button', { name: 'Pull' }).click()
     const pullDialog = window.getByRole('dialog', { name: 'Stash changes before pulling main?' })
-    await expect(pullDialog).toBeVisible()
+    await expect(pullDialog).toBeVisible(SLOW_GIT_STEP)
     await expect(pullDialog).toContainText('notes.txt')
     await pullDialog.getByTestId('blocked-stash-carry').click()
     await expect(pullDialog).toBeHidden()
-    await expect(status()).toHaveText('Pulled 1 commit from origin/main and brought your stashed changes back')
+    await expect(status()).toHaveText('Pulled 1 commit from origin/main and brought your stashed changes back', SLOW_GIT_STEP)
     const afterPull = await readFile(join(repo, 'notes.txt'), 'utf8')
     expect(afterPull).toContain('upstream 1')
     expect(afterPull).toContain('local 5')
@@ -166,7 +175,7 @@ test.describe('switching branches, pulling, and merging with uncommitted changes
     await mergeDialog.getByLabel('Branch to merge').selectOption('feature/merge-check')
     await expect(mergeDialog.getByRole('alert')).toContainText('merge-file.txt')
     await mergeDialog.getByTestId('merge-stash').click()
-    await expect(mergeDialog.getByRole('alert')).toHaveCount(0)
+    await expect(mergeDialog.getByRole('alert')).toHaveCount(0, SLOW_GIT_STEP)
     await expect(mergeDialog.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled()
   })
 })
