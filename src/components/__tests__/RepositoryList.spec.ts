@@ -313,6 +313,12 @@ describe('RepositoryList finding a repository', () => {
   type Finding = ReturnType<typeof mountFinding>
 
   const box = (wrapper: Finding) => wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]')
+  const hasBox = (wrapper: Finding) => wrapper.find('input[aria-label="Find a repository"]').exists()
+  const searchButton = (wrapper: Finding) => wrapper.get('button[aria-label="Find a repository"]')
+  async function openBox(wrapper: Finding) {
+    if (!hasBox(wrapper)) await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+  }
   const names = (wrapper: Finding) => rows(wrapper).map((row) => row.attributes('aria-label')!.split(' ')[0])
   const settled = async (wrapper: Finding) => {
     for (let tick = 0; tick < 4; tick++) await wrapper.vm.$nextTick()
@@ -324,6 +330,7 @@ describe('RepositoryList finding a repository', () => {
     return event
   }
   async function find(wrapper: Finding, text: string) {
+    await openBox(wrapper)
     box(wrapper).element.focus()
     await box(wrapper).setValue(text)
     await settled(wrapper)
@@ -342,12 +349,41 @@ describe('RepositoryList finding a repository', () => {
     expect(wrapper.get('[data-testid="find-result"]').attributes('role')).toBe('status')
   })
 
-  it('opens the first match with Enter, clears the box, and puts the keyboard on its row', async () => {
+  it('has no box until its button shows it, with the keyboard in it, and hides it again, clearing the text', async () => {
+    const wrapper = mountFinding()
+    expect(hasBox(wrapper)).toBe(false)
+    expect(searchButton(wrapper).attributes()).toMatchObject({
+      'aria-expanded': 'false',
+      'aria-keyshortcuts': 'Control+K',
+      title: 'Find a repository (Ctrl+K)',
+    })
+    await find(wrapper, 'front')
+    expect(searchButton(wrapper).attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(box(wrapper).element)
+    await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+    expect(hasBox(wrapper)).toBe(false)
+    expect(wrapper.emitted('find')!.at(-1)).toEqual([''])
+    expect(names(wrapper)).toHaveLength(5)
+  })
+
+  it('shows the box, or selects what is typed in it, when asked to (Ctrl+K)', async () => {
+    const wrapper = mountFinding()
+    await (wrapper.vm as unknown as { openFind(): Promise<void> }).openFind()
+    expect(document.activeElement).toBe(box(wrapper).element)
+    await find(wrapper, 'front')
+    box(wrapper).element.setSelectionRange(5, 5)
+    await (wrapper.vm as unknown as { openFind(): Promise<void> }).openFind()
+    expect([box(wrapper).element.selectionStart, box(wrapper).element.selectionEnd]).toEqual([0, 5])
+  })
+
+  it('opens the first match with Enter, closes the box, and puts the keyboard on its row', async () => {
     const wrapper = mountFinding()
     await find(wrapper, 'front')
     expect((await press(wrapper, 'Enter')).defaultPrevented).toBe(true)
     expect(wrapper.emitted('select')).toEqual([['storefront']])
-    expect(box(wrapper).element.value).toBe('')
+    expect(wrapper.emitted('find')!.at(-1)).toEqual([''])
+    expect(hasBox(wrapper)).toBe(false)
     expect(names(wrapper)).toHaveLength(5)
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
   })
@@ -389,6 +425,7 @@ describe('RepositoryList finding a repository', () => {
 
   it('goes to the open repository with Down when nothing is typed, opening nothing', async () => {
     const wrapper = mountFinding('storefront')
+    await openBox(wrapper)
     box(wrapper).element.focus()
     await press(wrapper, 'ArrowDown')
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
@@ -397,12 +434,13 @@ describe('RepositoryList finding a repository', () => {
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
   })
 
-  it('clears the text with Esc in the box or on a row, and goes to the open repository with a second one from the box', async () => {
+  it('clears the text with Esc in the box or on a row, and closes the box with a second one from the box', async () => {
     const wrapper = mountFinding('storefront')
     await find(wrapper, 'front')
     await press(wrapper, 'ArrowDown')
     await press(wrapper, 'Escape')
     expect(names(wrapper)).toHaveLength(5)
+    expect(hasBox(wrapper)).toBe(true)
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
     // On a row with nothing typed, Esc has nothing to do.
     await press(wrapper, 'Escape')
@@ -412,11 +450,13 @@ describe('RepositoryList finding a repository', () => {
     await press(wrapper, 'Escape')
     expect(document.activeElement).toBe(box(wrapper).element)
     await press(wrapper, 'Escape')
+    expect(hasBox(wrapper)).toBe(false)
     expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
   })
 
   it('has a button that clears the text in place of the shortcut’s name, and leaves the keyboard in the box', async () => {
     const wrapper = mountFinding()
+    await openBox(wrapper)
     expect(wrapper.get('kbd').text()).toBe('Ctrl K')
     await find(wrapper, 'api')
     expect(wrapper.find('kbd').exists()).toBe(false)

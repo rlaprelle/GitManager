@@ -373,7 +373,7 @@ function findOnCtrlK(event: KeyboardEvent): void {
   if (event.key.toLowerCase() !== 'k' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
   if (!repositoryList.value || document.querySelector('dialog[open]')) return
   event.preventDefault()
-  repositoryList.value.focusFind()
+  void repositoryList.value.openFind()
 }
 
 onMounted(() => {

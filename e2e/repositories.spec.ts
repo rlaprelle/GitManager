@@ -162,12 +162,15 @@ test.describe('finding a repository', () => {
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
   const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
   const pane = (page: Page) => sidebar(page).locator('section').first()
+  const showBox = (page: Page) => sidebar(page).getByRole('button', { name: 'Find a repository' }).click()
 
-  test('Ctrl+K goes to the box, typing leaves what matches, and Enter opens the first match among all the rest', async ({ page }) => {
+  test('Ctrl+K shows the box, typing leaves what matches, and Enter opens the first match among all the rest', async ({ page }) => {
     await expect(rows(page)).toHaveCount(5)
-    const height = (await pane(page).boundingBox())!.height
+    await expect(box(page)).toHaveCount(0)
+    const closed = (await pane(page).boundingBox())!.height
     await page.keyboard.press('Control+k')
     await expect(box(page)).toBeFocused()
+    const height = (await pane(page).boundingBox())!.height
     await page.keyboard.type('WEB store')
     await expect(rows(page)).toHaveCount(1)
     await expect(row(page, 'storefront-web')).toBeVisible()
@@ -177,14 +180,27 @@ test.describe('finding a repository', () => {
 
     await page.keyboard.press('Enter')
     await expect(header(page).getByTestId('header-repo')).toHaveText('storefront-web')
-    await expect(box(page)).toHaveValue('')
+    await expect(box(page)).toHaveCount(0)
     await expect(rows(page)).toHaveCount(5)
     await expect(row(page, 'storefront-web')).toBeFocused()
-    expect((await pane(page).boundingBox())!.height).toBe(height)
+    expect((await pane(page).boundingBox())!.height).toBe(closed)
   })
 
-  test('Down goes through the matches, Esc clears the text, and Esc again goes back to the open repository', async ({ page }) => {
-    await box(page).click()
+  test('the button shows the box and hides it again, every repository back', async ({ page }) => {
+    const button = sidebar(page).getByRole('button', { name: 'Find a repository' })
+    await expect(button).toHaveAttribute('aria-expanded', 'false')
+    await button.click()
+    await expect(box(page)).toBeFocused()
+    await page.keyboard.type('pricing')
+    await expect(rows(page)).toHaveCount(1)
+    await button.click()
+    await expect(box(page)).toHaveCount(0)
+    await expect(button).toHaveAttribute('aria-expanded', 'false')
+    await expect(rows(page)).toHaveCount(5)
+  })
+
+  test('Down goes through the matches, Esc clears the text, and Esc again closes the box', async ({ page }) => {
+    await showBox(page)
     await page.keyboard.type('dev')
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
@@ -199,10 +215,12 @@ test.describe('finding a repository', () => {
     await expect(rows(page)).toHaveCount(5)
     await expect(box(page)).toBeFocused()
     await page.keyboard.press('Escape')
+    await expect(box(page)).toHaveCount(0)
     await expect(row(page, 'dotfiles')).toBeFocused()
   })
 
   test('Esc on the button that clears the text leaves the keyboard in the box', async ({ page }) => {
+    await showBox(page)
     await box(page).fill('pricing')
     await box(page).press('Tab')
     await expect(sidebar(page).getByRole('button', { name: 'Clear the text' })).toBeFocused()
@@ -212,6 +230,7 @@ test.describe('finding a repository', () => {
   })
 
   test('Ctrl+K stays out of dialogs, and adding a repository clears the box', async ({ page }) => {
+    await showBox(page)
     await box(page).fill('pricing')
     await sidebar(page).getByRole('button', { name: 'Add repository' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add repositories' })

@@ -267,7 +267,7 @@ test('finds a repository by its name or its folder, and opens it with Enter', as
   await expect(rows).toHaveCount(1)
   await window.keyboard.press('Enter')
   await expect(window.getByTestId('header-repo')).toHaveText('find-web')
-  await expect(box).toHaveValue('')
+  await expect(box).toHaveCount(0)
   await expect(rows).toHaveCount(3)
 })
 

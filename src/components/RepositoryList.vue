@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUpdate, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
 import type { Repository } from '@/types/git'
+import { useFindBox } from '@/composables/useFindBox'
 import { useListKeys } from '@/composables/useListKeys'
 import { isFinding } from '@/lib/find'
 import type { RepositoryOrder, RepositoryView } from '@/lib/repositoryList'
+import FindBox from './FindBox.vue'
 import GmIcon from './GmIcon.vue'
 import RepositoryListMenu from './RepositoryListMenu.vue'
 import RepositoryRow from './RepositoryRow.vue'
@@ -63,15 +65,16 @@ async function show(id: string | undefined): Promise<void> {
 
 const finding = computed(() => isFinding(props.findText))
 const noMatch = computed(() => (finding.value && props.repositories.length === 0 ? `No repositories match “${props.findText.trim()}”` : ''))
-const findBox = useTemplateRef<HTMLInputElement>('findBox')
-const clearButton = useTemplateRef<HTMLButtonElement>('clearButton')
 
-/** Puts the keyboard in the box, with what is typed there selected, so that typing starts over. */
-function focusFind(): void {
-  findBox.value?.focus()
-  findBox.value?.select()
-}
-defineExpose({ focusFind })
+/** The box that finds a repository: on screen only when wanted, and gone again once it has found one. */
+const {
+  shown: findShown,
+  box: findBox,
+  open: openFind,
+  close: closeFind,
+  toggle: toggleFind,
+} = useFindBox({ clear: () => emit('find', ''), afterClose: () => void focusRow(props.selectedId) })
+defineExpose({ openFind })
 
 /**
  * The pane's height while something is being found: the one it had before, so that Branches doesn't move up and down as
@@ -98,12 +101,12 @@ async function focusRow(id: string | undefined): Promise<void> {
   rowOf(id)?.querySelector('button')?.focus({ preventScroll: true })
 }
 
-/** Enter in the box: opens the first match, and shows it among all the others again. */
+/** Enter in the box: opens the first match, and shows it among all the others again, the box gone. */
 function openFirstMatch(): void {
   const [first] = props.repositories
   if (!finding.value || !first) return
   emit('select', first.id)
-  emit('find', '')
+  closeFind()
   void focusRow(first.id)
 }
 
@@ -114,27 +117,10 @@ function goToMatches(): void {
   void focusRow(finding.value ? first?.id : props.selectedId)
 }
 
-function onFindKeydown(event: KeyboardEvent): void {
-  // A key that only ends the composing of a character (in Japanese, say) isn't meant for the list.
-  if (event.isComposing) return
-  if (event.key === 'Enter') openFirstMatch()
-  else if (event.key === 'ArrowDown') goToMatches()
-  else return
-  event.preventDefault()
-}
-
-/** Esc anywhere in the pane clears the text; with none, it takes the keyboard from the box to the open repository. */
+/** Esc on a row clears the text, showing every repository again; in the box, the box has its own say. */
 function onEscape(event: KeyboardEvent): void {
   if (event.isComposing) return
-  // The button goes with the text, and would take the focus with it.
-  if (event.target === clearButton.value) return clearFind()
   if (props.findText !== '') emit('find', '')
-  else if (event.target === findBox.value) void focusRow(props.selectedId)
-}
-
-function clearFind(): void {
-  emit('find', '')
-  focusFind()
 }
 
 // Not for a refresh, which can move rows (a commit made elsewhere): the user may have scrolled away on purpose.
@@ -182,6 +168,17 @@ const headerButton =
     <div class="flex flex-none items-center justify-between px-4 pb-2">
       <h2 class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
       <div class="flex items-center gap-0.5">
+        <button
+          type="button"
+          aria-label="Find a repository"
+          aria-keyshortcuts="Control+K"
+          :aria-expanded="findShown"
+          title="Find a repository (Ctrl+K)"
+          :class="headerButton"
+          @click="toggleFind"
+        >
+          <GmIcon name="find" />
+        </button>
         <RepositoryListMenu :view="view" :order="order" @view="$emit('view', $event)" @order="$emit('order', $event)" />
         <button
           v-if="canClone"
@@ -199,39 +196,18 @@ const headerButton =
       </div>
     </div>
 
-    <div
-      class="mx-2 mb-2 flex h-7 flex-none items-center gap-2 rounded-md border border-gm-line-input bg-gm-code px-2 text-gm-faint focus-within:border-gm-accent"
-    >
-      <GmIcon name="find" :size="14" class="flex-none" />
-      <input
-        ref="findBox"
-        :value="findText"
-        type="text"
-        aria-label="Find a repository"
-        aria-keyshortcuts="Control+K"
-        placeholder="Find a repository"
-        spellcheck="false"
-        autocomplete="off"
-        class="h-full min-w-0 flex-auto border-0 bg-transparent p-0 text-[12.5px] text-gm-text outline-none placeholder:text-gm-faint"
-        @input="$emit('find', ($event.target as HTMLInputElement).value)"
-        @keydown="onFindKeydown"
-      />
-      <button
-        v-if="findText"
-        ref="clearButton"
-        type="button"
-        aria-label="Clear the text"
-        title="Clear"
-        class="-mr-1 inline-flex size-5 flex-none cursor-pointer items-center justify-center rounded border-0 bg-transparent text-gm-muted hover:bg-gm-hover hover:text-gm-text"
-        @click="clearFind"
-      >
-        <GmIcon name="remove" :size="12" />
-      </button>
-      <kbd v-else aria-hidden="true" class="flex-none font-sans text-[11px]">Ctrl K</kbd>
-    </div>
-
-    <!-- Always in the page, so that a screen reader hears it change. -->
-    <p role="status" data-testid="find-result" class="m-0 flex-none px-4 text-[12px] text-gm-muted [overflow-wrap:anywhere]" :class="noMatch && 'pb-2'">{{ noMatch }}</p>
+    <FindBox
+      v-if="findShown"
+      ref="findBox"
+      :text="findText"
+      label="Find a repository"
+      hint="Ctrl K"
+      :no-match="noMatch"
+      @find="$emit('find', $event)"
+      @enter="openFirstMatch"
+      @down="goToMatches"
+      @close="closeFind"
+    />
 
     <div ref="scroller" class="min-h-0 flex-auto overflow-auto px-2 pb-2">
       <!--
