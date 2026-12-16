@@ -1,5 +1,5 @@
 import { DIFF_TOO_LARGE } from '../../../src/lib/largeDiff'
-import { GitError, GitOutputTooLarge } from './runGit'
+import { GitError, GitOutputTooLarge } from './host/runGit'
 
 // Checks every part makes: of what the renderer sent before it reaches git, and of how git failed.
 

@@ -1,5 +1,3 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   IDENTITY_MISSING,
@@ -14,8 +12,9 @@ import {
 } from '../../../src/lib/commit'
 import type { AmendPreview, CommitIdentity, CommitRequest, IdentityCheck, OperationResult } from '../../../src/types/git'
 import { checkedOutBranch, unfinishedOperation } from './merge'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
 import { readWorkingTree } from './workingTree'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 // Committing what is staged, and who git says commits. `git commit` itself makes the commit, so the repository's
 // hooks run (never --no-verify) and it is signed as the user's config says: the app adds nothing to either.
@@ -24,7 +23,7 @@ import { readWorkingTree } from './workingTree'
  * Commits the index on the checked-out branch, after refusing (with `commitRefusal`, as the button and the mock do)
  * whatever git would refuse less clearly or shouldn't be asked to do, then a commit git doesn't know who makes.
  */
-export async function commitStaged(folder: string, { message, branch, amend }: CommitRequest): Promise<OperationResult> {
+export async function commitStaged(folder: GitFolder, { message, branch, amend }: CommitRequest): Promise<OperationResult> {
   const [checkedOut, unfinished, changes, last] = await Promise.all([
     checkedOutBranch(folder),
     unfinishedOperation(folder),
@@ -45,7 +44,7 @@ export async function commitStaged(folder: string, { message, branch, amend }: C
  * `git commit --amend`: the branch's last commit made again with this message and whatever is staged (nothing, for a
  * reword). The commit the user saw is never handed to git: `commitRefusal` has compared it with what git says HEAD is.
  */
-async function amendLastCommit(folder: string, branch: string, amending: string, message: string): Promise<OperationResult> {
+async function amendLastCommit(folder: GitFolder, branch: string, amending: string, message: string): Promise<OperationResult> {
   await commitWithHooksTraced(folder, message, ['--amend'])
   return { message: amendedMessage(amending, await lastCommit(folder), branch, message) }
 }
@@ -54,13 +53,13 @@ async function amendLastCommit(folder: string, branch: string, amending: string,
  * The commit Amend would make again: the checked-out branch's last, its whole message (`%B`, as written), and the
  * remote branches that have it already, in git's order (a symbolic ref such as origin/HEAD isn't a branch).
  */
-export async function previewAmend(folder: string): Promise<AmendPreview> {
+export async function previewAmend(folder: GitFolder): Promise<AmendPreview> {
   const [branch, unfinished, hash] = await Promise.all([checkedOutBranch(folder), unfinishedOperation(folder), lastCommitOrNull(folder)])
   const refusal = whyNoAmend(branch, hash, unfinished)
   if (refusal !== null) throw new GitError(refusal)
   const [message, remotes] = await Promise.all([
-    runGit(folder, ['show', '--no-patch', '--format=%B', hash!]),
-    runGit(folder, ['for-each-ref', `--contains=${hash!}`, '--format=%(refname)%00%(symref)', 'refs/remotes/']),
+    runGitIn(folder, ['show', '--no-patch', '--format=%B', hash!]),
+    runGitIn(folder, ['for-each-ref', `--contains=${hash!}`, '--format=%(refname)%00%(symref)', 'refs/remotes/']),
   ])
   return { hash: hash!, message: message.replace(/\s+$/, ''), onRemote: remoteBranchesListed(remotes) }
 }
@@ -74,13 +73,13 @@ function remoteBranchesListed(output: string): string[] {
     .map(([ref]) => ref!.slice('refs/remotes/'.length))
 }
 
-async function lastCommit(folder: string): Promise<string> {
-  return (await runGit(folder, ['rev-parse', '--verify', 'HEAD'])).trim()
+async function lastCommit(folder: GitFolder): Promise<string> {
+  return (await runGitIn(folder, ['rev-parse', '--verify', 'HEAD'])).trim()
 }
 
 /** HEAD's commit, or null before the branch's first (git exits 1, saying nothing, with --quiet). */
-async function lastCommitOrNull(folder: string): Promise<string | null> {
-  const hash = (await runGit(folder, ['rev-parse', '--verify', '--quiet', 'HEAD'], { okExitCodes: [1] })).trim()
+async function lastCommitOrNull(folder: GitFolder): Promise<string | null> {
+  const hash = (await runGitIn(folder, ['rev-parse', '--verify', '--quiet', 'HEAD'], { okExitCodes: [1] })).trim()
   return hash || null
 }
 
@@ -89,24 +88,25 @@ async function lastCommitOrNull(folder: string): Promise<string | null> {
  * its trace2 event stream does (`GIT_TRACE2_EVENT`, written to a file of this call's own), so a refusal names the
  * hook and ends with what it said.
  */
-async function commitWithHooksTraced(folder: string, message: string, options: string[]): Promise<void> {
-  const traceFolder = await mkdtemp(join(tmpdir(), 'git-manager-commit-'))
+async function commitWithHooksTraced(folder: GitFolder, message: string, options: string[]): Promise<void> {
+  const { host } = folder
+  const traceFolder = await host.temporaryFolder('git-manager-commit-')
   const trace = join(traceFolder, 'trace.json')
+  const env = { GIT_TRACE2_EVENT: host.toGitPath(trace) }
   try {
-    await runGit(folder, ['commit', '--quiet', ...options, '-F', '-'], { input: message, env: { GIT_TRACE2_EVENT: trace } }).catch(
-      async (error: GitError) => {
-        throw await withRefusingHook(error, trace)
-      },
-    )
+    // Git appends to it: made first, it is there to read even when git stopped before writing to it.
+    await host.files.writeFile(trace, '')
+    await runGitIn(folder, ['commit', '--quiet', ...options, '-F', '-'], { input: message, env }).catch(async (error: GitError) => {
+      throw await withRefusingHook(error, await host.files.readText(trace))
+    })
   } finally {
-    await rm(traceFolder, { recursive: true, force: true })
+    await host.files.rm(traceFolder, { recursive: true, force: true })
   }
 }
 
 /** The failure, named as the hook's refusal when a hook refused; git's own message otherwise (a signing failure). */
 async function withRefusingHook(error: GitError, trace: string): Promise<GitError> {
-  // 'a+' creates the file when git never started to write it, rather than failing with the wrong error.
-  const hook = refusingHook(await readFile(trace, { encoding: 'utf8', flag: 'a+' }))
+  const hook = refusingHook(trace)
   return hook === null ? error : new GitError(hookRefusal(hook, error.stderr + error.stdout), error.stderr, error.stdout)
 }
 
@@ -148,15 +148,15 @@ function parsedEvent(line: string): TraceEvent[] {
 }
 
 /** Whether git knows who commits (`git var` fails as `git commit` would), and what its config has for the name and email. */
-export async function commitIdentity(folder: string): Promise<IdentityCheck> {
+export async function commitIdentity(folder: GitFolder): Promise<IdentityCheck> {
   const [ready, name, email] = await Promise.all([identityReady(folder), configValue(folder, 'user.name'), configValue(folder, 'user.email')])
   return { ready, name, email }
 }
 
 /** Both identities git commits with, as it would make them: from the environment, the config, or what it guesses. */
-async function identityReady(folder: string): Promise<boolean> {
+async function identityReady(folder: GitFolder): Promise<boolean> {
   const known = (variable: string) =>
-    runGit(folder, ['var', variable]).then(
+    runGitIn(folder, ['var', variable]).then(
       () => true,
       () => false,
     )
@@ -165,15 +165,15 @@ async function identityReady(folder: string): Promise<boolean> {
 }
 
 /** A config value, '' where none is set (git exits 1). */
-async function configValue(folder: string, key: string): Promise<string> {
-  return (await runGit(folder, ['config', '--get', key], { okExitCodes: [1] })).trim()
+async function configValue(folder: GitFolder, key: string): Promise<string> {
+  return (await runGitIn(folder, ['config', '--get', key], { okExitCodes: [1] })).trim()
 }
 
 /** Saves the name and email in the user's global config. `--` before each, so a name like '-x' is a value, not an option. */
-export async function saveCommitIdentity(folder: string, identity: CommitIdentity): Promise<OperationResult> {
+export async function saveCommitIdentity(folder: GitFolder, identity: CommitIdentity): Promise<OperationResult> {
   const problem = identityProblem(identity)
   if (problem !== null) throw new GitError(problem)
-  await runGit(folder, ['config', '--global', '--', 'user.name', identity.name.trim()])
-  await runGit(folder, ['config', '--global', '--', 'user.email', identity.email.trim()])
+  await runGitIn(folder, ['config', '--global', '--', 'user.name', identity.name.trim()])
+  await runGitIn(folder, ['config', '--global', '--', 'user.email', identity.email.trim()])
   return { message: identitySavedMessage(identity) }
 }

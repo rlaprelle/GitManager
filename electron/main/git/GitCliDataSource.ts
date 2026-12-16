@@ -47,6 +47,7 @@ import type {
 import { mapAtMost } from '../atMost'
 import type { RepositoryLibrary, StoredRepository } from '../library/RepositoryLibrary'
 import type { GitParts } from './gitParts'
+import type { GitFolder } from './host/GitHost'
 
 /**
  * How many repositories the list reads at a time, each with several git processes. Windows starts a process on the main
@@ -78,7 +79,7 @@ export class GitCliDataSource implements GitDataSource {
   async addRepository(): Promise<AddRepositoryResult> {
     const chosen = await this.library.chooseFolderToAdd()
     if (chosen === null) return { repository: null, message: '' }
-    const topFolder = await this.parts.repositories.topFolderOf(chosen)
+    const topFolder = await this.parts.repositories.topFolderOf(this.library.at(chosen))
     if (topFolder === null) return { repository: null, message: '', folderToSearch: await this.library.searchIn(chosen) }
     const { repository: stored, added } = await this.library.add(topFolder)
     const repository = await this.summarize(stored)
@@ -230,7 +231,7 @@ export class GitCliDataSource implements GitDataSource {
   compareFiles(left: CompareSide, right: CompareSide): Promise<Hunk[]> {
     return this.parts.compare.compareFiles(left, right, {
       folderOf: (repoId) => this.folderOf(repoId),
-      pickedPathOf: (fileId) => this.library.pickedPathOf(fileId),
+      pickedFileOf: (fileId) => this.library.pickedFileOf(fileId),
     })
   }
 
@@ -286,7 +287,7 @@ export class GitCliDataSource implements GitDataSource {
     return this.parts.merging.merge(await this.folderOf(repoId), request, resolutions)
   }
 
-  private folderOf(repoId: string): Promise<string> {
+  private folderOf(repoId: string): Promise<GitFolder> {
     return this.library.folderOf(repoId)
   }
 
@@ -295,6 +296,6 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   private async summarize({ id, path }: StoredRepository): Promise<Repository> {
-    return { id, ...(await this.parts.repositories.summarize(path)) }
+    return { id, ...(await this.parts.repositories.summarize(this.library.at(path))) }
   }
 }

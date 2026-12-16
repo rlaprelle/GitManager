@@ -1,5 +1,4 @@
 import { MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
-import type { TrashItem } from './discard'
 import { GitBranches } from './parts/GitBranches'
 import { GitCompare } from './parts/GitCompare'
 import { GitHistory } from './parts/GitHistory'
@@ -14,7 +13,7 @@ type Calls<Part> = { [Call in keyof Part]: Part[Call] }
 
 /**
  * What real git does, part by part (`src/services/parts/` has the same parts, as the renderer sees them). Each is given
- * a repository's folder, never an id. `GitCliDataSource` hands each call to its part, so any one part can be replaced on
+ * a repository's folder on its host (`GitFolder`), never an id. `GitCliDataSource` hands each call to its part, so any one part can be replaced on
  * its own.
  */
 export interface GitParts {
@@ -30,19 +29,17 @@ export interface GitParts {
 }
 
 export interface GitPartsOptions {
-  /** Where a discard puts the files git has no copy of. */
-  trashItem: TrashItem
   /** The most a diff may be before it is too large to show; tests give a small one rather than make git write 64 MB. */
   maxDiffBytes?: number
 }
 
-/** Every part on the user's installed git. */
-export function gitParts({ trashItem, maxDiffBytes = MAX_GIT_OUTPUT_BYTES }: GitPartsOptions): GitParts {
+/** Every part on real git, wherever each repository's host runs it. */
+export function gitParts({ maxDiffBytes = MAX_GIT_OUTPUT_BYTES }: GitPartsOptions = {}): GitParts {
   return {
     repositories: new GitRepositories(),
     history: new GitHistory(maxDiffBytes),
     branches: new GitBranches(),
-    workingTree: new GitWorkingTree(trashItem, maxDiffBytes),
+    workingTree: new GitWorkingTree(maxDiffBytes),
     stashes: new GitStashes(maxDiffBytes),
     merging: new GitMerging(),
     remotes: new GitRemotes(),

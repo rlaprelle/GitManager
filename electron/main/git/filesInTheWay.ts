@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs'
-import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { type GitFolder } from './host/GitHost'
 
 // What on disk putting a file back from the last commit would overwrite. `git restore` asks about nothing: it
 // removes a file, or a whole folder, that is where the one it restores goes, though git has no copy of it.
@@ -18,7 +18,7 @@ export interface PathToRestore {
  * will have been moved out of the way by then, as git lists them: a folder's ends in '/', and takes all that is in it.
  */
 export async function firstInTheWay(
-  folder: string,
+  folder: GitFolder,
   restoring: PathToRestore[],
   leaving: string[],
 ): Promise<{ change: string; inTheWay: string } | null> {
@@ -61,7 +61,7 @@ export async function firstInTheWay(
     const entries = await listFolder(parent)
     const exact = entries.find((entry) => entry.name === name)
     if (exact) return exact
-    const isThere = (await lstat(join(folder, parent, name)).catch(() => null)) !== null
+    const isThere = (await folder.host.files.lstat(join(folder.path, parent, name)).catch(() => null)) !== null
     return isThere ? entries.find((entry) => entry.name.toLowerCase() === name.toLowerCase()) : undefined
   }
 
@@ -76,10 +76,10 @@ export async function firstInTheWay(
 }
 
 /** Reads each folder once, however many paths are looked up in it; one that isn't there has nothing in it. */
-function folderLister(folder: string): (path: string) => Promise<Dirent[]> {
+function folderLister(folder: GitFolder): (path: string) => Promise<Dirent[]> {
   const listed = new Map<string, Promise<Dirent[]>>()
   return (path) => {
-    const known = listed.get(path) ?? readdir(join(folder, path), { withFileTypes: true }).catch(() => [])
+    const known = listed.get(path) ?? folder.host.files.readdirTyped(join(folder.path, path)).catch(() => [])
     listed.set(path, known)
     return known
   }

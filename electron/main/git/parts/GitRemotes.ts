@@ -6,13 +6,13 @@ import { keptStashResult, withStashedChanges } from '../../../../src/lib/stash'
 import { untrackedOn, usualRemoteOf } from '../../../../src/lib/tracking'
 import type { BlockedChanges, LocalBranch, OperationResult, PullOptions } from '../../../../src/types/git'
 import { preservingFetchHead } from '../fetchHead'
-import { networkAccessFor } from '../network'
 import { carryingTo } from '../settledStash'
 import { withChangesStashed } from '../stash'
 import { PUSH_FLAG, type PushedOnto, type PushedRef, REMOTE_BRANCH_PREFIX, type Upstream, localBranchRef, overwrittenFiles, parsePushPorcelain, pullRefusal, pushRefusal } from '../parse'
-import { GitError, runGit } from '../runGit'
+import { GitError } from '../host/runGit'
 import { branchesAt, checkedOutBranch, commitCount, git, hasBranchNamed, remotesOf, upstreamOf } from '../refs'
 import { explainRefusal, whenGitFails } from '../checks'
+import { type GitFolder, runGitIn } from '../host/GitHost'
 
 /** The Remotes part on real git: fetch, pull and push. */
 export class GitRemotes {
@@ -20,7 +20,7 @@ export class GitRemotes {
    * `git fetch --all --prune`: every remote, dropping branches deleted there. The message comes
    * from comparing the remote branches before and after, not from git's (translated) output.
    */
-  async fetch(folder: string): Promise<OperationResult> {
+  async fetch(folder: GitFolder): Promise<OperationResult> {
     const refusal = whyNoFetch(await remotesOf(folder))
     if (refusal !== null) throw new GitError(refusal)
     const before = (await branchesAt(folder)).remote
@@ -36,7 +36,7 @@ export class GitRemotes {
    * the user's pull.rebase setting can't change what happens. When uncommitted changes are in
    * the way, returns `blocked` unless `options.stash` says to stash them first.
    */
-  async pull(folder: string, branch: string, options: PullOptions = {}): Promise<OperationResult> {
+  async pull(folder: GitFolder, branch: string, options: PullOptions = {}): Promise<OperationResult> {
     await assertCheckedOut(folder, branch)
     const upstream = await this.fetchedUpstreamOf(folder, branch)
     const { behind, ahead } = await divergenceFrom(folder, upstream.ref)
@@ -64,7 +64,7 @@ export class GitRemotes {
    * else; never forced. An upstream that was deleted is made again. A branch without an upstream
    * goes to origin (or the only remote) under its own name, and tracks that from then on.
    */
-  async push(folder: string, branch: string): Promise<OperationResult> {
+  async push(folder: GitFolder, branch: string): Promise<OperationResult> {
     const listed = (await branchesAt(folder)).local.find((local) => local.name === branch)
     if (!listed) throw new GitError(`Unknown branch: ${branch}`)
     const upstream = await upstreamOf(folder, branch)
@@ -85,7 +85,7 @@ export class GitRemotes {
    * would merge the local branch instead. (Git itself then calls the upstream 'remotes/origin/main',
    * a name the list doesn't have.) Rare enough to leave to a terminal, too wrong to let happen.
    */
-  private async refuseShadowedUpstream(folder: string, branch: string, upstream: Upstream): Promise<void> {
+  private async refuseShadowedUpstream(folder: GitFolder, branch: string, upstream: Upstream): Promise<void> {
     if (!upstream.ref.startsWith(REMOTE_BRANCH_PREFIX)) return
     const listedAs = upstream.ref.slice(REMOTE_BRANCH_PREFIX.length)
     if (!hasBranchNamed((await branchesAt(folder)).local, listedAs)) return
@@ -98,7 +98,7 @@ export class GitRemotes {
    * The branch's upstream after fetching its remote (an upstream in this repository needs no fetch).
    * Refuses, in the words the Pull button has for it, a branch with nothing to pull from.
    */
-  private async fetchedUpstreamOf(folder: string, branch: string): Promise<Upstream> {
+  private async fetchedUpstreamOf(folder: GitFolder, branch: string): Promise<Upstream> {
     const upstream = await upstreamOf(folder, branch)
     if (!upstream) throw new GitError(await this.whyNothingToPull(folder, branch))
     if (upstream.remote !== THIS_REPOSITORY) await fetchKeepingLastFetch(folder, ['--prune', '--quiet', '--', upstream.remote])
@@ -108,7 +108,7 @@ export class GitRemotes {
   }
 
   /** Why a branch git names no upstream for can't be pulled: it is local only, or isn't tracking the branch of its name. */
-  private async whyNothingToPull(folder: string, branch: string): Promise<string> {
+  private async whyNothingToPull(folder: GitFolder, branch: string): Promise<string> {
     const [{ local, remote }, remotes] = await Promise.all([branchesAt(folder), remotesOf(folder)])
     // Git says nothing of what a branch with no commits tracks, so nothing is claimed of it.
     if (!hasBranchNamed(local, branch)) return `${branch} has no commits yet: Pull can only move a branch forward, not start one`
@@ -120,12 +120,12 @@ export class GitRemotes {
 const THIS_REPOSITORY = '.'
 
 /** Runs a command that talks to a remote: git may show its sign-in windows, and stalls fail. */
-async function networkGit(folder: string, args: string[]): Promise<string> {
-  return runGit(folder, args, { network: await networkAccessFor(folder) })
+async function networkGit(folder: GitFolder, args: string[]): Promise<string> {
+  return runGitIn(folder, args, { network: await folder.host.networkAccess(folder.path) })
 }
 
 /** `git fetch` with `args`; a failed fetch leaves the last fetch's time and record as they were. */
-async function fetchKeepingLastFetch(folder: string, args: string[]): Promise<void> {
+async function fetchKeepingLastFetch(folder: GitFolder, args: string[]): Promise<void> {
   await preservingFetchHead(folder, () => networkGit(folder, ['fetch', ...args]))
 }
 
@@ -133,7 +133,7 @@ async function fetchKeepingLastFetch(folder: string, args: string[]): Promise<vo
  * Pushes a branch that tracks nothing to origin, or to the only remote, under its own name, and makes it
  * track that. Refused, in the words the Push button has for it, when there is no such remote.
  */
-async function pushForTheFirstTime(folder: string, branch: string): Promise<OperationResult> {
+async function pushForTheFirstTime(folder: GitFolder, branch: string): Promise<OperationResult> {
   const remotes = await remotesOf(folder)
   if (remotes.length === 0) throw new GitError(NO_REMOTE)
   const remote = usualRemoteOf(remotes)
@@ -156,7 +156,7 @@ function pushedOnto(upstream: Upstream, listed: LocalBranch): PushedOnto {
 }
 
 /** Commits the push will send. A deleted upstream is pushed again, so count what the remote has on no branch. */
-async function commitsToPush(folder: string, branch: string, upstream: Upstream): Promise<number> {
+async function commitsToPush(folder: GitFolder, branch: string, upstream: Upstream): Promise<number> {
   return upstream.gone
     ? commitCount(folder, localBranchRef(branch), `--remotes=${upstream.remote}`)
     : commitCount(folder, `${upstream.ref}..${localBranchRef(branch)}`)
@@ -177,7 +177,7 @@ interface PushRequest {
  * `git push --porcelain` of one refspec, answering git's report for it. A refusal (the remote
  * has commits the branch lacks, or a hook declined) becomes one line naming the branch.
  */
-async function pushRef(folder: string, { remote, refspec, branch, upstreamName, onto }: PushRequest): Promise<PushedRef> {
+async function pushRef(folder: GitFolder, { remote, refspec, branch, upstreamName, onto }: PushRequest): Promise<PushedRef> {
   const options = onto === 'untracked' ? ['--set-upstream'] : []
   const stdout = await networkGit(folder, ['push', '--porcelain', ...options, '--', remote, refspec]).catch(
     explainRefusal((error) => {
@@ -191,20 +191,20 @@ async function pushRef(folder: string, { remote, refspec, branch, upstreamName, 
 }
 
 /** Fails unless `branch` is the one checked out: a pull merges into the working folder. */
-async function assertCheckedOut(folder: string, branch: string): Promise<void> {
+async function assertCheckedOut(folder: GitFolder, branch: string): Promise<void> {
   const current = await checkedOutBranch(folder)
   if (current === null) throw new GitError(NO_BRANCH_CHECKED_OUT)
   if (current !== branch) throw new GitError(`${branch} isn’t checked out; ${current} is`)
 }
 
 /** Commits `ref` has that HEAD lacks (behind), and the other way round (ahead). */
-async function divergenceFrom(folder: string, ref: string): Promise<{ behind: number; ahead: number }> {
+async function divergenceFrom(folder: GitFolder, ref: string): Promise<{ behind: number; ahead: number }> {
   const [behind, ahead] = await Promise.all([commitCount(folder, `HEAD..${ref}`), commitCount(folder, `${ref}..HEAD`)])
   return { behind, ahead }
 }
 
 async function fastForward(
-  folder: string,
+  folder: GitFolder,
   upstream: Upstream,
   offerStash = false,
 ): Promise<{ message: string; blocked: BlockedChanges } | null> {

@@ -2,9 +2,10 @@ import { layoutLanes, primaryBranchTip } from '../../../../src/lib/laneLayout'
 import { parseUnifiedDiff } from '../../../../src/lib/parseDiff'
 import type { CommitDetails, CommitLocation, FileChange, HistoryPage, Hunk } from '../../../../src/types/git'
 import { BRANCH_REFS, DETAILS_FORMAT, LOG_FORMAT, parseCommitDetails, parseCommitLog, parseNameStatus } from '../parse'
-import { GitError, runGit } from '../runGit'
+import { GitError } from '../host/runGit'
 import { branchesAt, git, hasCommits } from '../refs'
 import { checkedHash, checkedPath, sayingDiffTooLarge } from '../checks'
+import { type GitFolder, runGitIn } from '../host/GitHost'
 
 /** The History part on real git: the history, a commit's place in it, and a commit's details, files and diffs. */
 export class GitHistory {
@@ -12,7 +13,7 @@ export class GitHistory {
     private readonly maxDiffBytes: number,
   ) {}
 
-  async getHistory(folder: string, limit: number): Promise<HistoryPage> {
+  async getHistory(folder: GitFolder, limit: number): Promise<HistoryPage> {
     if (!(await hasCommits(folder))) return { commits: [], hasMore: false }
 
     const count = Math.max(1, Math.floor(limit))
@@ -45,7 +46,7 @@ export class GitHistory {
   }
 
   /** Lists hashes only (rev-list), which is cheap even for thousands of commits. */
-  async locateCommit(folder: string, hash: string, within: number | null): Promise<CommitLocation> {
+  async locateCommit(folder: GitFolder, hash: string, within: number | null): Promise<CommitLocation> {
     const wanted = checkedHash(hash).toLowerCase()
     if (!(await hasCommits(folder))) return { kind: 'absent' }
     const count = within === null ? Infinity : Math.max(1, Math.floor(within))
@@ -57,7 +58,7 @@ export class GitHistory {
     return listed.length > count ? { kind: 'further' } : { kind: 'absent' }
   }
 
-  async getCommitDetails(folder: string, hash: string): Promise<CommitDetails> {
+  async getCommitDetails(folder: GitFolder, hash: string): Promise<CommitDetails> {
     const revision = `${checkedHash(hash)}^{commit}`
     // In UTF-8 whatever i18n.logOutputEncoding says, since that is how runGit reads git's output.
     const output = await git(folder, ['log', '-1', '--no-walk', '--encoding=UTF-8', `--format=${DETAILS_FORMAT}`, revision, '--']).catch(
@@ -68,7 +69,7 @@ export class GitHistory {
     return parseCommitDetails(output)
   }
 
-  async getCommitFiles(folder: string, hash: string): Promise<FileChange[]> {
+  async getCommitFiles(folder: GitFolder, hash: string): Promise<FileChange[]> {
     const range = await comparedRange(folder, hash)
     return this.changedFiles(folder, range)
   }
@@ -78,11 +79,11 @@ export class GitHistory {
    * a deletion plus an addition. --no-commit-id: with one commit (a root), diff-tree otherwise
    * prints its hash first.
    */
-  private async changedFiles(folder: string, range: string[]): Promise<FileChange[]> {
+  private async changedFiles(folder: GitFolder, range: string[]): Promise<FileChange[]> {
     return parseNameStatus(await git(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '-M', ...range]))
   }
 
-  async getFileDiff(folder: string, hash: string, path: string): Promise<Hunk[]> {
+  async getFileDiff(folder: GitFolder, hash: string, path: string): Promise<Hunk[]> {
     const range = await comparedRange(folder, hash)
     const changed = (await this.changedFiles(folder, range)).find((file) => file.path === checkedPath(path))
     if (!changed) throw new GitError(`${path} is not changed in ${hash.slice(0, 7)}`)
@@ -90,7 +91,7 @@ export class GitHistory {
     const paths = changed.oldPath ? [changed.oldPath, changed.path] : [changed.path]
     // Literal, so a name like '[id].txt' or ':!a.txt' is a file name, not a wildcard or pathspec magic.
     const diffArgs = ['--literal-pathspecs', 'diff-tree', '-p', '--no-ext-diff', '-M', ...range, '--', ...paths]
-    const diff = await runGit(folder, diffArgs, { maxOutputBytes: this.maxDiffBytes }).catch(sayingDiffTooLarge)
+    const diff = await runGitIn(folder, diffArgs, { maxOutputBytes: this.maxDiffBytes }).catch(sayingDiffTooLarge)
     return parseUnifiedDiff(diff)
   }
 }
@@ -118,7 +119,7 @@ function localFirst(refs: string[], localNames: Set<string>): string[] {
  * What diff-tree compares for a commit: its first parent and the commit, or the commit alone
  * (`--root`) for a root commit. A merge therefore shows what it brought into its first parent.
  */
-async function comparedRange(folder: string, hash: string): Promise<string[]> {
+async function comparedRange(folder: GitFolder, hash: string): Promise<string[]> {
   const line = await git(folder, ['rev-list', '--parents', '--max-count=1', `${checkedHash(hash)}^{commit}`]).catch(() => {
     throw new GitError(`Unknown commit: ${hash}`)
   })

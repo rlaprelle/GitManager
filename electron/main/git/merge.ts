@@ -1,4 +1,3 @@
-import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
   MOVED_SINCE,
@@ -20,8 +19,9 @@ import type {
 } from '../../../src/types/git'
 import { conflictFiles, sortConflicts, treeWithResolutions } from './conflicts'
 import { LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX, branchNamedBy, mergeOverwriteRefusal } from './parse'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
 import { unsurePlacesIn } from './unsurePlaces'
+import { type GitFolder, appPathOf, runGitIn } from './host/GitHost'
 
 /*
  * Merging without touching the working tree until the very end, for people who find git's
@@ -77,18 +77,18 @@ interface MergePlan {
   stages: Stage[]
 }
 
-export async function previewMerge(folder: string, branches: BranchLists, branch: string): Promise<MergePreview> {
+export async function previewMerge(folder: GitFolder, branches: BranchLists, branch: string): Promise<MergePreview> {
   return (await planMerge(folder, branches, branch)).preview
 }
 
 /** The three versions of each file the user can resolve. */
-export async function mergeConflicts(folder: string, branches: BranchLists, request: MergeRequest): Promise<ConflictFile[]> {
+export async function mergeConflicts(folder: GitFolder, branches: BranchLists, request: MergeRequest): Promise<ConflictFile[]> {
   const plan = await plannedFor(folder, branches, request)
   return conflictFiles(folder, plan.stages, plan.preview.conflicts)
 }
 
 export async function merge(
-  folder: string,
+  folder: GitFolder,
   branches: BranchLists,
   request: MergeRequest,
   resolutions: MergeResolution[],
@@ -108,7 +108,7 @@ export async function merge(
 }
 
 /** The plan for a request, refused if either branch has moved, or another is checked out, since its preview. */
-async function plannedFor(folder: string, branches: BranchLists, request: MergeRequest): Promise<MergePlan> {
+async function plannedFor(folder: GitFolder, branches: BranchLists, request: MergeRequest): Promise<MergePlan> {
   if (!FULL_HASH.test(request.ours) || !FULL_HASH.test(request.theirs)) throw new GitError('Not a merge this app worked out')
   const plan = await planMerge(folder, branches, request.branch)
   const { into, ours, theirs } = plan.preview
@@ -116,7 +116,7 @@ async function plannedFor(folder: string, branches: BranchLists, request: MergeR
   return plan
 }
 
-async function planMerge(folder: string, branches: BranchLists, branch: string): Promise<MergePlan> {
+async function planMerge(folder: GitFolder, branches: BranchLists, branch: string): Promise<MergePlan> {
   const into = await checkedOutBranch(folder)
   if (into === null) throw new GitError('no branch is checked out: check out the branch to merge into first')
   const unfinished = await unfinishedOperation(folder)
@@ -138,7 +138,7 @@ async function planMerge(folder: string, branches: BranchLists, branch: string):
 }
 
 /** The checked-out branch, read as a full ref; null when HEAD is detached. */
-export async function checkedOutBranch(folder: string): Promise<string | null> {
+export async function checkedOutBranch(folder: GitFolder): Promise<string | null> {
   return branchNamedBy(await git(folder, ['symbolic-ref', '--quiet', 'HEAD'], [1]))
 }
 
@@ -152,19 +152,19 @@ const UNFINISHED_MARKERS: [string, UnfinishedOperation][] = [
 ]
 
 /** An operation someone started (in a terminal) and hasn't finished. Runs on every refresh, so it asks git little. */
-export async function unfinishedOperation(folder: string): Promise<UnfinishedOperation | null> {
+export async function unfinishedOperation(folder: GitFolder): Promise<UnfinishedOperation | null> {
   const output = await git(folder, ['rev-parse', ...UNFINISHED_MARKERS.flatMap(([name]) => ['--git-path', name])])
   // Each path is relative to the folder, or absolute (in a linked worktree, say).
   const paths = output.split('\n').map((line) => line.trim()).filter(Boolean)
-  const found = await Promise.all(paths.map((path) => exists(resolve(folder, path))))
+  const found = await Promise.all(paths.map((path) => exists(folder, appPathOf(folder, path))))
   const marker = found.indexOf(true)
   if (marker >= 0) return UNFINISHED_MARKERS[marker]![1]
   // Unmerged files with none of the above: a `stash pop` that stopped on conflicts.
   return (await git(folder, ['ls-files', '--unmerged'])).trim() === '' ? null : 'conflicts'
 }
 
-async function exists(path: string): Promise<boolean> {
-  return (await stat(path).catch(() => null)) !== null
+async function exists(folder: GitFolder, path: string): Promise<boolean> {
+  return (await folder.host.files.stat(path).catch(() => null)) !== null
 }
 
 /**
@@ -186,16 +186,16 @@ function isRemoteBranch(branches: BranchLists, branch: string): boolean {
   return !branches.local.some((candidate) => candidate.name === branch)
 }
 
-async function commitOf(folder: string, ref: string): Promise<string> {
+async function commitOf(folder: GitFolder, ref: string): Promise<string> {
   return (await git(folder, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).trim()
 }
 
-async function commitCount(folder: string, range: string): Promise<number> {
+async function commitCount(folder: GitFolder, range: string): Promise<number> {
   return Number((await git(folder, ['rev-list', '--count', range])).trim())
 }
 
 /** Fast-forward when git's defaults and the user's merge.ff allow it; otherwise a merge commit, unless merge.ff=only. */
-async function outcomeOf(folder: string, ours: string, theirs: string): Promise<MergeOutcome> {
+async function outcomeOf(folder: GitFolder, ours: string, theirs: string): Promise<MergeOutcome> {
   // The checked-out branch can move forward when it has no commits the other lacks.
   const [oursOnly, setting] = await Promise.all([commitCount(folder, `${theirs}..${ours}`), mergeFfSetting(folder)])
   if (oursOnly === 0) return setting === 'false' ? 'merge-commit' : 'fast-forward'
@@ -203,14 +203,14 @@ async function outcomeOf(folder: string, ours: string, theirs: string): Promise<
 }
 
 /** merge.ff as git reads it: 'false', 'only', or (unset or true) 'true'. */
-async function mergeFfSetting(folder: string): Promise<'true' | 'false' | 'only'> {
+async function mergeFfSetting(folder: GitFolder): Promise<'true' | 'false' | 'only'> {
   const value = (await git(folder, ['config', '--get', 'merge.ff'], [1])).trim().toLowerCase()
   if (value === 'only') return 'only'
   return ['false', 'no', 'off', '0'].includes(value) ? 'false' : 'true'
 }
 
 /** `git merge-tree --write-tree`: exits 1 when there are conflicts, which is an answer (on stdout), not a failure. */
-export async function mergeTree(folder: string, ours: string, theirs: string): Promise<MergedTree> {
+export async function mergeTree(folder: GitFolder, ours: string, theirs: string): Promise<MergedTree> {
   let clean = true
   const output = await git(folder, ['merge-tree', '--write-tree', '-z', ours, theirs]).catch((error: unknown) => {
     if (!(error instanceof GitError) || error.stdout === '') throw error
@@ -258,7 +258,7 @@ function parseMergeMessages(fields: string[]): MergeMessage[] {
  * state that is in (as on a switch), so nothing of the user's is overwritten; `git status` calls it
  * modified all the same whenever that checkout is out of step.
  */
-async function filesInTheWay(folder: string, from: string, to: string): Promise<string[]> {
+async function filesInTheWay(folder: GitFolder, from: string, to: string): Promise<string[]> {
   const [changes, status] = await Promise.all([
     git(folder, ['diff-tree', '-r', '-z', '--no-renames', from, to]),
     git(folder, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all']),
@@ -267,7 +267,7 @@ async function filesInTheWay(folder: string, from: string, to: string): Promise<
   const changed = files.map((change) => change.path)
   const added = files.filter((change) => change.added).map((change) => change.path)
   const dirty = new Set(status.split('\0').filter(Boolean).map((entry) => entry.slice(3)))
-  const onDisk = await Promise.all(added.map((path) => exists(resolve(folder, path))))
+  const onDisk = await Promise.all(added.map((path) => exists(folder, resolve(folder.path, path))))
   const inTheWay = new Set([...changed.filter((path) => dirty.has(path)), ...added.filter((_, index) => onDisk[index])])
   return [...inTheWay]
 }
@@ -295,12 +295,12 @@ export function parseTreeChanges(output: string): TreeChange[] {
 }
 
 /** commit-tree ignores commit.gpgsign, so a user who signs their commits has to be honoured here. */
-async function signingOption(folder: string): Promise<string[]> {
+async function signingOption(folder: GitFolder): Promise<string[]> {
   const setting = await git(folder, ['config', '--type=bool', '--get', 'commit.gpgsign'], [1])
   return setting.trim() === 'true' ? ['-S'] : []
 }
 
-async function commitMerge(folder: string, tree: string, preview: MergePreview, remote: boolean): Promise<string> {
+async function commitMerge(folder: GitFolder, tree: string, preview: MergePreview, remote: boolean): Promise<string> {
   const message = mergeCommitMessage(preview.branch, preview.into, remote)
   const signing = await signingOption(folder)
   const commit = await git(folder, ['commit-tree', ...signing, tree, '-p', preview.ours, '-p', preview.theirs, '-m', message]).catch(
@@ -320,12 +320,12 @@ async function commitMerge(folder: string, tree: string, preview: MergePreview, 
  * this branch and autostash are switched off for it, since `--squash` from
  * `branch.<name>.mergeoptions` would leave the branch where it was while reporting success.
  */
-async function moveBranchTo(folder: string, commit: string, { branch, into }: MergePreview): Promise<void> {
+async function moveBranchTo(folder: GitFolder, commit: string, { branch, into }: MergePreview): Promise<void> {
   const settings = settingsForOneCommand([
     [`branch.${into}.mergeoptions`, ''],
     ['merge.autoStash', 'false'],
   ])
-  await runGit(folder, ['merge', '--ff-only', '--no-overwrite-ignore', '--quiet', commit], { env: settings }).catch((error: unknown) => {
+  await runGitIn(folder, ['merge', '--ff-only', '--no-overwrite-ignore', '--quiet', commit], { env: settings }).catch((error: unknown) => {
     if (!(error instanceof GitError)) throw error
     const refusal = mergeOverwriteRefusal(error.stderr, branch)
     throw refusal === null ? error : new GitError(refusal, error.stderr, error.stdout)
@@ -355,6 +355,6 @@ function inheritedSettingCount(): number {
   return Number.isInteger(count) && count > 0 ? count : 0
 }
 
-function git(folder: string, args: string[], okExitCodes?: number[]): Promise<string> {
-  return runGit(folder, args, { okExitCodes })
+function git(folder: GitFolder, args: string[], okExitCodes?: number[]): Promise<string> {
+  return runGitIn(folder, args, { okExitCodes })
 }

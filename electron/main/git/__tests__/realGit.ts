@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
 import type { AddedRepository, ChooseFile, ChooseFolder, RepositoryCatalog, StoredRepository } from '../../library/RepositoryLibrary'
 import { RepositoryLibrary } from '../../library/RepositoryLibrary'
 import { gitParts } from '../gitParts'
+import type { ChooseHost, GitFolder } from '../host/GitHost'
+import { madeUpHost } from './madeUpHost'
+import { type TrashItem, thisComputer } from '../host/thisComputer'
 import { GitCliDataSource } from '../GitCliDataSource'
 import {
   type Fixtures,
@@ -123,8 +126,59 @@ export interface SourceOptions {
 /** A real-git source over these repositories, as the app builds one, with the fixtures' Recycle Bin. */
 export function gitCliSource(repositories: StoredRepository[], options: SourceOptions = {}): GitCliDataSource {
   const { chooseFolder = async () => null, chooseFile, maxDiffBytes } = options
-  const library = new RepositoryLibrary(memoryCatalog(repositories), { chooseFolder, chooseFile })
-  return new GitCliDataSource(library, gitParts({ trashItem, maxDiffBytes }))
+  const { place, chooseHost } = placement()
+  const answeringPlaced = <Asked extends unknown[]>(ask: (...asked: Asked) => Promise<string | null>) =>
+    async (...asked: Asked) => {
+      const answer = await ask(...asked)
+      return answer === null ? null : place(answer)
+    }
+  const placed = repositories.map((repo) => ({ ...repo, path: place(repo.path) }))
+  const pickers = { chooseFolder: answeringPlaced(chooseFolder), chooseFile: chooseFile && answeringPlaced(chooseFile) }
+  return new GitCliDataSource(new RepositoryLibrary(memoryCatalog(placed), pickers, chooseHost), gitParts({ maxDiffBytes }))
+}
+
+/** Where the sources a file builds find its folders: the path the app is given for each real one, and its host. */
+interface Placement {
+  place(realPath: string): string
+  chooseHost: ChooseHost
+}
+
+let placing: (() => Placement) | null = null
+
+/** The path the sources of this file are given for a real folder: another host's, when useMadeUpHost put it there. */
+export function placed(realPath: string): string {
+  return placement().place(realPath)
+}
+
+function placement(): Placement {
+  if (placing) return placing()
+  const host = thisComputer({ trashItem })
+  return { place: (path) => path, chooseHost: () => host }
+}
+
+/**
+ * Makes the sources this file builds serve the folders `elsewhere` picks from a made-up second host (`madeUpHost.ts`),
+ * and the rest from this computer, as one app would serve WSL's repositories beside Windows' own. Call once, after
+ * useRealGit().
+ */
+export function useMadeUpHost(elsewhere: (realPath: string) => boolean): void {
+  beforeAll(() => {
+    const local = thisComputer({ trashItem })
+    const other = madeUpHost(fixtures.root, trashItem)
+    const appRootOf = other.appPathOf(fixtures.root)
+    placing = () => ({
+      place: (path) => (elsewhere(path) ? other.appPathOf(path) : path),
+      chooseHost: (path) => (path === appRootOf || path.startsWith(`${appRootOf}${sep}`) ? other : local),
+    })
+  })
+  afterAll(() => {
+    placing = null
+  })
+}
+
+/** A folder of this computer's, as git code is handed one; `trash` is its Recycle Bin (the fixtures' unless given). */
+export function onThisComputer(path: string, trash: TrashItem = trashItem): GitFolder {
+  return { host: thisComputer({ trashItem: trash }), path }
 }
 
 /** The Recycle Bin of a source whose test doesn't look in it. */
@@ -306,6 +360,12 @@ export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = [
   'checkout',
   'creatingBranch',
 ]
+
+/**
+ * The groups any host must pass. Finding the repositories in a folder is the library's own, done with this computer's
+ * file functions (a WSL folder is reachable through its share; a made-up host's folders are nowhere on this computer).
+ */
+export const ON_EVERY_HOST = (group: ContractGroup): boolean => group !== 'findingRepositories'
 
 let cloneSetups = 0
 

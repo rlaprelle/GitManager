@@ -9,13 +9,14 @@ import { carryingTo } from '../settledStash'
 import { withChangesStashed } from '../stash'
 import { readWorkingTree } from '../workingTree'
 import { REMOTE_BRANCH_PREFIX, checkoutRefusal, localBranchRef, overwrittenFiles } from '../parse'
-import { GitError, gitMessage } from '../runGit'
+import { GitError, gitMessage } from '../host/runGit'
 import { branchesAt, checkedOutBranch, git, hasBranchNamed, hasCommits, remotesOf } from '../refs'
 import { checkedHash, explainRefusal, whenGitFails } from '../checks'
+import { type GitFolder } from '../host/GitHost'
 
 /** The Branches part on real git: listing, checking out, creating and deleting branches. */
 export class GitBranches {
-  async getBranches(folder: string): Promise<Branches> {
+  async getBranches(folder: GitFolder): Promise<Branches> {
     const [lists, remotes] = await Promise.all([branchesAt(folder), remotesOf(folder)])
     return { ...lists, remotes }
   }
@@ -26,7 +27,7 @@ export class GitBranches {
    * along as git allows; when git refuses because they would be overwritten, returns `blocked`
    * unless `options.stash` says to stash them first (`carry` pops them back; `keep` leaves them stashed).
    */
-  async checkout(folder: string, target: CheckoutTarget, options: CheckoutOptions = {}): Promise<CheckoutResult> {
+  async checkout(folder: GitFolder, target: CheckoutTarget, options: CheckoutOptions = {}): Promise<CheckoutResult> {
     const plan = await switchPlan(folder, await branchesAt(folder), target)
     if (!options.leaveCommits) {
       const commitsLeft = await commitsOnlyOnDetachedHead(folder)
@@ -57,7 +58,7 @@ export class GitBranches {
    * renderer reaches git as an option. A switch from a detached HEAD is refused when it would leave
    * commits on no branch, unless the new branch starts where it keeps them.
    */
-  async createBranch(folder: string, request: CreateBranchRequest): Promise<OperationResult> {
+  async createBranch(folder: GitFolder, request: CreateBranchRequest): Promise<OperationResult> {
     const branches = await branchesAt(folder)
     const problem = branchNameProblem(request.name, branches, await remotesOf(folder))
     if (problem) throw new GitError(problem)
@@ -74,16 +75,16 @@ export class GitBranches {
   }
 
   /** See `deleteBranch.ts`: read from this repository alone, nothing changes. */
-  async previewDelete(folder: string, branch: ListedBranch): Promise<DeletePreview> {
+  async previewDelete(folder: GitFolder, branch: ListedBranch): Promise<DeletePreview> {
     return previewDelete(await this.deleteContext(folder), branch)
   }
 
   /** See `deleteBranch.ts`: a remote branch is deleted on its remote, so git may sign in. */
-  async deleteBranch(folder: string, request: DeleteBranchRequest): Promise<OperationResult> {
+  async deleteBranch(folder: GitFolder, request: DeleteBranchRequest): Promise<OperationResult> {
     return deleteBranch(await this.deleteContext(folder), request)
   }
 
-  private async deleteContext(folder: string): Promise<DeleteContext> {
+  private async deleteContext(folder: GitFolder): Promise<DeleteContext> {
     const [branches, currentBranch, headHasCommits] = await Promise.all([
       branchesAt(folder),
       checkedOutBranch(folder),
@@ -103,7 +104,7 @@ interface SwitchPlan {
   tracking?: string
 }
 
-async function switchPlan(folder: string, branches: BranchLists, target: CheckoutTarget): Promise<SwitchPlan> {
+async function switchPlan(folder: GitFolder, branches: BranchLists, target: CheckoutTarget): Promise<SwitchPlan> {
   return 'local' in target ? localSwitchPlan(branches, target.local) : remoteSwitchPlan(folder, branches, target.remote)
 }
 
@@ -114,7 +115,7 @@ function localSwitchPlan(branches: BranchLists, name: string): SwitchPlan {
 }
 
 /** A new local branch, named as the remote one without its remote, tracking it. */
-async function remoteSwitchPlan(folder: string, branches: BranchLists, remoteBranch: string): Promise<SwitchPlan> {
+async function remoteSwitchPlan(folder: GitFolder, branches: BranchLists, remoteBranch: string): Promise<SwitchPlan> {
   if (!hasBranchNamed(branches.remote, remoteBranch)) throw new GitError(`Unknown branch: ${remoteBranch}`)
   const name = localNameOf(remoteBranch, await remotesOf(folder))
   if (name === null) throw new GitError(`${remoteBranch} belongs to no remote`)
@@ -126,7 +127,7 @@ async function remoteSwitchPlan(folder: string, branches: BranchLists, remoteBra
  * Commits that switching away from a detached HEAD would leave on no branch, remote branch or tag;
  * `keptBy` (the start of a branch being created) keeps those it reaches.
  */
-async function commitsOnlyOnDetachedHead(folder: string, ...keptBy: string[]): Promise<number> {
+async function commitsOnlyOnDetachedHead(folder: GitFolder, ...keptBy: string[]): Promise<number> {
   if ((await checkedOutBranch(folder)) !== null || !(await hasCommits(folder))) return 0
   const count = await git(folder, ['rev-list', '--count', 'HEAD', '--not', '--branches', '--remotes', '--tags', ...keptBy])
   return Number(count.trim())
@@ -142,7 +143,7 @@ function leavesCommitsRefusal(branch: string, commitsLeft: number): string {
  * What git is given as a new branch's start: a listed branch by its full ref (a local branch may be
  * named like a remote one), or a commit's full hash.
  */
-async function startRefOf(folder: string, branches: BranchLists, start: BranchStart): Promise<string> {
+async function startRefOf(folder: GitFolder, branches: BranchLists, start: BranchStart): Promise<string> {
   if (start.kind === 'commit') return commitNamed(folder, start.hash)
   const listed = start.kind === 'local' ? branches.local : branches.remote
   if (!hasBranchNamed(listed, start.name)) throw new GitError(`Unknown branch: ${start.name}`)
@@ -150,7 +151,7 @@ async function startRefOf(folder: string, branches: BranchLists, start: BranchSt
 }
 
 /** The full hash of a commit the repository has; anything else is refused before git could read it as an option. */
-async function commitNamed(folder: string, hash: string): Promise<string> {
+async function commitNamed(folder: GitFolder, hash: string): Promise<string> {
   const found = await git(folder, ['rev-parse', '--quiet', '--verify', `${checkedHash(hash)}^{commit}`], [1])
   if (found.trim() === '') throw new GitError(`Unknown commit: ${hash}`)
   return found.trim()
@@ -165,14 +166,14 @@ type SwitchAttempt = { kind: 'switched'; hookComplaint: string | null } | ({ kin
  * `offerStash` is true, uncommitted changes that would be overwritten return `{ kind: 'blocked' }` so
  * the UI can offer to stash them first. Any other failure is a refusal, worded as git explains it.
  */
-async function switchTo(folder: string, args: string[], branch: string, offerStash: true): Promise<SwitchAttempt>
+async function switchTo(folder: GitFolder, args: string[], branch: string, offerStash: true): Promise<SwitchAttempt>
 async function switchTo(
-  folder: string,
+  folder: GitFolder,
   args: string[],
   branch: string,
   offerStash?: false,
 ): Promise<Extract<SwitchAttempt, { kind: 'switched' }>>
-async function switchTo(folder: string, args: string[], branch: string, offerStash = false): Promise<SwitchAttempt> {
+async function switchTo(folder: GitFolder, args: string[], branch: string, offerStash = false): Promise<SwitchAttempt> {
   return git(folder, ['switch', '--quiet', ...args]).then(
     () => ({ kind: 'switched', hookComplaint: null }),
     whenGitFails(async (error) => {

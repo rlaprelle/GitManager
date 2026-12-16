@@ -2,9 +2,10 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { parseUnifiedDiff } from '../../../../src/lib/parseDiff'
 import type { CompareSide, Hunk } from '../../../../src/types/git'
 import { type CompareLookup, compareSides, requireBranch } from '../compareSides'
-import { GitError } from '../runGit'
+import { GitError } from '../host/runGit'
 import { branchesAt, git } from '../refs'
 import { checkedPath, sayingDiffTooLarge } from '../checks'
+import type { GitFolder, HostPath } from '../host/GitHost'
 
 /** The Compare part on real git: comparing two files from anywhere, and a branch's files. */
 export class GitCompare {
@@ -17,38 +18,38 @@ export class GitCompare {
     return parseUnifiedDiff(await compareSides(this.compareLookup(sources), left, right).catch(sayingDiffTooLarge))
   }
 
-  async listBranchFiles(folder: string, branch: string): Promise<string[]> {
+  async listBranchFiles(folder: GitFolder, branch: string): Promise<string[]> {
     await requireBranch((name) => this.branchNamesOf(name), folder, branch)
     const listing = await git(folder, ['ls-tree', '-r', '-z', '--name-only', branch])
     return listing.split('\0').filter(Boolean)
   }
 
-  private compareLookup({ folderOf, pickedPathOf }: CompareSources): CompareLookup {
+  private compareLookup({ folderOf, pickedFileOf }: CompareSources): CompareLookup {
     return {
       folderOf,
-      pickedPathOf,
+      pickedFileOf,
       branchNamesOf: (folder) => this.branchNamesOf(folder),
       insideFolder: (folder, path) => insideFolder(folder, path),
       maxOutputBytes: this.maxDiffBytes,
     }
   }
 
-  private async branchNamesOf(folder: string): Promise<string[]> {
+  private async branchNamesOf(folder: GitFolder): Promise<string[]> {
     const { local, remote } = await branchesAt(folder)
     return [...local, ...remote].map((branch) => branch.name)
   }
 }
 
-/** What comparing needs from outside git: the folder of a repository named by id, and the path of a picked file. */
+/** What comparing needs from outside git: the folder of a repository named by id, and a picked file, each on its host. */
 export interface CompareSources {
-  folderOf(repoId: string): Promise<string>
-  pickedPathOf(fileId: string): string
+  folderOf(repoId: string): Promise<GitFolder>
+  pickedFileOf(fileId: string): HostPath
 }
 
 /** Resolves a path typed by the user against the repository, refusing anything outside its folder. */
-function insideFolder(folder: string, path: string): string {
-  const absolute = resolve(folder, checkedPath(path.trim()))
-  if (!isInside(relative(folder, absolute))) throw new GitError(`${path} is outside the repository`)
+function insideFolder(folder: GitFolder, path: string): string {
+  const absolute = resolve(folder.path, checkedPath(path.trim()))
+  if (!isInside(relative(folder.path, absolute))) throw new GitError(`${path} is outside the repository`)
   return absolute
 }
 

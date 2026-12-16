@@ -1,20 +1,20 @@
-import { stat } from 'node:fs/promises'
 import { basename, join, normalize } from 'node:path'
 import { errorMessage } from '../../../../src/lib/errorMessage'
 import type { CloneProgress, CloneRequest, Repository } from '../../../../src/types/git'
-import { FOLDER_NOT_FOUND, isFolder } from '../../folders'
+import { FOLDER_NOT_FOUND } from '../../folders'
 import { cloneInto, planClone } from '../cloneInto'
 import { lastFetchTime } from '../fetchHead'
 import { readStashCount } from '../stash'
 import { readWorkingTree } from '../workingTree'
-import { GitError, runGit } from '../runGit'
+import { GitError } from '../host/runGit'
 import { checkedOutBranch, git } from '../refs'
 import { whenGitFails } from '../checks'
+import { type GitFolder, isFolderOn, runGitIn } from '../host/GitHost'
 
 /** The git work of the Library part: a repository's list entry, the top folder of a chosen folder, and cloning. */
 export class GitRepositories {
   /** The list entry of the repository in `folder`. A repository git can't read is still listed, with the problem. */
-  async summarize(folder: string): Promise<RepositorySummary> {
+  async summarize(folder: GitFolder): Promise<RepositorySummary> {
     try {
       return await readSummary(folder)
     } catch (error) {
@@ -26,12 +26,12 @@ export class GitRepositories {
    * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository
    * it won't open (another Windows user's, a bare one, a damaged one), which is said rather than searched.
    */
-  topFolderOf(folder: string): Promise<string | null> {
+  topFolderOf(folder: GitFolder): Promise<string | null> {
     return topFolderOf(folder)
   }
 
   /** Clones as `cloneInto.ts` says, into `parent`, and answers the new repository's folder. */
-  async clone(parent: string, request: CloneRequest, signal: AbortSignal, onProgress?: (progress: CloneProgress) => void): Promise<string> {
+  async clone(parent: GitFolder, request: CloneRequest, signal: AbortSignal, onProgress?: (progress: CloneProgress) => void): Promise<string> {
     const plan = await planClone(parent, request)
     await cloneInto(parent, plan, signal, onProgress)
     return normalize(plan.destination)
@@ -45,40 +45,41 @@ export type RepositorySummary = Omit<Repository, 'id'>
  * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository it
  * won't open (another Windows user's, a bare one, a damaged one), which is said rather than searched.
  */
-async function topFolderOf(folder: string): Promise<string | null> {
+async function topFolderOf(folder: GitFolder): Promise<string | null> {
   // In English, whatever git's language is: the refusal is recognised by its words.
-  const asked = runGit(folder, ['rev-parse', '--show-toplevel'], { env: { LC_ALL: 'C' } })
+  const asked = runGitIn(folder, ['rev-parse', '--show-toplevel'], { env: { LC_ALL: 'C' } })
   return asked.then(
-    (topFolder) => normalize(topFolder.trim()),
+    (topFolder) => normalize(folder.host.fromGitPath(topFolder.trim())),
     whenGitFails(async (error) => {
-      if (!error.stderr.includes('not a git repository')) throw new GitError(`Git can’t open ${folder}: ${error.message}`)
-      if (await hasDotGit(folder)) throw new GitError(`${folder} has a .git folder, but git can’t read it as a repository`)
+      if (!error.stderr.includes('not a git repository')) throw new GitError(`Git can’t open ${folder.path}: ${error.message}`)
+      if (await hasDotGit(folder)) throw new GitError(`${folder.path} has a .git folder, but git can’t read it as a repository`)
       return null
     }),
   )
 }
 
-async function hasDotGit(folder: string): Promise<boolean> {
-  return stat(join(folder, '.git')).then(
+async function hasDotGit(folder: GitFolder): Promise<boolean> {
+  return folder.host.files.stat(join(folder.path, '.git')).then(
     () => true,
     () => false,
   )
 }
 
-async function readSummary(path: string): Promise<RepositorySummary> {
-  if (!(await isFolder(path))) throw new GitError(FOLDER_NOT_FOUND)
+async function readSummary(folder: GitFolder): Promise<RepositorySummary> {
+  if (!(await isFolderOn(folder))) throw new GitError(FOLDER_NOT_FOUND)
   const [currentBranch, changes, stashCount, lastFetch, latestCommit] = await Promise.all([
-    checkedOutBranch(path),
-    readWorkingTree(path),
-    readStashCount(path),
-    lastFetchTime(path),
-    latestCommitTime(path),
+    checkedOutBranch(folder),
+    readWorkingTree(folder),
+    readStashCount(folder),
+    lastFetchTime(folder),
+    latestCommitTime(folder),
   ])
   const changedFileCount = changes.length
+  const { path } = folder
   return { name: basename(path), path, currentBranch, changedFileCount, stashCount, lastFetch, latestCommit, problem: null }
 }
 
-function unreadableRepository(path: string, problem: string): RepositorySummary {
+function unreadableRepository({ path }: GitFolder, problem: string): RepositorySummary {
   return { name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, lastFetch: null, latestCommit: null, problem }
 }
 
@@ -87,7 +88,7 @@ function unreadableRepository(path: string, problem: string): RepositorySummary 
  * from every tip and shows the newest first. `--ignore-missing` lets a HEAD with no commit yet (a new branch) be passed over,
  * and `--` a file called HEAD.
  */
-async function latestCommitTime(folder: string): Promise<string | null> {
+async function latestCommitTime(folder: GitFolder): Promise<string | null> {
   const time = await git(folder, ['log', '-1', '--format=%cI', '--branches', '--ignore-missing', 'HEAD', '--'])
   return time.trim() || null
 }

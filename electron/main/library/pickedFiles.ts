@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PickedFile } from '../../../src/types/git'
-import { GitError } from '../git/runGit'
+import { GitError } from '../git/host/runGit'
 
 /**
  * Files the user picked with the file picker, by the id handed to the renderer. The renderer only ever

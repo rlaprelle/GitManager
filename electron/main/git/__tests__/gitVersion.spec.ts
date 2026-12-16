@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MINIMUM_GIT_VERSION, checkGit, compareVersions, gitStatusFrom, parseGitVersion } from '../gitVersion'
+import { thisComputer } from '../host/thisComputer'
 
 describe('parseGitVersion', () => {
   it('reads the version from Git for Windows and plain git output', () => {
@@ -57,13 +58,13 @@ describe('checkGit', () => {
   })
 
   it('finds the git this machine has, which the app’s own tests need to be new enough', async () => {
-    const status = await checkGit()
+    const status = await checkGit(thisComputer({ trashItem: async () => {} }))
     expect(status.state).toBe('ready')
     expect(status).toHaveProperty('version', expect.stringMatching(/^\d+\.\d+/))
   })
 
   it('says git is missing when none is on the PATH', async () => {
     vi.stubEnv('PATH', join(tmpdir(), 'no-git-here'))
-    expect(await checkGit()).toEqual({ state: 'missing', minimum: MINIMUM_GIT_VERSION })
+    expect(await checkGit(thisComputer({ trashItem: async () => {} }))).toEqual({ state: 'missing', minimum: MINIMUM_GIT_VERSION })
   })
 })

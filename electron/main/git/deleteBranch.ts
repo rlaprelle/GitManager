@@ -9,9 +9,9 @@ import {
   movedSincePreview,
 } from '../../../src/lib/deleteBranch'
 import type { BranchLists, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
-import { networkAccessFor } from './network'
 import { LOCAL_BRANCH_PREFIX, PUSH_FLAG, REMOTE_BRANCH_PREFIX, deletedTipIn, localBranchRef, parsePushPorcelain } from './parse'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 /*
  * Deleting a branch, in two steps: a preview that changes nothing, and a delete of exactly the tip the
@@ -23,7 +23,7 @@ import { GitError, runGit } from './runGit'
 
 /** What the app needs to know about the repository; GitCliDataSource reads it once per call. */
 export interface DeleteContext {
-  folder: string
+  folder: GitFolder
   branches: BranchLists
   /** The checked-out branch, or null when HEAD is detached. */
   currentBranch: string | null
@@ -71,7 +71,7 @@ async function commitsOnlyOn({ folder, headHasCommits }: DeleteContext, deleted:
   const excluding = (kind: ListedBranch['kind']) =>
     deleted.filter((branch) => branch.kind === kind).map((branch) => `--exclude=${branch.name}`)
   const kept = [...excluding('local'), '--branches', ...excluding('remote'), '--remotes', '--tags', ...(headHasCommits ? ['HEAD'] : [])]
-  const count = await runGit(folder, ['rev-list', '--count', ...deleted.map(refOf), '--not', ...kept])
+  const count = await runGitIn(folder, ['rev-list', '--count', ...deleted.map(refOf), '--not', ...kept])
   return Number(count.trim())
 }
 
@@ -99,8 +99,8 @@ function copyAmong(trackers: string[], sameName: string | null): string | undefi
 }
 
 /** The local branches whose upstream is `remote`. */
-async function trackersOf(folder: string, remote: ListedBranch): Promise<string[]> {
-  const output = await runGit(folder, ['for-each-ref', '--format=%(refname)%00%(upstream)', LOCAL_BRANCH_PREFIX])
+async function trackersOf(folder: GitFolder, remote: ListedBranch): Promise<string[]> {
+  const output = await runGitIn(folder, ['for-each-ref', '--format=%(refname)%00%(upstream)', LOCAL_BRANCH_PREFIX])
   return output
     .split('\n')
     .map((line) => line.split('\0'))
@@ -108,8 +108,8 @@ async function trackersOf(folder: string, remote: ListedBranch): Promise<string[
     .map(([refname = '']) => refname.slice(LOCAL_BRANCH_PREFIX.length))
 }
 
-async function remotesOf(folder: string): Promise<string[]> {
-  return (await runGit(folder, ['remote'])).split('\n').map((line) => line.trim()).filter(Boolean)
+async function remotesOf(folder: GitFolder): Promise<string[]> {
+  return (await runGitIn(folder, ['remote'])).split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
 /**
@@ -117,7 +117,7 @@ async function remotesOf(folder: string): Promise<string[]> {
  * Answers the tip git says it deleted, abbreviated, or null if it didn't say.
  */
 async function deleteLocal({ folder }: DeleteContext, name: string): Promise<string | null> {
-  return deletedTipIn(await runGit(folder, ['branch', '-D', '--', name]))
+  return deletedTipIn(await runGitIn(folder, ['branch', '-D', '--', name]))
 }
 
 /**
@@ -126,8 +126,8 @@ async function deleteLocal({ folder }: DeleteContext, name: string): Promise<str
  */
 async function deleteRemote({ folder }: DeleteContext, remoteBranch: string, tipHash: string): Promise<void> {
   const { remote, branch } = await ownerOf(folder, remoteBranch)
-  const network = await networkAccessFor(folder)
-  const git = (args: string[]) => runGit(folder, args, { network })
+  const network = await folder.host.networkAccess(folder.path)
+  const git = (args: string[]) => runGitIn(folder, args, { network })
   const answer = await git(['ls-remote', '--symref', '--', remote, 'HEAD'])
   if (defaultBranchIn(answer) === branch) throw new GitError(defaultBranchRefusal(remoteBranch))
   const ref = localBranchRef(branch)
@@ -137,7 +137,7 @@ async function deleteRemote({ folder }: DeleteContext, remoteBranch: string, tip
 }
 
 /** The remote a remote branch is on, and its name there. */
-async function ownerOf(folder: string, remoteBranch: string): Promise<{ remote: string; branch: string }> {
+async function ownerOf(folder: GitFolder, remoteBranch: string): Promise<{ remote: string; branch: string }> {
   const owner = splitRemoteBranch(remoteBranch, await remotesOf(folder))
   if (owner === null) throw new GitError(`${remoteBranch} belongs to no remote`)
   return owner

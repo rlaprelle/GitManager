@@ -14,7 +14,7 @@ import {
   gitInFixture,
   recycleBin,
 } from './fixtures'
-import { fixtures, useRealGit } from './realGit'
+import { fixtures, useRealGit, onThisComputer } from './realGit'
 import { readWorkingTree, workingTreeDiff } from '../workingTree'
 
 useRealGit()
@@ -35,9 +35,9 @@ describe('discardPaths', () => {
     await gitInFixture(fixtures, folder, 'add', 'notes.txt')
     await writeFile(join(folder, 'notes.txt'), 'staged + unstaged\n')
 
-    expect(await discardPaths(folder, ['notes.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded notes.txt' })
+    expect(await discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), ['notes.txt'])).toEqual({ message: 'Discarded notes.txt' })
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toContain('line 1\n')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('restores a deleted file (staged or unstaged) back from HEAD', async () => {
@@ -45,9 +45,9 @@ describe('discardPaths', () => {
     await rm(join(folder, 'old.txt'))
     await gitInFixture(fixtures, folder, 'add', 'old.txt')
 
-    expect(await discardPaths(folder, ['old.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded old.txt' })
+    expect(await discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), ['old.txt'])).toEqual({ message: 'Discarded old.txt' })
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('moves untracked files and untracked folders to the Recycle Bin', async () => {
@@ -56,9 +56,9 @@ describe('discardPaths', () => {
     await mkdir(join(folder, 'scratch'))
     await writeFile(join(folder, 'scratch', 'a.txt'), 'a\n')
     const bin = recycleBin(folder)
-    expect(await discardPaths(folder, ['draft.txt', 'scratch/'], bin.trashItem)).toEqual({ message: 'Discarded 2 files' })
+    expect(await discardPaths(onThisComputer(folder, bin.trashItem), ['draft.txt', 'scratch/'])).toEqual({ message: 'Discarded 2 files' })
     expect(bin.contents).toEqual({ 'draft.txt': 'hello\n', scratch: 'folder' })
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('moves a new file that is staged to the Recycle Bin, before a first commit too', async () => {
@@ -66,9 +66,9 @@ describe('discardPaths', () => {
     await writeFile(join(folder, 'first.txt'), 'hello\n')
     await gitInFixture(fixtures, folder, 'add', 'first.txt')
     const bin = recycleBin(folder)
-    expect(await discardPaths(folder, ['first.txt'], bin.trashItem)).toEqual({ message: 'Discarded first.txt' })
+    expect(await discardPaths(onThisComputer(folder, bin.trashItem), ['first.txt'])).toEqual({ message: 'Discarded first.txt' })
     expect(bin.contents).toEqual({ 'first.txt': 'hello\n' })
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('discards a new file that is staged and has gone from disk, with nothing to move to the Recycle Bin', async () => {
@@ -77,56 +77,56 @@ describe('discardPaths', () => {
     await gitInFixture(fixtures, folder, 'add', 'gone.txt')
     await rm(join(folder, 'gone.txt'))
     const bin = recycleBin(folder)
-    expect(await discardPaths(folder, ['gone.txt'], bin.trashItem)).toEqual({ message: 'Discarded gone.txt' })
+    expect(await discardPaths(onThisComputer(folder, bin.trashItem), ['gone.txt'])).toEqual({ message: 'Discarded gone.txt' })
     expect(bin.contents).toEqual({})
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('undoes a staged move: the file is back where it was, and what was moved is in the Recycle Bin', async () => {
     const folder = await repoWithFiles()
     await gitInFixture(fixtures, folder, 'mv', 'old.txt', 'moved.txt')
     const bin = recycleBin(folder)
-    expect(await discardPaths(folder, ['moved.txt'], bin.trashItem)).toEqual({ message: 'Discarded moved.txt' })
+    expect(await discardPaths(onThisComputer(folder, bin.trashItem), ['moved.txt'])).toEqual({ message: 'Discarded moved.txt' })
     expect(bin.contents).toEqual({ 'moved.txt': 'old content\n' })
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('undoes a staged move that changed only the case of the name', async () => {
     const folder = await repoWithFiles()
     await gitInFixture(fixtures, folder, 'mv', 'old.txt', 'OLD.txt')
-    expect(await discardPaths(folder, ['OLD.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded OLD.txt' })
+    expect(await discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), ['OLD.txt'])).toEqual({ message: 'Discarded OLD.txt' })
     expect(await readdir(folder)).toContain('old.txt')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('undoes a staged move onto another tracked file', async () => {
     const folder = await repoWithFiles()
     await gitInFixture(fixtures, folder, 'mv', '-f', 'old.txt', 'notes.txt')
-    const paths = (await readWorkingTree(folder)).map((change) => change.path)
-    await discardPaths(folder, paths, recycleBin(folder).trashItem)
+    const paths = (await readWorkingTree(onThisComputer(folder))).map((change) => change.path)
+    await discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), paths)
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toContain('line 1\n')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('loses nothing when the Recycle Bin refuses a file, and says which', async () => {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'draft.txt'), 'hello\n')
     await writeFile(join(folder, 'notes.txt'), 'edited\n')
-    const before = await readWorkingTree(folder)
+    const before = await readWorkingTree(onThisComputer(folder))
     const refusing = () => Promise.reject(new Error('Failed to move item to trash'))
-    await expect(discardPaths(folder, ['notes.txt', 'draft.txt'], refusing)).rejects.toThrow(
+    await expect(discardPaths(onThisComputer(folder, refusing), ['notes.txt', 'draft.txt'])).rejects.toThrow(
       'couldn’t move draft.txt to the Recycle Bin: Failed to move item to trash',
     )
-    expect(await readWorkingTree(folder)).toEqual(before)
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual(before)
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('edited\n')
   })
 
   it('refuses no paths, a path with no changes, and a submodule', async () => {
     const folder = await repoWithFiles()
     await addMovedSubmoduleInFixture(fixtures, folder)
-    const discard = (...paths: string[]) => discardPaths(folder, paths, recycleBin(folder).trashItem)
+    const discard = (...paths: string[]) => discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), paths)
     await expect(discard()).rejects.toThrow('No files were named')
     await expect(discard('missing.txt')).rejects.toThrow('missing.txt has no uncommitted changes')
     await expect(discard('libs/core')).rejects.toThrow('inside the submodule itself')
@@ -136,7 +136,7 @@ describe('discardPaths', () => {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'notes.txt'), 'dirty\n')
     await writeFile(join(folder, '.git', 'MERGE_HEAD'), '0'.repeat(40) + '\n')
-    await expect(discardPaths(folder, ['notes.txt'], recycleBin(folder).trashItem)).rejects.toThrow('A merge is in progress')
+    await expect(discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), ['notes.txt'])).rejects.toThrow('A merge is in progress')
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('dirty\n')
   })
 
@@ -146,11 +146,11 @@ describe('discardPaths', () => {
     await gitInFixture(fixtures, folder, 'stash', '--quiet')
     await commitInFixture(fixtures, folder, 'notes.txt', 'committed conflict\nline 2\nline 3\n', 'Diverge notes')
     await gitInFixture(fixtures, folder, 'stash', 'pop', '--quiet').catch(() => {})
-    expect(await unfinishedOperation(folder)).toBe('conflicts')
+    expect(await unfinishedOperation(onThisComputer(folder))).toBe('conflicts')
 
-    expect(await discardPaths(folder, ['notes.txt', 'notes.txt'], recycleBin(folder).trashItem)).toEqual({ message: 'Discarded notes.txt' })
+    expect(await discardPaths(onThisComputer(folder, recycleBin(folder).trashItem), ['notes.txt', 'notes.txt'])).toEqual({ message: 'Discarded notes.txt' })
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('committed conflict\nline 2\nline 3\n')
-    expect(await unfinishedOperation(folder)).toBeNull()
+    expect(await unfinishedOperation(onThisComputer(folder))).toBeNull()
   })
 })
 
@@ -236,23 +236,23 @@ describe('discardPaths, where putting a file back would overwrite one git has no
 
   it.each(cases)('refuses for $what, changing nothing', async (example) => {
     const folder = await arranged(example)
-    const before = await readWorkingTree(folder)
+    const before = await readWorkingTree(onThisComputer(folder))
     const bin = recycleBin(folder)
-    await expect(discardPaths(folder, [example.discard], bin.trashItem)).rejects.toThrow(
+    await expect(discardPaths(onThisComputer(folder, bin.trashItem), [example.discard])).rejects.toThrow(
       discardWouldOverwrite(example.discard, example.inTheWay),
     )
     expect(await readFile(join(folder, example.inTheWay), 'utf8')).toBe('mine\n')
     expect(bin.contents).toEqual({})
-    expect(await readWorkingTree(folder)).toEqual(before)
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual(before)
   })
 
   it.each(cases.filter(({ listed }) => listed))('moves it to the Recycle Bin first when everything is discarded, for $what', async (example) => {
     const folder = await arranged(example)
     const bin = recycleBin(folder)
-    const paths = (await readWorkingTree(folder)).map((change) => change.path)
-    await discardPaths(folder, paths, bin.trashItem)
+    const paths = (await readWorkingTree(onThisComputer(folder))).map((change) => change.path)
+    await discardPaths(onThisComputer(folder, bin.trashItem), paths)
     expect(bin.contents).toMatchObject({ [example.inTheWay]: 'mine\n' })
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
     expect(await readFile(join(folder, 'docs', 'guide.txt'), 'utf8')).toBe('guide\n')
   })
@@ -265,12 +265,12 @@ describe('discardPaths, where putting a file back would overwrite one git has no
     await writeFile(join(folder, 'old.txt', 'New.txt'), 'mine\n')
     await gitInFixture(fixtures, folder, 'add', '--all')
     await rename(join(folder, 'old.txt', 'New.txt'), join(folder, 'old.txt', 'new.txt'))
-    const paths = (await readWorkingTree(folder)).map((change) => change.path)
+    const paths = (await readWorkingTree(onThisComputer(folder))).map((change) => change.path)
     const bin = recycleBin(folder)
-    await discardPaths(folder, paths, bin.trashItem)
+    await discardPaths(onThisComputer(folder, bin.trashItem), paths)
     expect(Object.values(bin.contents)).toEqual(['mine\n'])
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 
   it('discards both changes of a path: the file git was told to forget, and the one still there', async () => {
@@ -278,10 +278,10 @@ describe('discardPaths, where putting a file back would overwrite one git has no
     await gitInFixture(fixtures, folder, 'rm', '--quiet', '--cached', 'old.txt')
     await writeFile(join(folder, 'old.txt'), 'mine\n')
     const bin = recycleBin(folder)
-    expect(await discardPaths(folder, ['old.txt'], bin.trashItem)).toEqual({ message: 'Discarded old.txt' })
+    expect(await discardPaths(onThisComputer(folder, bin.trashItem), ['old.txt'])).toEqual({ message: 'Discarded old.txt' })
     expect(bin.contents).toEqual({ 'old.txt': 'mine\n' })
     expect(await readFile(join(folder, 'old.txt'), 'utf8')).toBe('old content\n')
-    expect(await readWorkingTree(folder)).toEqual([])
+    expect(await readWorkingTree(onThisComputer(folder))).toEqual([])
   })
 })
 
@@ -292,12 +292,12 @@ describe('discardFileRun', () => {
     await gitInFixture(fixtures, folder, 'add', 'notes.txt')
     await writeFile(join(folder, 'notes.txt'), 'line 1\nstaged 2\nblock A\nline 4\nline 5\nline 6\nline 7\nblock B\nline 9\nline 10\n')
 
-    const diff = await workingTreeDiff(folder, 'notes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
+    const diff = await workingTreeDiff(onThisComputer(folder), 'notes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
     const hunks = diff.kind === 'hunks' ? diff.hunks : []
     const runs = changeRuns(hunks[0]!)
     expect(runs).toHaveLength(2)
 
-    expect(await discardFileRun(folder, { path: 'notes.txt', hunk: hunks[0]!, run: runs[0]! }, MAX_GIT_OUTPUT_BYTES)).toEqual({
+    expect(await discardFileRun(onThisComputer(folder), { path: 'notes.txt', hunk: hunks[0]!, run: runs[0]! }, MAX_GIT_OUTPUT_BYTES)).toEqual({
       message: 'Discarded a block of notes.txt',
     })
     const afterFirst = await readFile(join(folder, 'notes.txt'), 'utf8')
@@ -305,14 +305,14 @@ describe('discardFileRun', () => {
     expect(afterFirst).toContain('block B\n')
 
     // Discarding the last remaining unstaged block restores the working tree to the index, keeping staged changes.
-    const secondDiff = await workingTreeDiff(folder, 'notes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
+    const secondDiff = await workingTreeDiff(onThisComputer(folder), 'notes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
     const secondHunk = secondDiff.kind === 'hunks' ? secondDiff.hunks[0]! : expect.unreachable()
     const secondRun = changeRuns(secondHunk)[0]!
-    expect(await discardFileRun(folder, { path: 'notes.txt', hunk: secondHunk, run: secondRun }, MAX_GIT_OUTPUT_BYTES)).toEqual({
+    expect(await discardFileRun(onThisComputer(folder), { path: 'notes.txt', hunk: secondHunk, run: secondRun }, MAX_GIT_OUTPUT_BYTES)).toEqual({
       message: 'Discarded a block of notes.txt',
     })
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toContain('staged 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n')
-    const [remaining] = await readWorkingTree(folder)
+    const [remaining] = await readWorkingTree(onThisComputer(folder))
     expect(remaining?.staged).toBe('all')
     expect(remaining?.unstagedHalf).toBeNull()
   })
@@ -321,17 +321,17 @@ describe('discardFileRun', () => {
     const folder = await repoWithFiles()
     await writeFile(join(folder, 'brand-new.txt'), 'hi\n')
     await expect(
-      discardFileRun(folder, { path: 'brand-new.txt', hunk: { oldStart: 0, newStart: 1, context: '', lines: ['+hi'] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
+      discardFileRun(onThisComputer(folder), { path: 'brand-new.txt', hunk: { oldStart: 0, newStart: 1, context: '', lines: ['+hi'] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
     ).rejects.toThrow('untracked file')
 
     await writeFile(join(folder, 'notes.txt'), 'line 1\nchanged\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n')
     await expect(
-      discardFileRun(folder, { path: 'notes.txt', hunk: { oldStart: 1, newStart: 1, context: '', lines: ['-old', '+new'] }, run: { start: 0, end: 2 } }, MAX_GIT_OUTPUT_BYTES),
+      discardFileRun(onThisComputer(folder), { path: 'notes.txt', hunk: { oldStart: 1, newStart: 1, context: '', lines: ['-old', '+new'] }, run: { start: 0, end: 2 } }, MAX_GIT_OUTPUT_BYTES),
     ).rejects.toThrow('has changed since its diff was shown')
 
     await writeFile(join(folder, '.git', 'CHERRY_PICK_HEAD'), '0'.repeat(40) + '\n')
     await expect(
-      discardFileRun(folder, { path: 'notes.txt', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
+      discardFileRun(onThisComputer(folder), { path: 'notes.txt', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
     ).rejects.toThrow('A cherry-pick is in progress')
   })
 
@@ -341,7 +341,7 @@ describe('discardFileRun', () => {
     await gitInFixture(fixtures, folder, 'add', 'pic.bin')
     await writeFile(join(folder, 'pic.bin'), Buffer.from([0, 9, 8, 7]))
     await expect(
-      discardFileRun(folder, { path: 'pic.bin', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
+      discardFileRun(onThisComputer(folder), { path: 'pic.bin', hunk: { oldStart: 1, newStart: 1, context: '', lines: [] }, run: { start: 0, end: 1 } }, MAX_GIT_OUTPUT_BYTES),
     ).rejects.toThrow('has changed since its diff was shown')
   })
 
@@ -357,9 +357,9 @@ describe('discardFileRun', () => {
     await gitInFixture(fixtures, folder, 'commit', '--quiet', '-m', 'Add bytes')
     await writeFile(join(folder, 'bytes.txt'), bytes('first', ...middle, 'last'))
 
-    const diff = await workingTreeDiff(folder, 'bytes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
+    const diff = await workingTreeDiff(onThisComputer(folder), 'bytes.txt', 'unstaged', MAX_GIT_OUTPUT_BYTES)
     const hunk = diff.kind === 'hunks' ? diff.hunks[0]! : expect.unreachable()
-    await discardFileRun(folder, { path: 'bytes.txt', hunk, run: changeRuns(hunk)[0]! }, MAX_GIT_OUTPUT_BYTES)
+    await discardFileRun(onThisComputer(folder), { path: 'bytes.txt', hunk, run: changeRuns(hunk)[0]! }, MAX_GIT_OUTPUT_BYTES)
     expect(await readFile(join(folder, 'bytes.txt'))).toEqual(bytes('1', ...middle, 'last'))
   })
 })
@@ -368,10 +368,10 @@ describe('insideRepoPath', () => {
   it('resolves files and trailing-slash folders inside the repository and refuses escaping paths', () => {
     const repo = resolve(fixtures.root, 'repo')
     const outside = resolve(fixtures.root, 'outside.txt')
-    expect(insideRepoPath(repo, 'a/b.txt')).toBe(join(repo, 'a', 'b.txt'))
-    expect(insideRepoPath(repo, 'scratch/')).toBe(join(repo, 'scratch'))
-    expect(() => insideRepoPath(repo, '../outside.txt')).toThrow('is outside the repository')
-    expect(() => insideRepoPath(repo, '.')).toThrow('is outside the repository')
-    expect(() => insideRepoPath(repo, outside)).toThrow('is outside the repository')
+    expect(insideRepoPath(onThisComputer(repo), 'a/b.txt')).toBe(join(repo, 'a', 'b.txt'))
+    expect(insideRepoPath(onThisComputer(repo), 'scratch/')).toBe(join(repo, 'scratch'))
+    expect(() => insideRepoPath(onThisComputer(repo), '../outside.txt')).toThrow('is outside the repository')
+    expect(() => insideRepoPath(onThisComputer(repo), '.')).toThrow('is outside the repository')
+    expect(() => insideRepoPath(onThisComputer(repo), outside)).toThrow('is outside the repository')
   })
 })

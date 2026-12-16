@@ -1,4 +1,3 @@
-import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   CLONE_CANCELLED,
@@ -10,8 +9,8 @@ import {
   latestCloneProgress,
 } from '../../../src/lib/clone'
 import type { CloneProgress, CloneRequest } from '../../../src/types/git'
-import { networkAccessFor } from './network'
-import { GitDidntStop, GitError, STOPPING, type Stopping, runGit } from './runGit'
+import { type GitFolder, type HostFiles, isFolderOn, runGitIn } from './host/GitHost'
+import { GitDidntStop, GitError, STOPPING, type Stopping } from './host/runGit'
 
 /** How much of clone's stderr to keep for reading progress: its newest line is all that matters. */
 const PROGRESS_TAIL = 512
@@ -28,7 +27,7 @@ export interface ClonePlan {
 }
 
 /** Lists what is in a folder, by name. */
-export type ListFolder = (folder: string) => Promise<string[]>
+export type ListFolder = (path: string) => Promise<string[]>
 
 /**
  * Checks a clone request before git runs, so git never sees a URL it could read as an option or a
@@ -37,12 +36,16 @@ export type ListFolder = (folder: string) => Promise<string[]>
  * `listFolder` is a parameter so a test can make looking at the destination fail in a way no test
  * machine can be relied on to produce (no permission).
  */
-export async function planClone(parent: string, request: CloneRequest, listFolder: ListFolder = readdir): Promise<ClonePlan> {
+export async function planClone(
+  parent: GitFolder,
+  request: CloneRequest,
+  listFolder: ListFolder = (path) => parent.host.files.readdir(path),
+): Promise<ClonePlan> {
   const url = request.url.trim()
   const problem = cloneUrlProblem(url) ?? folderNameProblem(request.name)
   if (problem) throw new GitError(problem)
-  if (!(await isFolder(parent))) throw new GitError(`${parent} doesn’t exist any more; choose another folder`)
-  const destination = join(parent, request.name)
+  if (!(await isFolderOn(parent))) throw new GitError(`${parent.path} doesn’t exist any more; choose another folder`)
+  const destination = join(parent.path, request.name)
   const entries = await listFolder(destination).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
     if (error.code === 'ENOTDIR') return ['(a file)']
@@ -61,7 +64,7 @@ export async function planClone(parent: string, request: CloneRequest, listFolde
  * `stopping` is a parameter so a test can make git ignore the stop.
  */
 export async function cloneInto(
-  parent: string,
+  parent: GitFolder,
   plan: ClonePlan,
   signal: AbortSignal,
   onProgress: (progress: CloneProgress) => void = () => {},
@@ -80,16 +83,15 @@ export async function cloneInto(
     onProgress(progress)
   }
   try {
-    await runGit(
+    await runGitIn(
       parent,
       ['-c', 'protocol.ext.allow=never', 'clone', '--progress', '--', plan.url, plan.name],
-      { network: await networkAccessFor(parent), onStderr: hearStderr, signal },
-      stopping,
+      { network: await parent.host.networkAccess(parent.path), onStderr: hearStderr, signal, stopping },
     )
   } catch (error) {
     // Git may still be writing: removing what it made could seem to work and not last, so the user is told it's there.
     if (signal.aborted && error instanceof GitDidntStop) throw new GitError(cloneCancelledGitStillRunning(plan.destination))
-    if (signal.aborted) throw await cancelledCloneError(plan)
+    if (signal.aborted) throw await cancelledCloneError(plan, (made) => removeLeftovers(made, parent.host.files))
     if (error instanceof GitError) throw new GitError(cloneFailureMessage(error.stderr) || error.message, error.stderr)
     throw error
   }
@@ -100,7 +102,7 @@ export async function cloneInto(
  * when something still held a file, a cancel that names the folder so the user can finish the job.
  * `remove` is a parameter so a test can hold a file in a way no test machine can be relied on to.
  */
-export async function cancelledCloneError(plan: ClonePlan, remove: (plan: ClonePlan) => Promise<void> = removeLeftovers): Promise<GitError> {
+export async function cancelledCloneError(plan: ClonePlan, remove: (plan: ClonePlan) => Promise<void>): Promise<GitError> {
   const removed = await remove(plan).then(
     () => true,
     () => false,
@@ -114,16 +116,12 @@ export async function cancelledCloneError(plan: ClonePlan, remove: (plan: CloneP
  * outright, as it is on Windows. Retries, because there a helper that was just stopped can hold a
  * file for a moment.
  */
-export async function removeLeftovers(plan: ClonePlan): Promise<void> {
+export async function removeLeftovers(plan: ClonePlan, files: HostFiles): Promise<void> {
   const removal = { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
   if (plan.createsFolder) {
-    await rm(plan.destination, removal)
+    await files.rm(plan.destination, removal)
     return
   }
-  const entries = await readdir(plan.destination).catch(() => [])
-  await Promise.all(entries.map((entry) => rm(join(plan.destination, entry), removal)))
-}
-
-async function isFolder(path: string): Promise<boolean> {
-  return (await stat(path).catch(() => null))?.isDirectory() ?? false
+  const entries = await files.readdir(plan.destination).catch(() => [])
+  await Promise.all(entries.map((entry) => files.rm(join(plan.destination, entry), removal)))
 }

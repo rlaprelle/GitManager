@@ -1,7 +1,8 @@
 import { normalize } from 'node:path'
 import type { FolderSearchResult, FoundRepository, PickedFile } from '../../../src/types/git'
-import { FOLDER_NOT_FOUND, isFolder } from '../folders'
-import { GitError } from '../git/runGit'
+import { FOLDER_NOT_FOUND } from '../folders'
+import { type ChooseHost, type GitFolder, type HostPath, isFolderOn } from '../git/host/GitHost'
+import { GitError } from '../git/host/runGit'
 import { FolderSearch } from './folderSearch'
 import { PickedFiles } from './pickedFiles'
 
@@ -43,7 +44,7 @@ export interface LibraryPickers {
  * The app's own concerns about repositories, apart from git: the saved list, the folder and file pickers, the folder
  * being searched for repositories, the files picked for Compare, the folder to clone into and the one clone that may
  * run. It runs no git. Everything the renderer names (a repository, a find, a picked file) arrives as an id, and only
- * this class turns an id into a folder.
+ * this class turns an id into a folder, on the host its git runs on (`chooseHost`, from where the folder is).
  */
 export class RepositoryLibrary {
   private readonly chooseFolder: ChooseFolder
@@ -65,6 +66,7 @@ export class RepositoryLibrary {
   constructor(
     private readonly catalog: RepositoryCatalog,
     { chooseFolder, chooseFile = async () => null }: LibraryPickers,
+    private readonly chooseHost: ChooseHost,
   ) {
     this.chooseFolder = chooseFolder
     this.chooseFile = chooseFile
@@ -90,10 +92,15 @@ export class RepositoryLibrary {
    * The repository's folder, checked to exist: on Windows a missing working folder makes starting git fail exactly as if
    * git weren't installed.
    */
-  async folderOf(repoId: string): Promise<string> {
-    const repo = await this.stored(repoId)
-    if (!(await isFolder(repo.path))) throw new GitError(`${FOLDER_NOT_FOUND}: ${repo.path}`)
-    return repo.path
+  async folderOf(repoId: string): Promise<GitFolder> {
+    const folder = this.at((await this.stored(repoId)).path)
+    if (!(await isFolderOn(folder))) throw new GitError(`${FOLDER_NOT_FOUND}: ${folder.path}`)
+    return folder
+  }
+
+  /** A folder or file, on the host its repository's git would run on. */
+  at(path: string): HostPath {
+    return { host: this.chooseHost(path), path }
   }
 
   async remove(repoId: string): Promise<StoredRepository> {
@@ -136,14 +143,14 @@ export class RepositoryLibrary {
    * Runs `clone` into the folder chooseCloneFolder remembered, one clone at a time, with the signal cancelClone aborts;
    * adds the folder it answers to the list.
    */
-  async clone(clone: (parent: string, signal: AbortSignal) => Promise<string>): Promise<StoredRepository> {
+  async clone(clone: (parent: GitFolder, signal: AbortSignal) => Promise<string>): Promise<StoredRepository> {
     const parent = this.cloneFolder
     if (parent === null) throw new GitError('Choose a folder to clone into first')
     if (this.stopRunningClone) throw new GitError('A clone is already running')
     const stop = new AbortController()
     this.stopRunningClone = stop
     try {
-      const destination = await clone(parent, stop.signal)
+      const destination = await clone(this.at(parent), stop.signal)
       return (await this.catalog.add(destination)).repository
     } finally {
       this.stopRunningClone = null
@@ -159,7 +166,7 @@ export class RepositoryLibrary {
     return chosen === null ? null : this.pickedFiles.add(normalize(chosen))
   }
 
-  pickedPathOf(fileId: string): string {
-    return this.pickedFiles.pathOf(fileId)
+  pickedFileOf(fileId: string): HostPath {
+    return this.at(this.pickedFiles.pathOf(fileId))
   }
 }
