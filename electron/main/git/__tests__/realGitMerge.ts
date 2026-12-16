@@ -1,8 +1,8 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { GitCliDataSource } from '../GitCliDataSource'
+import type { GitCliDataSource } from '../GitCliDataSource'
 import { createMergeRepository, createScratchRepository, fixtureGit, gitInFixture } from './fixtures'
-import { fixtures, memoryCatalog, trashItem } from './realGit'
+import { fixtures, gitCliSource } from './realGit'
 
 // What the merge specs on real git share (merge.<area>.spec.ts, split so that they run side by side).
 // Each file calls useRealGit() for fixtures of its own.
@@ -17,11 +17,7 @@ export function repositoryName(prefix: string): string {
 /** A source whose only repository, 'repo', is `folder`. */
 export function sourceOver(folder: string): GitCliDataSource {
   const stored = { id: 'repo', path: folder }
-  return new GitCliDataSource(
-    memoryCatalog([stored]),
-    async () => null,
-    trashItem,
-  )
+  return gitCliSource([stored])
 }
 
 /** A fresh merge repository (see createMergeRepository) and a source over it. */

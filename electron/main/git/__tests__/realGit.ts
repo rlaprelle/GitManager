@@ -3,7 +3,10 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
-import { type AddedRepository, GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
+import type { AddedRepository, ChooseFile, ChooseFolder, RepositoryCatalog, StoredRepository } from '../../library/RepositoryLibrary'
+import { RepositoryLibrary } from '../../library/RepositoryLibrary'
+import { GitCli } from '../GitCli'
+import { GitCliDataSource } from '../GitCliDataSource'
 import {
   type Fixtures,
   commitInFixture,
@@ -106,7 +109,22 @@ export function sourceFor(...repositories: StoredRepository[]): GitCliDataSource
 }
 
 export function choosing(chosenFolder: string | null, ...repositories: StoredRepository[]): GitCliDataSource {
-  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder, trashItem)
+  return gitCliSource(repositories, { chooseFolder: async () => chosenFolder })
+}
+
+/** What a real-git source is built with, beyond its repositories; a test gives only what it looks at. */
+export interface SourceOptions {
+  chooseFolder?: ChooseFolder
+  chooseFile?: ChooseFile
+  /** The most a diff may be (GitCli's maxDiffBytes). */
+  maxDiffBytes?: number
+}
+
+/** A real-git source over these repositories, as the app builds one, with the fixtures' Recycle Bin. */
+export function gitCliSource(repositories: StoredRepository[], options: SourceOptions = {}): GitCliDataSource {
+  const { chooseFolder = async () => null, chooseFile, maxDiffBytes } = options
+  const library = new RepositoryLibrary(memoryCatalog(repositories), { chooseFolder, chooseFile })
+  return new GitCliDataSource(library, new GitCli({ trashItem, maxDiffBytes }))
 }
 
 /** The Recycle Bin of a source whose test doesn't look in it. */

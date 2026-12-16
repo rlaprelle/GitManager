@@ -1,6 +1,8 @@
 import { join } from 'node:path'
 import { IpcEvent } from '../shared/channels'
+import { GitCli } from './git/GitCli'
 import { GitCliDataSource } from './git/GitCliDataSource'
+import { RepositoryLibrary } from './library/RepositoryLibrary'
 import { checkGit } from './git/gitVersion'
 import { type IpcRegistrar, registerIpcHandlers } from './ipc'
 import { type MainWindowFiles, type WindowClass, type WindowLike, bringToFront, openMainWindow } from './mainWindow'
@@ -77,7 +79,7 @@ export function startApp<Window extends WindowLike>(electron: ElectronLike<Windo
     const repositories = new RepositoryStore(join(app.getPath('userData'), REPOSITORIES_FILE))
     const pickers = nativePickers(dialog, () => BrowserWindow.getAllWindows()[0])
     const trashItem = (path: string) => shell.trashItem(path)
-    const source = new GitCliDataSource(repositories, pickers.chooseFolder, trashItem, pickers.chooseFile)
+    const source = new GitCliDataSource(new RepositoryLibrary(repositories, pickers), new GitCli({ trashItem }))
     const tellWindowsUpdateIsReady = (version: string) => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IpcEvent.UpdateReady, version)
     }

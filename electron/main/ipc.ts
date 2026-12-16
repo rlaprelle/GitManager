@@ -24,7 +24,7 @@ import type {
   StashResolutions,
 } from '../../src/types/git'
 import { IpcChannel, IpcEvent } from '../shared/channels'
-import { COMMIT_HASH } from './git/GitCliDataSource'
+import { COMMIT_HASH } from './git/GitCli'
 import type { UpdateChecks } from './updates'
 
 /** The part of ipcMain the handlers need, so they can be tested without Electron. */

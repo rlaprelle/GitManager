@@ -37,8 +37,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/composables/useFindBox.ts': ['repositories', 'branches'],
   'src/composables/repositoryListMemory.ts': ['repositories'],
   'electron/main/git/cloneInto.ts': ['repositories'],
-  'electron/main/git/findRepositories.ts': ['repositories'],
-  'electron/main/git/folderSearch.ts': ['repositories'],
+  'electron/main/library/findRepositories.ts': ['repositories'],
+  'electron/main/library/folderSearch.ts': ['repositories'],
   'electron/main/git/processTree.ts': ['repositories'],
   'electron/main/repositoryStore.ts': ['repositories'],
   'electron/main/pickers.ts': ['repositories', 'diff'],
@@ -90,6 +90,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/largeDiff.ts': ['diff'],
   'src/composables/diffModeMemory.ts': ['diff'],
   'electron/main/git/compareSides.ts': ['diff'],
+  'electron/main/library/pickedFiles.ts': ['diff'],
 
   'src/components/diff/UntrackedFolder.vue': ['uncommitted'],
   'src/components/diff/SubmoduleChange.vue': ['uncommitted'],
