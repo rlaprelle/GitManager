@@ -1,0 +1,93 @@
+import { stat } from 'node:fs/promises'
+import { basename, join, normalize } from 'node:path'
+import { errorMessage } from '../../../../src/lib/errorMessage'
+import type { CloneProgress, CloneRequest, Repository } from '../../../../src/types/git'
+import { FOLDER_NOT_FOUND, isFolder } from '../../folders'
+import { cloneInto, planClone } from '../cloneInto'
+import { lastFetchTime } from '../fetchHead'
+import { readStashCount } from '../stash'
+import { readWorkingTree } from '../workingTree'
+import { GitError, runGit } from '../runGit'
+import { checkedOutBranch, git } from '../refs'
+import { whenGitFails } from '../checks'
+
+/** The git work of the Library part: a repository's list entry, the top folder of a chosen folder, and cloning. */
+export class GitRepositories {
+  /** The list entry of the repository in `folder`. A repository git can't read is still listed, with the problem. */
+  async summarize(folder: string): Promise<RepositorySummary> {
+    try {
+      return await readSummary(folder)
+    } catch (error) {
+      return unreadableRepository(folder, errorMessage(error))
+    }
+  }
+
+  /**
+   * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository
+   * it won't open (another Windows user's, a bare one, a damaged one), which is said rather than searched.
+   */
+  topFolderOf(folder: string): Promise<string | null> {
+    return topFolderOf(folder)
+  }
+
+  /** Clones as `cloneInto.ts` says, into `parent`, and answers the new repository's folder. */
+  async clone(parent: string, request: CloneRequest, signal: AbortSignal, onProgress?: (progress: CloneProgress) => void): Promise<string> {
+    const plan = await planClone(parent, request)
+    await cloneInto(parent, plan, signal, onProgress)
+    return normalize(plan.destination)
+  }
+}
+
+/** What a repository's list entry says, as git reads it; `GitCliDataSource` adds the id the renderer knows it by. */
+export type RepositorySummary = Omit<Repository, 'id'>
+
+/**
+ * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository it
+ * won't open (another Windows user's, a bare one, a damaged one), which is said rather than searched.
+ */
+async function topFolderOf(folder: string): Promise<string | null> {
+  // In English, whatever git's language is: the refusal is recognised by its words.
+  const asked = runGit(folder, ['rev-parse', '--show-toplevel'], { env: { LC_ALL: 'C' } })
+  return asked.then(
+    (topFolder) => normalize(topFolder.trim()),
+    whenGitFails(async (error) => {
+      if (!error.stderr.includes('not a git repository')) throw new GitError(`Git can’t open ${folder}: ${error.message}`)
+      if (await hasDotGit(folder)) throw new GitError(`${folder} has a .git folder, but git can’t read it as a repository`)
+      return null
+    }),
+  )
+}
+
+async function hasDotGit(folder: string): Promise<boolean> {
+  return stat(join(folder, '.git')).then(
+    () => true,
+    () => false,
+  )
+}
+
+async function readSummary(path: string): Promise<RepositorySummary> {
+  if (!(await isFolder(path))) throw new GitError(FOLDER_NOT_FOUND)
+  const [currentBranch, changes, stashCount, lastFetch, latestCommit] = await Promise.all([
+    checkedOutBranch(path),
+    readWorkingTree(path),
+    readStashCount(path),
+    lastFetchTime(path),
+    latestCommitTime(path),
+  ])
+  const changedFileCount = changes.length
+  return { name: basename(path), path, currentBranch, changedFileCount, stashCount, lastFetch, latestCommit, problem: null }
+}
+
+function unreadableRepository(path: string, problem: string): RepositorySummary {
+  return { name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, lastFetch: null, latestCommit: null, problem }
+}
+
+/**
+ * When the newest commit on a local branch or a detached HEAD was committed; null in a repository with none. Git starts
+ * from every tip and shows the newest first. `--ignore-missing` lets a HEAD with no commit yet (a new branch) be passed over,
+ * and `--` a file called HEAD.
+ */
+async function latestCommitTime(folder: string): Promise<string | null> {
+  const time = await git(folder, ['log', '-1', '--format=%cI', '--branches', '--ignore-missing', 'HEAD', '--'])
+  return time.trim() || null
+}

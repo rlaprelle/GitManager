@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
 import type { AddedRepository, ChooseFile, ChooseFolder, RepositoryCatalog, StoredRepository } from '../../library/RepositoryLibrary'
 import { RepositoryLibrary } from '../../library/RepositoryLibrary'
-import { GitCli } from '../GitCli'
+import { gitParts } from '../gitParts'
 import { GitCliDataSource } from '../GitCliDataSource'
 import {
   type Fixtures,
@@ -124,7 +124,7 @@ export interface SourceOptions {
 export function gitCliSource(repositories: StoredRepository[], options: SourceOptions = {}): GitCliDataSource {
   const { chooseFolder = async () => null, chooseFile, maxDiffBytes } = options
   const library = new RepositoryLibrary(memoryCatalog(repositories), { chooseFolder, chooseFile })
-  return new GitCliDataSource(library, new GitCli({ trashItem, maxDiffBytes }))
+  return new GitCliDataSource(library, gitParts({ trashItem, maxDiffBytes }))
 }
 
 /** The Recycle Bin of a source whose test doesn't look in it. */
@@ -295,7 +295,17 @@ async function changeInRuns(folder: string): Promise<void> {
  * GitCliDataSource.contractChanges.spec.ts, so a group added to the contract runs on real git without
  * being named anywhere.
  */
-export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = ['reading', 'clone', 'findingRepositories', 'checkout', 'creatingBranch']
+export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = [
+  'readingLibrary',
+  'readingHistory',
+  'readingBranches',
+  'readingWorkingTree',
+  'readingCompare',
+  'clone',
+  'findingRepositories',
+  'checkout',
+  'creatingBranch',
+]
 
 let cloneSetups = 0
 

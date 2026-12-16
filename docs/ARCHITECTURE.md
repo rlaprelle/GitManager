@@ -16,7 +16,8 @@ How Git Manager is built: the layers, the data model, the contract with git, and
                 ▼
      services/MockGitDataSource.ts            browser: serves the sample data in memory
      services/IpcGitDataSource.ts             desktop: forwards each call to the main process,
-                                              where electron/main/git/GitCliDataSource runs git
+                                              where electron/main/git/GitCliDataSource finds the
+                                              repository (library/) and runs git (git/parts/)
 
      lib/*.ts                                 pure functions: what the components draw from, and
                                               the rules and wording both data sources share
@@ -111,7 +112,7 @@ Decisions that shape this model:
 
 ## The `GitDataSource` contract
 
-`src/services/GitDataSource.ts`:
+`src/services/GitDataSource.ts` is the sum of eight parts (see "The parts of a data source" below), so its calls are listed here as one table:
 
 | Method | Returns | Mock (browser) | Real git (desktop, `GitCliDataSource`) |
 |---|---|---|---|
@@ -204,10 +205,38 @@ A fast-forward has no tree to build and no conflicts to resolve (steps 1 and 3):
 
 **Amending** (`previewAmend(repoId)` → `AmendPreview { hash, message, onRemote }`, then `commit` with `CommitRequest.amend`; real git in `commit.ts`, the mode in `stagingFlow.ts`). Whether it can start is `whyNoAmend` alone (through `amendAvailability`: no branch, no commit yet, an unfinished operation), which `previewAmend` refuses with too. The amend is then refused by `commitRefusal` in the commit's order, with `lastCommitMoved` or `NO_COMMIT_YET` where a commit has nothing staged, and runs as `git commit --amend -F -` with the same identity check, hooks and hook naming. `onRemote` is every remote-tracking branch that contains the commit (`for-each-ref --contains`, symrefs left out), and makes the warning (`pushedAmendWarning`, the upstream named first). Afterwards `pushButton` keeps Push available with `divergedPushNote` while the branch is ahead and behind, and a push is refused with `divergedPushRefusal` (the mock before pushing; real git when the remote rejects a branch the list read as diverged). `AmendMode` keeps the branch it was turned on for and sends it as the request's `branch`, so after a checkout (here, or one a refresh finds) the button and both sources refuse with `amendBranchLeft`, keeping the message. In amend mode the draft is the commit's message, and the draft set aside comes back when it ends. The mode is kept per repository, as drafts are (a repository in amend mode opens on the Uncommitted changes row, and taking it off the list ends it), and `amendTicked` keeps the checkbox ticked while the preview is read. **Amend…** in `CommitDetailsHeader` shows only on the checked-out branch's last commit, and opens the Uncommitted changes row even with nothing changed (the diff area says `NOTHING_CHANGED`).
 
-**Contract tests.** `src/services/__tests__/gitDataSourceContract.ts` holds a suite of rules any data source must follow whatever repositories it serves, in named groups (`CONTRACT_GROUPS`: reading, clone, checkout, creating and deleting a branch, the remote operations, changes in the way of a switch or a pull, merging, staging and committing, discarding, stashing, resolving a stash's conflicts). Its tests' titles are the list of rules. In outline:
+
+### The parts of a data source
+
+`GitDataSource` is made of eight interfaces in `src/services/parts/`, one per area of the screen, so a part can be added to, read or replaced without the rest:
+
+| Part | Calls |
+|---|---|
+| Library (`LibrarySource`) | listRepositories, addRepository, findRepositories, stopFinding, addFoundRepositories, chooseCloneFolder, cloneRepository, cancelClone, removeRepository |
+| History (`HistorySource`) | getHistory, locateCommit, getCommitDetails, getCommitFiles, getFileDiff |
+| Branches (`BranchesSource`) | getBranches, checkout, createBranch, previewDelete, deleteBranch |
+| Working tree and commits (`WorkingTreeSource`) | getWorkingTreeFiles, getWorkingTreeDiff, stage, unstage, stageRun, unstageRun, discard, discardRun, getCommitIdentity, setCommitIdentity, commit, previewAmend |
+| Stashes (`StashesSource`) | getStashes, getStashFiles, getStashFileDiff, createStash, previewStash, getStashConflicts, applyStash, popStash, dropStash |
+| Merging (`MergingSource`) | getUnfinishedOperation, previewMerge, getMergeConflicts, merge |
+| Remotes (`RemotesSource`) | fetch, pull, push |
+| Compare (`CompareSource`) | compareFiles, chooseCompareFile, listBranchFiles |
+
+**Where a new call belongs:** in the part whose button starts it. Checkout with the changes stashed is Branches, pull with the changes stashed is Remotes, and History's lane layout, which reads the branches, is History. A call that starts a new area of the screen may need a new part: add its interface beside the others, to `GitDataSource`'s `extends`, and to `GitParts` on real git.
+
+**Parts share git helpers, not each other's interfaces.** Branches and Remotes call `withChangesStashed` (`stash.ts`) directly rather than being handed the Stashes part, so replacing the Stashes part doesn't change how a checkout or a pull stashes: moving a branch with the changes stashed is git mechanics, not something the Stashes part offers. What several parts read of a repository is in `electron/main/git/refs.ts` (its branches, remotes, upstreams and counts of commits), and the checks they all make in `checks.ts` (hashes, paths, and how git failed).
+
+**Real git** is three pieces in the main process:
+
+- `RepositoryLibrary` (`electron/main/library/`) keeps the app's own concerns: the saved list, the folder and file pickers, the folder search, the files picked for Compare, the folder to clone into and the one clone that may run. It is the only piece that turns an id into a folder, and it runs no git.
+- `GitParts` (`electron/main/git/gitParts.ts`) is one class per part in `electron/main/git/parts/` (`GitHistory`, `GitBranches` and so on, and `GitRepositories` for the git work of the Library part: a repository's list entry, the top folder of a chosen folder, cloning). Each call is given a repository's folder, never an id.
+- `GitCliDataSource` implements `GitDataSource`: it asks the library for the folder and hands the call to its part. Adding and cloning need both, so they are put together there. Any one part can be replaced on its own (`GitCliDataSource.parts.spec.ts` does it).
+
+The mock is not split: its parts share one copy of the sample data, and splitting it would only pass that copy around.
+
+**Contract tests.** `src/services/__tests__/gitDataSourceContract.ts` holds a suite of rules any data source must follow whatever repositories it serves, in named groups (`CONTRACT_GROUPS`: reading, one group per part, then clone, checkout, creating and deleting a branch, the remote operations, changes in the way of a switch or a pull, merging, staging and committing, discarding, stashing, resolving a stash's conflicts), which `CONTRACT_PARTS` lists by the part they hold to its rules. Its tests' titles are the list of rules. In outline:
 
 - **What is read hangs together.** Ids, branch names and hashes are unique; the checked-out branch is one of the local branches (unless HEAD is detached, or the repository has no commits yet); a limited history page is the start of the whole history (graph rows aside, since layout depends on what the page holds); every changed file has a diff; a repository's `changedFileCount` is as many uncommitted changes as it lists, each marked consistently and with a diff of its own kind, and a path it doesn't list is refused; swapping the two sides of a compare inverts the diff (ignoring git's function-name labels, which come from the left file).
-- **An operation does what its message says, and nothing else.** Each group of them (every one but reading) runs on a fresh repository per test, built by a factory the caller passes in for it.
+- **An operation does what its message says, and nothing else.** Each group of them (every one but the reading groups) runs on a fresh repository per test, built by a factory the caller passes in for it.
 - **What is unknown, or could be read as a git option, is refused and changes nothing**: a repository, branch or commit the source doesn't have, and names such as `-f`, `--orphan=x` and `--force`.
 
 It runs against the mock (`src/services/__tests__/MockGitDataSource.spec.ts`, every group through `describeGitDataSourceContract`) and against real git on fixture repositories, so the two can't drift apart. Real git is slow, so its groups are spread over two files that run side by side: `GitCliDataSource.contract.spec.ts` runs the groups `READING_CONTRACT_GROUPS` names, and `GitCliDataSource.contractChanges.spec.ts` every other group, so a group added to the contract runs on real git without being named anywhere. A rule both must follow belongs in the suite; what only real git does is tested in the other `GitCliDataSource.<area>.spec.ts` files (`realGit.ts` is what they share).
@@ -383,7 +412,7 @@ A pane's own heading and its buttons (Repositories, Branches) sit outside its sc
 
 ```
  Electron main process (Node)          electron/main/index.ts → startApp.ts, ipc.ts
-   │  window, native pickers, repositories.json, updates, runs git (GitCliDataSource)
+   │  window, native pickers, repositories.json, updates, runs git (GitCliDataSource: library/, git/parts/)
    │
    │  ipcMain.handle ◄──── ipcRenderer.invoke         answers: IpcResult { ok, value | message }
    ▼
