@@ -8,7 +8,7 @@ import { type StoppableProcess, stopProcessTree } from '../host/processTree'
 import { GitError, type Stopping } from '../host/runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
 import { onThisComputer } from './realGit'
-import { NODE_FILES } from '../host/thisComputer'
+import { NODE_FILES, thisComputer } from '../host/thisComputer'
 
 // Cloning for real, with progress, is in the data-source contract (its clone group, run on real git by
 // GitCliDataSource.contract.spec), and cancelling one in GitCliDataSource.reading.spec. These are the
@@ -157,7 +157,9 @@ describe('cloneInto', () => {
       const stop = new AbortController()
       let stray: StoppableProcess | undefined
       const ignoresTheStop: Stopping = { stop: (child) => void (stray = child), exitWaitMs: 300 }
-      const clone = cloneInto(onThisComputer(parent), { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal, () => {}, ignoresTheStop)
+      // The host's own way of stopping git is the one a clone uses.
+      const host = thisComputer({ trashItem: async () => {}, stopping: ignoresTheStop })
+      const clone = cloneInto({ host, path: parent }, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal)
       clone.catch(() => {})
       try {
         await gitHasStartedSsh()

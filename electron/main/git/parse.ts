@@ -2,8 +2,8 @@ import { type OverwrittenFiles, overwriteRefusal } from '../../../src/lib/overwr
 import { divergedPushRefusal } from '../../../src/lib/remoteButtons'
 import type { BranchLists, CommitDetails, FileChange, FileStatus, TrackedBranch } from '../../../src/types/git'
 
-// Parsers for the machine-readable git output GitCliDataSource asks for. Each documents the
-// exact format string it expects; the commands that produce it live in GitCliDataSource.
+// Parsers for the machine-readable git output the parts of real git ask for. Each documents the
+// exact format string it expects; the commands that produce it live in the parts (`parts/`) and their helpers.
 
 const NUL = '\0'
 const UNIT = '\x1f'

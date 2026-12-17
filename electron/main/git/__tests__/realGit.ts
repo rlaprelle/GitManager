@@ -119,7 +119,7 @@ export function choosing(chosenFolder: string | null, ...repositories: StoredRep
 export interface SourceOptions {
   chooseFolder?: ChooseFolder
   chooseFile?: ChooseFile
-  /** The most a diff may be (GitCli's maxDiffBytes). */
+  /** The most a diff may be (`gitParts`' maxDiffBytes). */
   maxDiffBytes?: number
 }
 

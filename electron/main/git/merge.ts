@@ -153,8 +153,7 @@ const UNFINISHED_MARKERS: [string, UnfinishedOperation][] = [
 
 /** An operation someone started (in a terminal) and hasn't finished. Runs on every refresh, so it asks git little. */
 export async function unfinishedOperation(folder: GitFolder): Promise<UnfinishedOperation | null> {
-  const output = await git(folder, ['rev-parse', ...UNFINISHED_MARKERS.flatMap(([name]) => ['--git-path', name])])
-  // Each path is relative to the folder, or absolute (in a linked worktree, say).
+  const output = await git(folder, ['rev-parse', '--path-format=absolute', ...UNFINISHED_MARKERS.flatMap(([name]) => ['--git-path', name])])
   const paths = output.split('\n').map((line) => line.trim()).filter(Boolean)
   const found = await Promise.all(paths.map((path) => exists(folder, appPathOf(folder, path))))
   const marker = found.indexOf(true)

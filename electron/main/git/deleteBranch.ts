@@ -21,7 +21,7 @@ import { type GitFolder, runGitIn } from './host/GitHost'
  * it finds), so the tip git reports deleting is checked afterwards, and named when it isn't the one expected.
  */
 
-/** What the app needs to know about the repository; GitCliDataSource reads it once per call. */
+/** What the app needs to know about the repository; `GitBranches` reads it once per call. */
 export interface DeleteContext {
   folder: GitFolder
   branches: BranchLists

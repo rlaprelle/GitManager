@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import type { Stats } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { GitHost } from '../../git/host/GitHost'
@@ -100,7 +101,12 @@ describe('RepositoryLibrary', () => {
   })
 
   it('gives each folder the host its path chooses, for a repository, a folder to clone into and a picked file', async () => {
-    const elsewhere = { ...here, name: 'elsewhere' } satisfies GitHost
+    // Its files have the repository's folder, which this computer's disk doesn't.
+    const elsewhere = {
+      ...here,
+      name: 'elsewhere',
+      files: { ...here.files, stat: async () => ({ isDirectory: () => true }) as Stats },
+    } satisfies GitHost
     const chooseHost = (path: string) => (path.includes('elsewhere') ? elsewhere : here)
     const away = join(root, 'elsewhere')
     const library = new RepositoryLibrary(
@@ -119,8 +125,8 @@ describe('RepositoryLibrary', () => {
     expect(library.at(root).host).toBe(here)
     expect(cloneHost).toBe(elsewhere)
     expect(library.pickedFileOf(file!.fileId).host).toBe(elsewhere)
-    // The host's own files say whether the folder is there: this one isn't.
-    await expect(library.folderOf('away')).rejects.toThrow(`Folder not found: ${away}`)
+    // The host's own files say whether the folder is there.
+    expect(await library.folderOf('away')).toEqual({ host: elsewhere, path: away })
   })
 
   it('offers no picked file where there is no file picker', async () => {

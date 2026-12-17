@@ -10,7 +10,7 @@ import {
 } from '../../../src/lib/clone'
 import type { CloneProgress, CloneRequest } from '../../../src/types/git'
 import { type GitFolder, type HostFiles, isFolderOn, runGitIn } from './host/GitHost'
-import { GitDidntStop, GitError, STOPPING, type Stopping } from './host/runGit'
+import { GitDidntStop, GitError } from './host/runGit'
 
 /** How much of clone's stderr to keep for reading progress: its newest line is all that matters. */
 const PROGRESS_TAIL = 512
@@ -60,15 +60,13 @@ export async function planClone(
  * says. Aborting `signal` stops git and its helpers, removes what the clone made, and rejects with
  * CLONE_CANCELLED (see cancelledCloneError). A git that doesn't stop is left alone, and the rejection
  * names the folder it is in. An abort that comes after git has finished changes nothing: the clone is made.
- *
- * `stopping` is a parameter so a test can make git ignore the stop.
+ * Git is stopped the host's way (a test gives `thisComputer` a `stopping` that ignores the stop).
  */
 export async function cloneInto(
   parent: GitFolder,
   plan: ClonePlan,
   signal: AbortSignal,
   onProgress: (progress: CloneProgress) => void = () => {},
-  stopping: Stopping = STOPPING,
 ): Promise<void> {
   // Cancelled while the request was being checked: git never starts.
   if (signal.aborted) throw new GitError(CLONE_CANCELLED)
@@ -86,7 +84,7 @@ export async function cloneInto(
     await runGitIn(
       parent,
       ['-c', 'protocol.ext.allow=never', 'clone', '--progress', '--', plan.url, plan.name],
-      { network: await parent.host.networkAccess(parent.path), onStderr: hearStderr, signal, stopping },
+      { network: await parent.host.networkAccess(parent.path), onStderr: hearStderr, signal },
     )
   } catch (error) {
     // Git may still be writing: removing what it made could seem to work and not last, so the user is told it's there.

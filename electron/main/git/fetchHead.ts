@@ -29,7 +29,7 @@ export async function preservingFetchHead(folder: GitFolder, fetch: () => Promis
 }
 
 async function fetchHeadPath(folder: GitFolder): Promise<string> {
-  return appPathOf(folder, await runGitIn(folder, ['rev-parse', '--git-path', 'FETCH_HEAD']))
+  return appPathOf(folder, await runGitIn(folder, ['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD']))
 }
 
 async function snapshotOf(files: HostFiles, path: string): Promise<FileSnapshot | null> {

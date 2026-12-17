@@ -20,27 +20,36 @@ export function madeUpHost(root: string, trashItem: TrashItem): MadeUpHost {
   const local = thisComputer({ trashItem })
   const toGitPath = (path: string) => swapRoot(path, appRoot, root)
   const fromGitPath = (path: string) => swapRoot(path, root, appRoot)
-  const files = filesThrough(toGitPath)
+  // Only an app path of this host's is a file of it: a real path, opened without conversion, is refused.
+  const real = (path: string) => {
+    if (!isUnder(path, appRoot)) throw new Error(`Not a path of the made-up host: ${path}`)
+    return toGitPath(path)
+  }
+  const files = filesThrough(real)
   return {
     name: 'a made-up host',
-    run: (folder, args, options) => local.run(toGitPath(folder), args, options),
-    runBytes: (folder, args, options) => local.runBytes(toGitPath(folder), args, options),
-    networkAccess: (folder) => local.networkAccess(toGitPath(folder)),
+    run: (folder, args, options) => local.run(real(folder), args, options),
+    runBytes: (folder, args, options) => local.runBytes(real(folder), args, options),
+    networkAccess: (folder) => local.networkAccess(real(folder)),
     toGitPath,
     fromGitPath,
     files,
     // Under the root, so git is handed them, and the app opens them, by their own paths too.
     temporaryFolder: async (prefix) => fromGitPath(await mkdtemp(join(root, prefix))),
-    trash: (path) => trashItem(toGitPath(path)),
+    trash: (path) => trashItem(real(path)),
     appPathOf: fromGitPath,
   }
 }
 
 /** `path` with `from` at its start replaced by `to`; any other path as it is. Git prints `/` on Windows too. */
 function swapRoot(path: string, from: string, to: string): string {
+  return isUnder(path, from) ? to + path.replaceAll('/', sep).slice(from.length) : path
+}
+
+/** Whether `path` is `folder` or inside it, however git wrote its slashes. */
+function isUnder(path: string, folder: string): boolean {
   const native = path.replaceAll('/', sep)
-  const startsWithRoot = native === from || native.toLowerCase().startsWith(`${from}${sep}`.toLowerCase())
-  return startsWithRoot ? to + native.slice(from.length) : path
+  return native === folder || native.toLowerCase().startsWith(`${folder}${sep}`.toLowerCase())
 }
 
 /** Node's file functions, each given the real path of the app path it is asked about. */

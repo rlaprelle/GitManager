@@ -1,5 +1,4 @@
 import type { BigIntStats, Dirent, Stats } from 'node:fs'
-import { resolve } from 'node:path'
 import type { NetworkAccess, RunGitOptions } from './runGit'
 
 /**
@@ -85,10 +84,14 @@ export function runGitBytesIn(folder: GitFolder, args: string[], options?: Pick<
   return folder.host.runBytes(folder.path, args, options)
 }
 
-/** A path git printed in `folder` (absolute, or relative to the folder), as an app path. */
+/** An absolute path git printed in `folder` (ask with `--path-format=absolute`), as an app path. */
 export function appPathOf(folder: GitFolder, printed: string): string {
-  return resolve(folder.path, folder.host.fromGitPath(printed.trim()))
+  return folder.host.fromGitPath(printed.trim())
 }
 
-/** Answers the host a repository's git runs on, from where the repository is: chosen when it is found. */
+/**
+ * Answers the host a repository's git runs on, from where the repository is: chosen when it is found. Paths on one
+ * host get the same object every time: two folders are on the same host only if their hosts are one object (Compare
+ * copies a file across otherwise), and a host works out how to sign in once (`networkAccess`).
+ */
 export type ChooseHost = (path: string) => GitHost
