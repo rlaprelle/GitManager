@@ -689,7 +689,8 @@ export class MockGitDataSource implements GitDataSource {
     if (blocker && !options.stash) {
       return { kind: 'blocked', ...blockedChangesOf(blocker) }
     }
-    const tracking = remoteToTrack?.name
+    // The samples have no fetch refspecs: Fetch updates every remote branch, so none is ever added to it.
+    const tracking = remoteToTrack ? { remoteBranch: remoteToTrack.name, addedToFetch: false } : undefined
     const applySwitch = () => {
       if (remoteToTrack) {
         repo.localBranches.push({ name: branch, ahead: 0, behind: 0, tipHash: remoteToTrack.tipHash, upstream: { name: remoteToTrack.name, kind: 'remote', gone: false } })

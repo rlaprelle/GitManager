@@ -1,10 +1,12 @@
-import { autoStashMessage, localNameOf, switchedMessage, withHookFailure } from '../../../../src/lib/checkout'
+import { type NewTracking, autoStashMessage, switchedMessage, withHookFailure } from '../../../../src/lib/checkout'
 import { pluralize } from '../../../../src/lib/format'
+import { splitRemoteBranch } from '../../../../src/lib/refs'
 import { branchNameProblem, createdBranchMessage } from '../../../../src/lib/newBranch'
 import type { OverwrittenFiles } from '../../../../src/lib/overwrite'
 import { keptStashResult, withStashedChanges } from '../../../../src/lib/stash'
 import type { BranchStart, BranchLists, Branches, CheckoutOptions, CheckoutResult, CheckoutTarget, CreateBranchRequest, DeleteBranchRequest, DeletePreview, ListedBranch, OperationResult } from '../../../../src/types/git'
 import { type DeleteContext, deleteBranch, previewDelete } from '../deleteBranch'
+import { type BranchToFetch, isFetchedInto, whileFetching } from '../fetchRefspecs'
 import { carryingTo } from '../settledStash'
 import { withChangesStashed } from '../stash'
 import { readWorkingTree } from '../workingTree'
@@ -39,13 +41,15 @@ export class GitBranches {
       message: withHookFailure(done, hookComplaint),
     })
     const withChangesAlong = async () => switchedMessage(plan.branch, (await readWorkingTree(folder)).length, plan.tracking)
+    const withTargetFetched = <T extends SwitchAttempt>(attempt: () => Promise<T>) =>
+      whileFetching(folder, plan.toFetch, attempt, (outcome) => outcome.kind === 'switched')
     if (!options.stash) {
-      const outcome = await switchTo(folder, plan.args, plan.branch, true)
+      const outcome = await withTargetFetched(() => switchTo(folder, plan.args, plan.branch, true))
       if (outcome.kind === 'blocked') return { ...outcome, onReturn: await carryingTo(folder, plan.ref) }
       return switched(await withChangesAlong(), outcome.hookComplaint)
     }
     const { moved, stashed } = await withChangesStashed(folder, autoStashMessage('switching', plan.branch), options.stash, () =>
-      switchTo(folder, plan.args, plan.branch),
+      withTargetFetched(() => switchTo(folder, plan.args, plan.branch)),
     )
     if (stashed === null) return switched(await withChangesAlong(), moved.hookComplaint)
     const done = withStashedChanges(switchedMessage(plan.branch, 0, plan.tracking), stashed)
@@ -101,7 +105,9 @@ interface SwitchPlan {
   /** What the switch goes to, as a full ref. */
   ref: string
   /** The remote branch a new local branch tracks. */
-  tracking?: string
+  tracking?: NewTracking
+  /** What its remote's Fetch must update for git to let the new branch track it (see `fetchRefspecs.ts`). */
+  toFetch?: BranchToFetch
 }
 
 async function switchPlan(folder: GitFolder, branches: BranchLists, target: CheckoutTarget): Promise<SwitchPlan> {
@@ -114,13 +120,21 @@ function localSwitchPlan(branches: BranchLists, name: string): SwitchPlan {
   return { args: ['--no-guess', name], branch: name, ref: localBranchRef(name) }
 }
 
-/** A new local branch, named as the remote one without its remote, tracking it. */
+/**
+ * A new local branch, named as the remote one without its remote, tracking it. When its remote's Fetch doesn't
+ * update the remote branch, git won't track it, so the plan adds it to what Fetch updates.
+ */
 async function remoteSwitchPlan(folder: GitFolder, branches: BranchLists, remoteBranch: string): Promise<SwitchPlan> {
   if (!hasBranchNamed(branches.remote, remoteBranch)) throw new GitError(`Unknown branch: ${remoteBranch}`)
-  const name = localNameOf(remoteBranch, await remotesOf(folder))
-  if (name === null) throw new GitError(`${remoteBranch} belongs to no remote`)
+  const remotes = await remotesOf(folder)
+  const owner = splitRemoteBranch(remoteBranch, remotes)
+  if (owner === null) throw new GitError(`${remoteBranch} belongs to no remote`)
+  const name = owner.branch
   if (hasBranchNamed(branches.local, name)) throw new GitError(`A local branch ${name} already exists`)
-  return { args: ['--track', remoteBranch], branch: name, ref: `${REMOTE_BRANCH_PREFIX}${remoteBranch}`, tracking: remoteBranch }
+  const ref = `${REMOTE_BRANCH_PREFIX}${remoteBranch}`
+  const toFetch = (await isFetchedInto(folder, remotes, ref)) ? undefined : { remote: owner.remote, branch: name }
+  const tracking = { remoteBranch, addedToFetch: toFetch !== undefined }
+  return { args: ['--track', remoteBranch], branch: name, ref, tracking, toFetch }
 }
 
 /**
