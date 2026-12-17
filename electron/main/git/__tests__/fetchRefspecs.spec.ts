@@ -6,8 +6,8 @@ import { fetchLineOf, refspecLeadsTo } from '../fetchRefspecs'
 
 describe('fetchLineOf', () => {
   it('is the line `git remote set-branches --add` writes', () => {
-    expect(fetchLineOf({ remote: 'team/sub', branch: 'scs.ext.nightly.merge' })).toBe(
-      '+refs/heads/scs.ext.nightly.merge:refs/remotes/team/sub/scs.ext.nightly.merge',
+    expect(fetchLineOf({ remote: 'team/sub', branch: 'release.v2.nightly-build' })).toBe(
+      '+refs/heads/release.v2.nightly-build:refs/remotes/team/sub/release.v2.nightly-build',
     )
   })
 })
