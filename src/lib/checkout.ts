@@ -3,12 +3,27 @@ import { pluralize } from './format'
 import { fileList } from './overwrite'
 import { splitRemoteBranch } from './refs'
 
+/** The remote branch a checkout's new local branch tracks. */
+export interface NewTracking {
+  remoteBranch: string
+  /**
+   * Its remote's Fetch didn't update it, so the checkout added it to what Fetch updates (real git only: a
+   * clone that fetches only some branches, #166). It may be out of date until the next fetch.
+   */
+  addedToFetch: boolean
+}
+
 /** What a successful checkout tells the user; both data sources word it the same way. */
-export function switchedMessage(branch: string, changesCarried: number, tracking?: string): string {
-  const switched = tracking ? `Switched to a new branch ${branch}, tracking ${tracking}` : `Switched to ${branch}`
+export function switchedMessage(branch: string, changesCarried: number, tracking?: NewTracking): string {
+  const switched = tracking ? `Switched to a new branch ${branch}, tracking ${trackingNote(tracking)}` : `Switched to ${branch}`
   if (changesCarried === 0) return switched
   const changes = pluralize(changesCarried, 'uncommitted change', 'uncommitted changes')
   return `${switched}; ${changes} came along`
+}
+
+/** In brackets, so that whatever follows the message (changes carried, a stash brought back) still reads. */
+function trackingNote({ remoteBranch, addedToFetch }: NewTracking): string {
+  return addedToFetch ? `${remoteBranch} (now added to what Fetch updates, so it may be out of date until you fetch)` : remoteBranch
 }
 
 /** The message of the stash the app makes to let something go ahead, so that it is known in the list afterwards. */

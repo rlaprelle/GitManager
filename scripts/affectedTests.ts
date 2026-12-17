@@ -57,6 +57,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/refs.ts': ['branches', 'history'],
   'electron/main/git/deleteBranch.ts': ['branches'],
   'electron/main/git/parts/GitBranches.ts': ['branches', 'remote'],
+  'electron/main/git/fetchRefspecs.ts': ['branches'],
 
   'src/lib/tracking.ts': ['remote', 'branches'],
   'src/lib/remoteButtons.ts': ['remote'],
