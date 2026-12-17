@@ -13,8 +13,9 @@ import {
   sameHunk,
 } from '../../../src/lib/partialStaging'
 import { stagePaths, unstagePaths } from './staging'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
 import { exactFileDiff, readWorkingTree, workingTreeDiff } from './workingTree'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 // Staging or unstaging one run of a file's changes: a patch of its hunk in which only the run changes, applied to the
 // index alone (`git apply --cached`; to unstage, `--reverse`). The renderer names the hunk as it saw it, and nothing
@@ -24,7 +25,7 @@ import { exactFileDiff, readWorkingTree, workingTreeDiff } from './workingTree'
  * `group` is the row's: a run not staged is staged, a staged one unstaged. The only run of a half is staged or
  * unstaged as the whole path is, by `stagePaths`/`unstagePaths`. Rejects with GitOutputTooLarge past `maxDiffBytes`.
  */
-export async function applyRun(folder: string, request: RunRequest, group: StagingGroup, maxDiffBytes: number): Promise<OperationResult> {
+export async function applyRun(folder: GitFolder, request: RunRequest, group: StagingGroup, maxDiffBytes: number): Promise<OperationResult> {
   const { path } = request
   const changes = await readWorkingTree(folder)
   const change = asGitRefusal(() => changeWithRuns(changes, group, path))
@@ -61,7 +62,7 @@ function asShown(hunk: Hunk): Hunk {
 }
 
 /** `--whitespace=nowarn`: the user's `apply.whitespace` mustn't refuse lines they wrote. */
-async function applyToIndex(folder: string, patch: Buffer, group: StagingGroup): Promise<void> {
+async function applyToIndex(folder: GitFolder, patch: Buffer, group: StagingGroup): Promise<void> {
   const reverse = group === 'staged' ? ['--reverse'] : []
-  await runGit(folder, ['apply', '--cached', ...reverse, '--whitespace=nowarn', '-'], { input: patch })
+  await runGitIn(folder, ['apply', '--cached', ...reverse, '--whitespace=nowarn', '-'], { input: patch })
 }

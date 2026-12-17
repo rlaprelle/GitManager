@@ -1,4 +1,3 @@
-import { lstat, rm, rmdir } from 'node:fs/promises'
 import { errorMessage } from '../../../src/lib/errorMessage'
 import { type OverwrittenFiles, overwriteRefusal } from '../../../src/lib/overwrite'
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
@@ -39,10 +38,11 @@ import type {
 import { insideRepoPath } from './discard'
 import { checkedOutBranch, parseTreeChanges, unfinishedOperation } from './merge'
 import { overwrittenFiles, parseNameStatus } from './parse'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
 import { type SettledStash, type StashPlan, planStash, settleStash, stashConflictFiles } from './settledStash'
 import { foldersAbove } from './unsurePlaces'
 import { readWorkingTree } from './workingTree'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 // Stashing uncommitted changes and bringing them back, using git's own stash stack (`refs/stash`).
 // A stash is known by its hash, never by its place in the stack alone, which shifts whenever one is made or dropped.
@@ -51,8 +51,8 @@ const UNIT = '\x1f'
 const STASH_LIST_FORMAT = '%H%x1f%aI%x1f%gs'
 
 /** How many stashes the repository holds; 0 when there are none. */
-export async function readStashCount(folder: string): Promise<number> {
-  const output = await runGit(folder, ['stash', 'list', '--format=%H'])
+export async function readStashCount(folder: GitFolder): Promise<number> {
+  const output = await runGitIn(folder, ['stash', 'list', '--format=%H'])
   return output.split('\n').filter(Boolean).length
 }
 
@@ -68,12 +68,12 @@ export function parseStashList(output: string): StashEntry[] {
     })
 }
 
-export async function readStashes(folder: string): Promise<StashEntry[]> {
-  return parseStashList(await runGit(folder, ['stash', 'list', `--format=${STASH_LIST_FORMAT}`]))
+export async function readStashes(folder: GitFolder): Promise<StashEntry[]> {
+  return parseStashList(await runGitIn(folder, ['stash', 'list', `--format=${STASH_LIST_FORMAT}`]))
 }
 
 /** Ensures `stash@{index}` still points at `hash`, refusing if the stack shifted. */
-async function verifiedStash(folder: string, ref: StashRef): Promise<StashEntry> {
+async function verifiedStash(folder: GitFolder, ref: StashRef): Promise<StashEntry> {
   const stashes = await readStashes(folder)
   const entry = stashes[ref.index]
   if (!entry || entry.hash !== ref.hash) throw new GitError(STASH_LIST_CHANGED)
@@ -86,36 +86,36 @@ interface StashFileLists {
 }
 
 /** Untracked files captured in a stash's 3rd parent (`^3`), if the stash has one. */
-async function stashUntrackedFiles(folder: string, hash: string): Promise<FileChange[]> {
-  const thirdParent = await runGit(folder, ['rev-parse', '--quiet', '--verify', `${hash}^3^{commit}`], { okExitCodes: [1] })
+async function stashUntrackedFiles(folder: GitFolder, hash: string): Promise<FileChange[]> {
+  const thirdParent = await runGitIn(folder, ['rev-parse', '--quiet', '--verify', `${hash}^3^{commit}`], { okExitCodes: [1] })
   if (!thirdParent.trim()) return []
-  return parseNameStatus(await runGit(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '--root', `${hash}^3`]))
+  return parseNameStatus(await runGitIn(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '--root', `${hash}^3`]))
 }
 
 /** Lists tracked changes (`^1..hash`) and, when the stash includes untracked files, its 3rd parent (`^3`). */
-async function stashFileLists(folder: string, hash: string): Promise<StashFileLists> {
+async function stashFileLists(folder: GitFolder, hash: string): Promise<StashFileLists> {
   const [trackedOut, untracked] = await Promise.all([
-    runGit(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '-M', `${hash}^1`, hash]),
+    runGitIn(folder, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '-M', `${hash}^1`, hash]),
     stashUntrackedFiles(folder, hash),
   ])
   return { tracked: parseNameStatus(trackedOut), untracked }
 }
 
 /** Every file changed or added (including untracked files) in one stash. */
-export async function readStashFiles(folder: string, ref: StashRef): Promise<FileChange[]> {
+export async function readStashFiles(folder: GitFolder, ref: StashRef): Promise<FileChange[]> {
   const entry = await verifiedStash(folder, ref)
   const { tracked, untracked } = await stashFileLists(folder, entry.hash)
   return [...tracked, ...untracked]
 }
 
 /** The unified diff of one file held in a stash (tracked or untracked). Respects `maxDiffBytes`. */
-export async function readStashFileDiff(folder: string, ref: StashRef, path: string, maxDiffBytes: number): Promise<Hunk[]> {
+export async function readStashFileDiff(folder: GitFolder, ref: StashRef, path: string, maxDiffBytes: number): Promise<Hunk[]> {
   const entry = await verifiedStash(folder, ref)
   const { tracked, untracked } = await stashFileLists(folder, entry.hash)
   const trackedFile = tracked.find((file) => file.path === path)
   if (trackedFile) {
     const paths = trackedFile.oldPath ? [trackedFile.oldPath, trackedFile.path] : [trackedFile.path]
-    const diff = await runGit(
+    const diff = await runGitIn(
       folder,
       ['--literal-pathspecs', 'diff-tree', '-r', '-p', '--no-ext-diff', '--no-commit-id', '-M', `${entry.hash}^1`, entry.hash, '--', ...paths],
       { maxOutputBytes: maxDiffBytes },
@@ -124,7 +124,7 @@ export async function readStashFileDiff(folder: string, ref: StashRef, path: str
   }
   const untrackedFile = untracked.find((file) => file.path === path)
   if (untrackedFile) {
-    const diff = await runGit(
+    const diff = await runGitIn(
       folder,
       ['--literal-pathspecs', 'diff-tree', '-r', '-p', '--no-ext-diff', '--no-commit-id', '--root', `${entry.hash}^3`, '--', untrackedFile.path],
       { maxOutputBytes: maxDiffBytes },
@@ -135,16 +135,16 @@ export async function readStashFileDiff(folder: string, ref: StashRef, path: str
 }
 
 /** Current top commit hash at `refs/stash`, or null when the stash list is empty. */
-async function stashTip(folder: string): Promise<string | null> {
-  const hash = await runGit(folder, ['rev-parse', '--quiet', '--verify', 'refs/stash^{commit}'], { okExitCodes: [1] })
+async function stashTip(folder: GitFolder): Promise<string | null> {
+  const hash = await runGitIn(folder, ['rev-parse', '--quiet', '--verify', 'refs/stash^{commit}'], { okExitCodes: [1] })
   return hash.trim() || null
 }
 
 /** Puts uncommitted changes onto `refs/stash` and checks that `refs/stash` moved so submodules never silently no-op. */
-async function pushStash(folder: string, { message, includeUntracked }: StashRequest): Promise<{ ref: StashRef; message: string }> {
+async function pushStash(folder: GitFolder, { message, includeUntracked }: StashRequest): Promise<{ ref: StashRef; message: string }> {
   const [unfinished, head, changes, branch, before] = await Promise.all([
     unfinishedOperation(folder),
-    runGit(folder, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { okExitCodes: [1] }),
+    runGitIn(folder, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { okExitCodes: [1] }),
     readWorkingTree(folder),
     checkedOutBranch(folder),
     stashTip(folder),
@@ -159,14 +159,14 @@ async function pushStash(folder: string, { message, includeUntracked }: StashReq
 
   const trimmed = message.trim()
   const args = ['stash', 'push', '--quiet', ...(includeUntracked ? ['--include-untracked'] : []), ...(trimmed ? ['-m', trimmed] : [])]
-  await runGit(folder, args)
+  await runGitIn(folder, args)
   const after = await stashTip(folder)
   if (!after || after === before) throw new GitError(NOTHING_TO_STASH)
   return { ref: { index: 0, hash: after }, message: stashCreatedMessage(trimmed, branch) }
 }
 
 /** Puts uncommitted changes onto the stash stack. Refuses on unborn HEAD, nothing to stash, or blocking unfinished op. */
-export async function createStash(folder: string, request: StashRequest): Promise<OperationResult> {
+export async function createStash(folder: GitFolder, request: StashRequest): Promise<OperationResult> {
   return { message: (await pushStash(folder, request)).message }
 }
 
@@ -200,7 +200,7 @@ interface StashReturnPlan {
 }
 
 /** What bringing the stash back would do. Changes nothing. */
-export async function previewStash(folder: string, ref: StashRef): Promise<StashPreview> {
+export async function previewStash(folder: GitFolder, ref: StashRef): Promise<StashPreview> {
   return (await planReturn(folder, await verifiedStash(folder, ref))).preview
 }
 
@@ -208,7 +208,7 @@ export async function previewStash(folder: string, ref: StashRef): Promise<Stash
  * The three versions of each file the user can resolve, refused if the files have changed since the preview, or if the
  * stash can't come back now whatever is resolved (something stands where its changes go).
  */
-export async function stashConflicts(folder: string, ref: StashRef, onto: string): Promise<ConflictFile[]> {
+export async function stashConflicts(folder: GitFolder, ref: StashRef, onto: string): Promise<ConflictFile[]> {
   const entry = await verifiedStash(folder, ref)
   const { plan, preview } = await planReturn(folder, entry)
   if (plan.onto !== onto) throw new GitError(STASH_MOVED_SINCE)
@@ -217,7 +217,7 @@ export async function stashConflicts(folder: string, ref: StashRef, onto: string
   return stashConflictFiles(folder, plan)
 }
 
-async function planReturn(folder: string, entry: StashEntry): Promise<StashReturnPlan> {
+async function planReturn(folder: GitFolder, entry: StashEntry): Promise<StashReturnPlan> {
   const unfinished = await unfinishedOperation(folder)
   if (unfinished !== null) throw new GitError(unfinishedStashReason(unfinished))
   const untracked = (await stashUntrackedFiles(folder, entry.hash)).map((file) => file.path)
@@ -234,9 +234,9 @@ async function planReturn(folder: string, entry: StashEntry): Promise<StashRetur
  * a word. Known beforehand, so that nobody resolves conflicts only to be refused. Git looks again when the stash is
  * applied, and what else it finds (a folder where a file goes) is its to say.
  */
-async function trackedFilesInTheWay(folder: string, { onto, merged }: StashPlan): Promise<OverwrittenFiles> {
+async function trackedFilesInTheWay(folder: GitFolder, { onto, merged }: StashPlan): Promise<OverwrittenFiles> {
   const [diff, working] = await Promise.all([
-    runGit(folder, ['diff-tree', '-r', '-z', '--no-renames', onto, merged.tree]),
+    runGitIn(folder, ['diff-tree', '-r', '-z', '--no-renames', onto, merged.tree]),
     readWorkingTree(folder),
   ])
   const changes = parseTreeChanges(diff).filter((change) => !change.submodule)
@@ -252,13 +252,13 @@ async function trackedFilesInTheWay(folder: string, { onto, merged }: StashPlan)
  * would overwrite it all the same, so one git doesn't track is in the way however it is spelt. When git tracks it under
  * the other spelling (`otherwiseSpelt`), the stash only changed the capitals: it is that file, not one in its way.
  */
-async function filesInPlaceOf(folder: string, added: string[]): Promise<{ untracked: string[]; otherwiseSpelt: string[] }> {
-  const look = (path: string) => lstat(insideRepoPath(folder, path), { bigint: true }).catch(() => null)
+async function filesInPlaceOf(folder: GitFolder, added: string[]): Promise<{ untracked: string[]; otherwiseSpelt: string[] }> {
+  const look = (path: string) => folder.host.files.lstatExactly(insideRepoPath(folder, path)).catch(() => null)
   const places = await Promise.all(added.map(async (path) => ({ path, file: await look(path) })))
   const taken = places.flatMap(({ path, file }) => (file && !file.isDirectory() ? [{ path, file }] : []))
   if (taken.length === 0) return { untracked: [], otherwiseSpelt: [] }
 
-  const tracked = (await runGit(folder, ['ls-files', '-z'])).split('\0').filter(Boolean)
+  const tracked = (await runGitIn(folder, ['ls-files', '-z'])).split('\0').filter(Boolean)
   const found = await Promise.all(
     taken.map(async ({ path, file }) => {
       const spellings = tracked.filter((name) => name.toLowerCase() === path.toLowerCase())
@@ -279,7 +279,7 @@ async function filesInPlaceOf(folder: string, added: string[]): Promise<{ untrac
  * written into a file.
  */
 export async function applyStashEntry(
-  folder: string,
+  folder: GitFolder,
   ref: StashRef,
   dropAfter: boolean,
   resolved?: StashResolutions,
@@ -287,7 +287,7 @@ export async function applyStashEntry(
   return applyEntry(folder, await verifiedStash(folder, ref), dropAfter, resolved)
 }
 
-async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean, resolved?: StashResolutions): Promise<OperationResult> {
+async function applyEntry(folder: GitFolder, entry: StashEntry, dropAfter: boolean, resolved?: StashResolutions): Promise<OperationResult> {
   const { plan, preview, untracked, newFolders } = await planReturn(folder, entry)
   if (resolved && resolved.onto !== plan.onto) throw new GitError(STASH_MOVED_SINCE)
   const { blockedBy } = preview
@@ -299,12 +299,12 @@ async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean,
     await applyKeepingStaged(folder, settled)
   } catch (error) {
     // Git writes the stash's untracked files even when it refuses the tracked ones. None was there before (see above).
-    for (const path of untracked) await rm(insideRepoPath(folder, path), { force: true })
-    for (const path of newFolders.reverse()) await rmdir(insideRepoPath(folder, path)).catch(() => {})
+    for (const path of untracked) await folder.host.files.rm(insideRepoPath(folder, path), { force: true })
+    for (const path of newFolders.reverse()) await folder.host.files.rmdir(insideRepoPath(folder, path)).catch(() => {})
     throw overwriteRefused(error) ?? error
   }
   // Only the index: the files are as the user wants them.
-  if (settled.nothingStaged) await runGit(folder, ['read-tree', '--reset', plan.onto])
+  if (settled.nothingStaged) await runGitIn(folder, ['read-tree', '--reset', plan.onto])
   if (!dropAfter) return { message: stashAppliedMessage(entry) }
   await dropByHash(folder, entry.hash)
   return { message: stashPoppedMessage(entry) }
@@ -314,9 +314,9 @@ async function applyEntry(folder: string, entry: StashEntry, dropAfter: boolean,
  * What stops git from writing these new files: anything at all where one goes, an empty folder included, and a file
  * where one of its folders goes. `newFolders` are the folders git will make for them, each before those inside it.
  */
-async function lookWhereFilesGo(folder: string, files: string[]): Promise<{ inTheWay: string[]; newFolders: string[] }> {
+async function lookWhereFilesGo(folder: GitFolder, files: string[]): Promise<{ inTheWay: string[]; newFolders: string[] }> {
   const look = (paths: string[]) =>
-    Promise.all(paths.map(async (path) => ({ path, stats: await lstat(insideRepoPath(folder, path)).catch(() => null) })))
+    Promise.all(paths.map(async (path) => ({ path, stats: await folder.host.files.lstat(insideRepoPath(folder, path)).catch(() => null) })))
   const [parents, places] = await Promise.all([look([...new Set(files.flatMap(foldersAbove))]), look(files)])
   const blocking = [...parents.filter(({ stats }) => stats && !stats.isDirectory()), ...places.filter(({ stats }) => stats)]
   return {
@@ -330,9 +330,9 @@ async function lookWhereFilesGo(folder: string, files: string[]): Promise<{ inTh
  * with something staged, git resets the index on the way and would unstage it. In English whatever the user's
  * language is: what git says is how changes in the way are known.
  */
-async function applyKeepingStaged(folder: string, settled: SettledStash): Promise<void> {
+async function applyKeepingStaged(folder: GitFolder, settled: SettledStash): Promise<void> {
   const somethingStaged = (await readWorkingTree(folder)).some((change) => change.stagedHalf !== null)
-  await runGit(folder, ['stash', 'apply', '--quiet', ...(somethingStaged ? [] : ['--index']), settled.hash], { env: { LC_ALL: 'C' } })
+  await runGitIn(folder, ['stash', 'apply', '--quiet', ...(somethingStaged ? [] : ['--index']), settled.hash], { env: { LC_ALL: 'C' } })
 }
 
 function overwriteRefused(error: unknown): StashWouldOverwrite | null {
@@ -342,15 +342,15 @@ function overwriteRefused(error: unknown): StashWouldOverwrite | null {
 }
 
 /** Drops the stash with this hash from wherever in the stack it is now; nothing if it has gone already. */
-async function dropByHash(folder: string, hash: string): Promise<void> {
+async function dropByHash(folder: GitFolder, hash: string): Promise<void> {
   const entry = (await readStashes(folder)).find((stash) => stash.hash === hash)
-  if (entry) await runGit(folder, ['stash', 'drop', '--quiet', stashRefName(entry.index)])
+  if (entry) await runGitIn(folder, ['stash', 'drop', '--quiet', stashRefName(entry.index)])
 }
 
 /** Permanently deletes one stash, if it is still where the user saw it. */
-export async function dropStashEntry(folder: string, ref: StashRef): Promise<OperationResult> {
+export async function dropStashEntry(folder: GitFolder, ref: StashRef): Promise<OperationResult> {
   const entry = await verifiedStash(folder, ref)
-  await runGit(folder, ['stash', 'drop', '--quiet', stashRefName(entry.index)])
+  await runGitIn(folder, ['stash', 'drop', '--quiet', stashRefName(entry.index)])
   return { message: stashDroppedMessage(entry) }
 }
 
@@ -358,7 +358,7 @@ export async function dropStashEntry(folder: string, ref: StashRef): Promise<Ope
  * Stashes all uncommitted changes (including untracked files) before a switch or pull; returns the new top
  * stash ref, or null if nothing stashed (clean tree or submodule-only changes).
  */
-export async function autoStash(folder: string, message: string): Promise<StashRef | null> {
+export async function autoStash(folder: GitFolder, message: string): Promise<StashRef | null> {
   const changes = await readWorkingTree(folder)
   if (changes.every((change) => change.kind === 'submodule')) return null
   return (await pushStash(folder, { message, includeUntracked: true })).ref
@@ -371,7 +371,7 @@ export async function autoStash(folder: string, message: string): Promise<StashR
  * changes are put back and it fails as it did, saying so if they couldn't be.
  */
 export async function withChangesStashed<T>(
-  folder: string,
+  folder: GitFolder,
   message: string,
   mode: StashMode,
   move: () => Promise<T>,
@@ -390,7 +390,7 @@ export async function withChangesStashed<T>(
 }
 
 /** Finds the stash by its hash alone: a hook of the move's, or a terminal, may have made another on top of it. */
-async function bringBack(folder: string, { hash }: StashRef): Promise<StashedChanges> {
+async function bringBack(folder: GitFolder, { hash }: StashRef): Promise<StashedChanges> {
   try {
     const entry = (await readStashes(folder)).find((stash) => stash.hash === hash)
     if (!entry) throw new GitError(STASH_LIST_CHANGED)

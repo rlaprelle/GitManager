@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitCliDataSource } from '../GitCliDataSource'
 import { cloneOriginInFixture, commitInFixture, fixtureGit, gitInFixture, originOf } from './fixtures'
-import { checkoutRepository, failingPostCheckoutHook, fixtures, useRealGit } from './realGit'
+import { checkoutRepository, failingPostCheckoutHook, fixtures, onThisComputer, useRealGit } from './realGit'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 
 // GitCliDataSource on real git: checking out, creating and deleting branches. Its other areas are in the
@@ -374,7 +374,7 @@ describe('GitCliDataSource deleting branches', () => {
     await gitInFixture(fixtures, folder, 'branch', '--force', 'feature/local', 'main')
     const moved = await tipOf(folder, 'refs/heads/main')
 
-    const context = { folder, branches, currentBranch: 'main', headHasCommits: true }
+    const context = { folder: onThisComputer(folder), branches, currentBranch: 'main', headHasCommits: true }
     const result = await deleteWithContext(context, { branch: local('feature/local'), tipHash })
     expect(result.message).toBe(`Deleted feature/local (was ${moved.slice(0, 7)}); it had moved from ${tipHash.slice(0, 7)} since you asked`)
     expect(await refsIn(folder, 'refs/heads/feature/local')).toEqual([])

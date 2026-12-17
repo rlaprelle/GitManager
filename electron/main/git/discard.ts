@@ -1,4 +1,3 @@
-import { lstat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import {
   cannotDiscardUntrackedRun,
@@ -16,15 +15,13 @@ import { isBlockingUnfinished, unfinishedReason } from '../../../src/lib/unfinis
 import type { Hunk, OperationResult, RunRequest } from '../../../src/types/git'
 import { type PathToRestore, firstInTheWay } from './filesInTheWay'
 import { unfinishedOperation } from './merge'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
 import { type ListedChange, exactFileDiff, readWorkingTree, readWorkingTreeEntries, workingTreeDiff } from './workingTree'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 // Discarding uncommitted changes: tracked paths go back to HEAD (unstaging them too), files git has no copy of
 // (untracked, or new and staged) go to the Recycle Bin, and a single block of a tracked file's unstaged changes is
 // reversed in the working tree alone.
-
-/** Moves a file or folder to the Recycle Bin. */
-export type TrashItem = (fullPath: string) => Promise<void>
 
 const PATHS_ON_INPUT = ['--pathspec-from-file=-', '--pathspec-file-nul']
 
@@ -33,7 +30,7 @@ const PATHS_ON_INPUT = ['--pathspec-from-file=-', '--pathspec-file-nul']
  * and the one still there). Refuses, changing nothing, while a merge, rebase, cherry-pick or revert is unfinished, if
  * any path isn't listed or is a submodule, or if putting one back would overwrite something that isn't being discarded.
  */
-export async function discardPaths(folder: string, paths: string[], trashItem: TrashItem): Promise<OperationResult> {
+export async function discardPaths(folder: GitFolder, paths: string[]): Promise<OperationResult> {
   await assertNotBlockedByUnfinished(folder)
   if (paths.length === 0) throw new GitError(NO_PATHS)
   const unique = [...new Set(paths)]
@@ -44,7 +41,7 @@ export async function discardPaths(folder: string, paths: string[], trashItem: T
     if (refusal !== null) throw new GitError(refusal)
     return found
   })
-  await applyDiscard(folder, planFor(selected), trashItem)
+  await applyDiscard(folder, planFor(selected))
   return { message: discardedMessage(unique) }
 }
 
@@ -52,7 +49,7 @@ export async function discardPaths(folder: string, paths: string[], trashItem: T
  * Discards one run of a tracked, non-conflicted file's unstaged changes, reverting those lines in the working tree
  * back to the index (staged changes stay staged). The file's only unstaged run restores the working tree from the index.
  */
-export async function discardFileRun(folder: string, request: RunRequest, maxDiffBytes: number): Promise<OperationResult> {
+export async function discardFileRun(folder: GitFolder, request: RunRequest, maxDiffBytes: number): Promise<OperationResult> {
   await assertNotBlockedByUnfinished(folder)
   const { path } = request
   const changes = await readWorkingTree(folder)
@@ -63,7 +60,7 @@ export async function discardFileRun(folder: string, request: RunRequest, maxDif
   const { hunkIndex, whole } = asGitRefusal(() => runIn(hunks, request))
   const message = runDiscardedMessage(path)
   if (whole) {
-    await runGit(folder, ['--literal-pathspecs', 'restore', '--worktree', ...PATHS_ON_INPUT], { input: nulSeparated([path]) })
+    await runGitIn(folder, ['--literal-pathspecs', 'restore', '--worktree', ...PATHS_ON_INPUT], { input: nulSeparated([path]) })
     return { message }
   }
   const exactDiff = await exactFileDiff(folder, change, 'unstaged', maxDiffBytes)
@@ -71,13 +68,13 @@ export async function discardFileRun(folder: string, request: RunRequest, maxDif
   if (!exact || !sameHunk(asShown(exact), hunks[hunkIndex]!)) throw new GitError(runChanged(path))
   const { start, end } = request.run
   const patch = partialHunk(exact, (index) => index >= start && index < end, 'unstage')
-  await runGit(folder, ['apply', '--reverse', '--whitespace=nowarn', '-'], {
+  await runGitIn(folder, ['apply', '--reverse', '--whitespace=nowarn', '-'], {
     input: Buffer.concat([Buffer.from(patchHeader(path), 'utf8'), Buffer.from(hunkText(patch), 'latin1')]),
   })
   return { message }
 }
 
-async function assertNotBlockedByUnfinished(folder: string): Promise<void> {
+async function assertNotBlockedByUnfinished(folder: GitFolder): Promise<void> {
   const unfinished = await unfinishedOperation(folder)
   if (isBlockingUnfinished(unfinished)) throw new GitError(unfinishedReason(unfinished))
 }
@@ -103,34 +100,34 @@ function planFor(entries: ListedChange[]): DiscardPlan {
 }
 
 /** The Recycle Bin comes first: a file it refuses then stops everything before anything is lost for good. */
-async function applyDiscard(folder: string, { toTrash, toForget, toRestore }: DiscardPlan, trashItem: TrashItem): Promise<void> {
+async function applyDiscard(folder: GitFolder, { toTrash, toForget, toRestore }: DiscardPlan): Promise<void> {
   const blocked = await firstInTheWay(folder, toRestore, toTrash)
   if (blocked) throw new GitError(discardWouldOverwrite(blocked.change, blocked.inTheWay))
 
   for (const path of toTrash) {
     const fullPath = insideRepoPath(folder, path)
-    if (!(await pathExists(fullPath))) continue
-    await trashItem(fullPath).catch((error: unknown) => {
+    if (!(await pathExists(folder, fullPath))) continue
+    await folder.host.trash(fullPath).catch((error: unknown) => {
       throw new GitError(notMovedToRecycleBin(path, errorMessage(error)))
     })
   }
   const run = (paths: string[], ...command: string[]) =>
-    runGit(folder, ['--literal-pathspecs', ...command, ...PATHS_ON_INPUT], { input: nulSeparated(paths) })
+    runGitIn(folder, ['--literal-pathspecs', ...command, ...PATHS_ON_INPUT], { input: nulSeparated(paths) })
   if (toForget.length > 0) await run(toForget, 'rm', '--cached', '--force', '--quiet')
   if (toRestore.length > 0) {
     await run(toRestore.map(({ path }) => path), 'restore', '--source=HEAD', '--staged', '--worktree')
   }
 }
 
-async function pathExists(fullPath: string): Promise<boolean> {
-  return (await lstat(fullPath).catch(() => null)) !== null
+async function pathExists(folder: GitFolder, fullPath: string): Promise<boolean> {
+  return (await folder.host.files.lstat(fullPath).catch(() => null)) !== null
 }
 
 /** Resolves a working-tree path (stripping a folder's trailing '/') inside `folder`, refusing anything outside. */
-export function insideRepoPath(folder: string, path: string): string {
+export function insideRepoPath(folder: GitFolder, path: string): string {
   const trimmed = path.endsWith('/') ? path.slice(0, -1) : path
-  const full = resolve(folder, trimmed)
-  const rel = relative(folder, full)
+  const full = resolve(folder.path, trimmed)
+  const rel = relative(folder.path, full)
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new GitError(`${path} is outside the repository`)
   }

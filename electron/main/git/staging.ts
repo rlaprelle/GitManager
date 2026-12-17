@@ -1,7 +1,8 @@
 import type { ChangeHalf, OperationResult, StagingGroup } from '../../../src/types/git'
 import { NO_PATHS, halfIn, refusalToMove, stagedMessage, unstagedMessage } from '../../../src/lib/staging'
-import { GitError, runGit } from './runGit'
+import { GitError } from './host/runGit'
 import { readWorkingTree } from './workingTree'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 // Staging and unstaging uncommitted changes, whole: the index is the only thing either writes. Every path is
 // checked against a fresh `status` first, so nothing the renderer sends reaches git unless git listed it with
@@ -18,9 +19,9 @@ const PATHS_ON_INPUT = ['--pathspec-from-file=-', '--pathspec-file-nul']
  * commit (never what changed inside it: `refusalToMove` refuses a half that is only that, which git would pass
  * over saying nothing); a conflicted file is then resolved as it is.
  */
-export async function stagePaths(folder: string, paths: string[]): Promise<OperationResult> {
+export async function stagePaths(folder: GitFolder, paths: string[]): Promise<OperationResult> {
   const named = await halvesNamed(folder, paths, 'unstaged')
-  await runGit(folder, ['--literal-pathspecs', 'add', ...PATHS_ON_INPUT], { input: nulSeparated(named.map(({ path }) => path)) })
+  await runGitIn(folder, ['--literal-pathspecs', 'add', ...PATHS_ON_INPUT], { input: nulSeparated(named.map(({ path }) => path)) })
   return { message: stagedMessage(paths) }
 }
 
@@ -29,10 +30,10 @@ export async function stagePaths(folder: string, paths: string[]): Promise<Opera
  * alone; before the first commit, it takes them out of the index (`restore --staged` can't, with no HEAD). A staged
  * move is unstaged whole: its old path too, or the old file would stay deleted in the index.
  */
-export async function unstagePaths(folder: string, paths: string[]): Promise<OperationResult> {
+export async function unstagePaths(folder: GitFolder, paths: string[]): Promise<OperationResult> {
   const named = await halvesNamed(folder, paths, 'staged')
   const all = named.flatMap(({ path, half }) => (half.oldPath === undefined ? [path] : [half.oldPath, path]))
-  await runGit(folder, ['--literal-pathspecs', 'reset', '--quiet', ...PATHS_ON_INPUT], { input: nulSeparated(all) })
+  await runGitIn(folder, ['--literal-pathspecs', 'reset', '--quiet', ...PATHS_ON_INPUT], { input: nulSeparated(all) })
   return { message: unstagedMessage(paths) }
 }
 
@@ -42,7 +43,7 @@ interface NamedHalf {
 }
 
 /** Each path's half in `group`, or a refusal naming the first path whose half can't be moved out of it. */
-async function halvesNamed(folder: string, paths: string[], group: StagingGroup): Promise<NamedHalf[]> {
+async function halvesNamed(folder: GitFolder, paths: string[], group: StagingGroup): Promise<NamedHalf[]> {
   if (paths.length === 0) throw new GitError(NO_PATHS)
   const changes = await readWorkingTree(folder)
   return paths.map((path) => {

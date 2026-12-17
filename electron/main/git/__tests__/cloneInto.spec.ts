@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLONE_CANCELLED, cloneCancelledGitStillRunning, cloneCancelledLeavingFiles } from '../../../../src/lib/clone'
 import { type ClonePlan, cancelledCloneError, cloneInto, planClone, removeLeftovers } from '../cloneInto'
-import { type StoppableProcess, stopProcessTree } from '../processTree'
-import { GitError, type Stopping } from '../runGit'
+import { type StoppableProcess, stopProcessTree } from '../host/processTree'
+import { GitError, type Stopping } from '../host/runGit'
 import { type Fixtures, createFixtures, removeFixtures } from './fixtures'
+import { onThisComputer } from './realGit'
+import { NODE_FILES, thisComputer } from '../host/thisComputer'
 
 // Cloning for real, with progress, is in the data-source contract (its clone group, run on real git by
 // GitCliDataSource.contract.spec), and cancelling one in GitCliDataSource.reading.spec. These are the
@@ -39,7 +41,7 @@ beforeEach(async () => {
 
 describe('planClone', () => {
   it('plans a new folder, named as asked, in the chosen folder', async () => {
-    expect(await planClone(parent, { url: `  ${URL} `, name: 'tools' })).toEqual({
+    expect(await planClone(onThisComputer(parent), { url: `  ${URL} `, name: 'tools' })).toEqual({
       url: URL,
       name: 'tools',
       destination: join(parent, 'tools'),
@@ -50,17 +52,17 @@ describe('planClone', () => {
 
   it('plans to fill an empty folder that is already there, without claiming to have made it', async () => {
     await mkdir(join(parent, 'tools'))
-    expect(await planClone(parent, { url: URL, name: 'tools' })).toMatchObject({ destination: join(parent, 'tools'), createsFolder: false })
+    expect(await planClone(onThisComputer(parent), { url: URL, name: 'tools' })).toMatchObject({ destination: join(parent, 'tools'), createsFolder: false })
   })
 
   it('refuses a URL or a name the clone rules refuse', async () => {
-    await expect(planClone(parent, { url: '--upload-pack=calc.exe', name: 'tools' })).rejects.toThrow(/isn’t a repository URL/)
-    await expect(planClone(parent, { url: URL, name: '..' })).rejects.toBeInstanceOf(GitError)
+    await expect(planClone(onThisComputer(parent), { url: '--upload-pack=calc.exe', name: 'tools' })).rejects.toThrow(/isn’t a repository URL/)
+    await expect(planClone(onThisComputer(parent), { url: URL, name: '..' })).rejects.toBeInstanceOf(GitError)
   })
 
   it('refuses when the chosen folder has gone since it was picked', async () => {
     await rm(parent, { recursive: true })
-    await expect(planClone(parent, { url: URL, name: 'tools' })).rejects.toThrow(`${parent} doesn’t exist any more; choose another folder`)
+    await expect(planClone(onThisComputer(parent), { url: URL, name: 'tools' })).rejects.toThrow(`${parent} doesn’t exist any more; choose another folder`)
   })
 
   it('refuses a destination that already has something in it, or is a file', async () => {
@@ -68,7 +70,7 @@ describe('planClone', () => {
     await writeFile(join(parent, 'taken', 'notes.txt'), 'mine\n')
     await writeFile(join(parent, 'a-file'), 'mine\n')
     for (const name of ['taken', 'a-file']) {
-      await expect(planClone(parent, { url: URL, name }), name).rejects.toThrow(`${join(parent, name)} already exists and isn’t empty`)
+      await expect(planClone(onThisComputer(parent), { url: URL, name }), name).rejects.toThrow(`${join(parent, name)} already exists and isn’t empty`)
     }
     expect(await readFile(join(parent, 'a-file'), 'utf8')).toBe('mine\n')
   })
@@ -78,7 +80,7 @@ describe('planClone', () => {
     const refusedToLook = async () => {
       throw noPermission
     }
-    await expect(planClone(parent, { url: URL, name: 'tools' }, refusedToLook)).rejects.toBe(noPermission)
+    await expect(planClone(onThisComputer(parent), { url: URL, name: 'tools' }, refusedToLook)).rejects.toBe(noPermission)
   })
 })
 
@@ -88,7 +90,7 @@ describe('cloneInto', () => {
   it('never starts git for a clone that was cancelled while its request was being checked', async () => {
     const cancelled = new AbortController()
     cancelled.abort()
-    await expect(cloneInto(parent, planFor('tools', true), cancelled.signal)).rejects.toThrow(CLONE_CANCELLED)
+    await expect(cloneInto(onThisComputer(parent), planFor('tools', true), cancelled.signal)).rejects.toThrow(CLONE_CANCELLED)
     expect(await readdir(parent)).toEqual([])
   })
 
@@ -96,7 +98,7 @@ describe('cloneInto', () => {
     const plan = planFor('tools', true)
     await rm(parent, { recursive: true })
     // The folder to run in has gone, so git can't start: the same failure as a machine without git.
-    await expect(cloneInto(parent, plan, new AbortController().signal)).rejects.toThrow('Git is not installed, or not on the PATH')
+    await expect(cloneInto(onThisComputer(parent), plan, new AbortController().signal)).rejects.toThrow('Git is not installed, or not on the PATH')
   })
 
   describe('cancelled while git waits for the server', () => {
@@ -128,7 +130,7 @@ describe('cloneInto', () => {
       const plan = planFor('ready', false)
       await mkdir(plan.destination)
       const stop = new AbortController()
-      const clone = cloneInto(parent, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal)
+      const clone = cloneInto(onThisComputer(parent), { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal)
       await gitHasStartedSsh()
       // git has begun: the folder now holds the start of a repository.
       expect(await readdir(plan.destination)).not.toEqual([])
@@ -141,7 +143,7 @@ describe('cloneInto', () => {
     it('removes a folder the clone made', async () => {
       const plan = planFor('fresh', true)
       const stop = new AbortController()
-      const clone = cloneInto(parent, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal)
+      const clone = cloneInto(onThisComputer(parent), { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal)
       await gitHasStartedSsh()
 
       stop.abort()
@@ -155,7 +157,9 @@ describe('cloneInto', () => {
       const stop = new AbortController()
       let stray: StoppableProcess | undefined
       const ignoresTheStop: Stopping = { stop: (child) => void (stray = child), exitWaitMs: 300 }
-      const clone = cloneInto(parent, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal, () => {}, ignoresTheStop)
+      // The host's own way of stopping git is the one a clone uses.
+      const host = thisComputer({ trashItem: async () => {}, stopping: ignoresTheStop })
+      const clone = cloneInto({ host, path: parent }, { ...plan, url: 'ssh://git@example.invalid/team/tools.git' }, stop.signal)
       clone.catch(() => {})
       try {
         await gitHasStartedSsh()
@@ -186,7 +190,7 @@ describe('cancelledCloneError', () => {
   it('says only that the clone was cancelled when everything it made is gone', async () => {
     const plan = planFor('fresh', true)
     await mkdir(plan.destination)
-    expect((await cancelledCloneError(plan)).message).toBe(CLONE_CANCELLED)
+    expect((await cancelledCloneError(plan, (made) => removeLeftovers(made, NODE_FILES))).message).toBe(CLONE_CANCELLED)
     expect(await readdir(parent)).toEqual([])
   })
 
@@ -214,21 +218,21 @@ describe('removeLeftovers', () => {
   it('removes the folder the clone made, with everything in it', async () => {
     const plan = planFor('fresh', true)
     await halfMadeCloneIn(plan.destination)
-    await removeLeftovers(plan)
+    await removeLeftovers(plan, NODE_FILES)
     expect(await readdir(parent)).toEqual([])
   })
 
   it('empties a folder that was there before the clone, and leaves the folder', async () => {
     const plan = planFor('ready', false)
     await halfMadeCloneIn(plan.destination)
-    await removeLeftovers(plan)
+    await removeLeftovers(plan, NODE_FILES)
     expect(await readdir(parent)).toEqual(['ready'])
     expect(await readdir(plan.destination)).toEqual([])
   })
 
   it('has nothing to do when the folder has already gone, whichever kind it was', async () => {
-    await expect(removeLeftovers(planFor('gone', true))).resolves.toBeUndefined()
-    await expect(removeLeftovers(planFor('gone', false))).resolves.toBeUndefined()
+    await expect(removeLeftovers(planFor('gone', true), NODE_FILES)).resolves.toBeUndefined()
+    await expect(removeLeftovers(planFor('gone', false), NODE_FILES)).resolves.toBeUndefined()
     expect(await readdir(parent)).toEqual([])
   })
 })

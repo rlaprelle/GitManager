@@ -10,10 +10,10 @@ import {
   askpassFinder,
   hasOwnSshCommand,
   networkAccess,
-  networkAccessFor,
+  networkAccessOf,
 } from '../network'
 import { gitMessage, runGit } from '../runGit'
-import { type Fixtures, createFixtures, createScratchRepository, gitInFixture, removeFixtures } from './fixtures'
+import { type Fixtures, createFixtures, createScratchRepository, gitInFixture, removeFixtures } from '../../__tests__/fixtures'
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
@@ -124,6 +124,17 @@ describe('askpassFinder', () => {
     expect(await askpassFinder(async () => execPath)('repo')).toBeNull()
   })
 
+  it('asks each host’s own git where its sign-in window is, never another host’s', async () => {
+    const execPathOn = (execPath: string) => vi.fn(async (_folder: string, args: string[]) => (args[0] === '--exec-path' ? execPath : ''))
+    const windowsGit = execPathOn(gitForWindows.execPath)
+    const otherGit = execPathOn(plainGitExecPath)
+    // Asked first, the other host's git must not decide for this one, nor this one for it.
+    expect((await networkAccessOf(otherGit)('/home/me/repo')).env).not.toHaveProperty('GIT_ASKPASS')
+    expect((await networkAccessOf(windowsGit)('C:\\dev\\api')).env.GIT_ASKPASS).toBe(gitForWindows.askpass)
+    expect(otherGit).toHaveBeenCalledWith('/home/me/repo', ['--exec-path'])
+    expect(windowsGit).toHaveBeenCalledWith('C:\\dev\\api', ['--exec-path'])
+  })
+
   it('answers null when git didn’t run, and asks again the next time', async () => {
     const execPathOf = vi
       .fn<(folder: string) => Promise<string>>()
@@ -168,6 +179,8 @@ describe('running git for the network', () => {
     vi.unstubAllEnvs()
     if (fixtures) await removeFixtures(fixtures)
   })
+
+  const networkAccessFor = networkAccessOf(runGit)
 
   /** The environment git itself sees, printed by a shell alias. */
   const environmentSeenByGit = async (options: Parameters<typeof runGit>[2]) => {

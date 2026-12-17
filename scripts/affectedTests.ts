@@ -37,9 +37,10 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/composables/useFindBox.ts': ['repositories', 'branches'],
   'src/composables/repositoryListMemory.ts': ['repositories'],
   'electron/main/git/cloneInto.ts': ['repositories'],
-  'electron/main/git/findRepositories.ts': ['repositories'],
-  'electron/main/git/folderSearch.ts': ['repositories'],
-  'electron/main/git/processTree.ts': ['repositories'],
+  'electron/main/git/parts/GitRepositories.ts': ['repositories'],
+  'electron/main/library/findRepositories.ts': ['repositories'],
+  'electron/main/library/folderSearch.ts': ['repositories'],
+  'electron/main/git/host/processTree.ts': ['repositories'],
   'electron/main/repositoryStore.ts': ['repositories'],
   'electron/main/pickers.ts': ['repositories', 'diff'],
 
@@ -55,12 +56,14 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/deleteBranch.ts': ['branches'],
   'src/lib/refs.ts': ['branches', 'history'],
   'electron/main/git/deleteBranch.ts': ['branches'],
+  'electron/main/git/parts/GitBranches.ts': ['branches', 'remote'],
 
   'src/lib/tracking.ts': ['remote', 'branches'],
   'src/lib/remoteButtons.ts': ['remote'],
   'src/lib/remoteOperations.ts': ['remote'],
-  'electron/main/git/network.ts': ['remote'],
+  'electron/main/git/host/network.ts': ['remote'],
   'electron/main/git/fetchHead.ts': ['remote'],
+  'electron/main/git/parts/GitRemotes.ts': ['remote'],
 
   'src/components/CommitHistory.vue': ['history', 'uncommitted'],
   'src/components/CommitGraphCell.vue': ['history'],
@@ -74,6 +77,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/laneLayout.ts': ['history'],
   'src/lib/laneTable.ts': ['history'],
   'src/lib/commitDetails.ts': ['history'],
+  'electron/main/git/parts/GitHistory.ts': ['history'],
   'src/composables/useListKeys.ts': ['history', 'repositories', 'branches', 'diff', 'uncommitted', 'app'],
   'src/lib/listKeys.ts': ['history', 'repositories', 'branches', 'diff', 'uncommitted', 'app'],
 
@@ -90,6 +94,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/largeDiff.ts': ['diff'],
   'src/composables/diffModeMemory.ts': ['diff'],
   'electron/main/git/compareSides.ts': ['diff'],
+  'electron/main/git/parts/GitCompare.ts': ['diff'],
+  'electron/main/library/pickedFiles.ts': ['diff'],
 
   'src/components/diff/UntrackedFolder.vue': ['uncommitted'],
   'src/components/diff/SubmoduleChange.vue': ['uncommitted'],
@@ -124,6 +130,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/partialStaging.ts': ['uncommitted'],
   'src/services/mockFileTexts.ts': ['uncommitted'],
   'electron/main/git/partialStaging.ts': ['uncommitted'],
+  'electron/main/git/parts/GitWorkingTree.ts': ['uncommitted'],
+  'electron/main/git/parts/GitStashes.ts': ['uncommitted'],
 
   'src/components/PaneDivider.vue': ['layout'],
   'src/composables/usePaneSizes.ts': ['layout'],
@@ -141,6 +149,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/mergeChunks.ts': ['merge', 'uncommitted'],
   'src/lib/mergeRibbon.ts': ['merge'],
   'electron/main/git/merge.ts': ['merge'],
+  'electron/main/git/parts/GitMerging.ts': ['merge'],
   'electron/main/git/conflicts.ts': ['merge', 'uncommitted', 'branches', 'remote'],
 }
 

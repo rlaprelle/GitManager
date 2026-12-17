@@ -153,6 +153,8 @@ describe('startApp, once Electron is ready', () => {
     expect([...fake.handlers.keys()].sort()).toEqual(Object.values(IpcChannel).sort())
     expect(fake.electron.BrowserWindow.getAllWindows()).toHaveLength(1)
     expect(await fake.invoke(IpcChannel.GetAppVersion)).toEqual({ ok: true, value: '9.8.7' })
+    // Asked of this computer's git, the only host there is.
+    expect(await fake.invoke(IpcChannel.GetGitStatus)).toMatchObject({ ok: true, value: { state: 'ready' } })
   })
 
   it('opens the window on the built page, with the preload script and the icon', async () => {

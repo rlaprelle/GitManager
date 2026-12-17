@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile } from 'node:child_process'
-import { MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
+import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import { type StoppableProcess, stopProcessTree } from './processTree'
 
 /** A git command failed; the message is git's own explanation, without its "fatal:" prefix. */
@@ -73,6 +73,8 @@ export interface RunGitOptions {
    * `--pathspec-from-file=-`, which no command line could be too long for, or a patch, as bytes.
    */
   input?: string | Buffer
+  /** How an abort stops git, when a caller (a test) wants other than the host's way. */
+  stopping?: Stopping
 }
 
 /** How a command that talks to a remote runs: where git and ssh ask for sign-in, and when a stalled transfer fails. */
@@ -123,7 +125,8 @@ const STOPPED = 'Git was stopped'
  * Runs the installed git with an argument list (no shell) in `cwd`, resolving with its stdout.
  * `stopping` is a parameter so tests can stop git alone, or not at all, and wait less.
  */
-export function runGit(cwd: string, args: string[], options: RunGitOptions = {}, stopping: Stopping = STOPPING): Promise<string> {
+export function runGit(cwd: string, args: string[], options: RunGitOptions = {}, hostStopping: Stopping = STOPPING): Promise<string> {
+  const stopping = options.stopping ?? hostStopping
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',

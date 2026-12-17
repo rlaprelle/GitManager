@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type NetworkAccess, runGit } from './runGit'
+import type { NetworkAccess, RunGitOptions } from './runGit'
 
 /**
  * A transfer that moves less than 1000 bytes a second for a whole minute has stalled; git gives
@@ -76,14 +76,20 @@ async function askpassFileBeside(execPath: string): Promise<string | null> {
   return found?.isFile() ? askpass : null
 }
 
-const findAskpass = askpassFinder((folder) => runGit(folder, ['--exec-path']))
+/** Runs git in a folder, for the two questions signing in asks it. */
+export type AskGit = (folder: string, args: string[], options?: RunGitOptions) => Promise<string>
 
-/** The network setup for a command in `folder`, whose own config may name an ssh command. */
-export async function networkAccessFor(folder: string): Promise<NetworkAccess> {
-  const [askpass, configured] = await Promise.all([
-    findAskpass(folder),
-    // Exit code 1: not set.
-    runGit(folder, ['config', '--get', 'core.sshCommand'], { okExitCodes: [1] }),
-  ])
-  return networkAccess(askpass, hasOwnSshCommand(process.env, configured))
+/**
+ * Makes the network setup of one host, for a command in a folder whose own config may name an ssh command. Where
+ * the sign-in window is, is worked out once for the host, from its own git: one host's answer is no use to another's.
+ */
+export function networkAccessOf(git: AskGit, findAskpass: FindAskpass = askpassFinder((folder) => git(folder, ['--exec-path']))) {
+  return async (folder: string): Promise<NetworkAccess> => {
+    const [askpass, configured] = await Promise.all([
+      findAskpass(folder),
+      // Exit code 1: not set.
+      git(folder, ['config', '--get', 'core.sshCommand'], { okExitCodes: [1] }),
+    ])
+    return networkAccess(askpass, hasOwnSshCommand(process.env, configured))
+  }
 }
