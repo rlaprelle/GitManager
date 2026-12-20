@@ -1100,6 +1100,24 @@ describe('useGitManager', () => {
       expect(busy.status.value).toBe('Switched to main')
     })
 
+    it('refreshes once an operation is over when asked to while it read again what it had changed', async () => {
+      const held = heldSource()
+      const busy = await loadedManager(held.source)
+      held.hold('listRepositories')
+      const checkingOut = busy.checkoutBranch('main')
+      // What the switch did is on screen, so the user may have gone on to change something outside the app.
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+      const getHistory = vi.spyOn(held.source, 'getHistory')
+      await busy.refresh({ announce: true })
+      expect(getHistory).not.toHaveBeenCalled()
+
+      held.letThrough('listRepositories')
+      await held.callsTo('listRepositories')[0]!.release()
+      await checkingOut
+      await vi.waitFor(() => expect(busy.status.value).toBe('Refreshed inventory-service'))
+      expect(getHistory).toHaveBeenCalledTimes(1)
+    })
+
     it('waits for a refresh already running before checking out', async () => {
       const held = heldSource()
       const waiting = await loadedManager(held.source)

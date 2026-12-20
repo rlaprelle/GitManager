@@ -151,6 +151,11 @@ const NO_DIFF: FileDiff = { kind: 'hunks', hunks: [] }
 /** What the diff area shows a file of when the Uncommitted changes row is selected, rather than a commit. */
 const UNCOMMITTED = 'uncommitted'
 
+/** `announce`: an explicit refresh, reported in the status bar; otherwise it is silent. */
+interface RefreshOptions {
+  announce?: boolean
+}
+
 export function useGitManager(source: GitDataSource, options: GitManagerOptions) {
   const repositories = ref<Repository[]>([])
   const loading = ref(true)
@@ -1169,6 +1174,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await work(repo)
     } finally {
       runningOperation.value = null
+      runRefreshAskedMeanwhile()
     }
   }
 
@@ -1331,6 +1337,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** How often a repository has been added to the list or removed from it. */
   let listChanges = 0
 
+  /** Whether the running operation has begun to read again what it changed. Its result is on screen before it ends. */
+  let reloading = false
+
+  /** The refresh asked for meanwhile, if any, which runs once the operation is over. */
+  let refreshAfterReload: RefreshOptions | null = null
+
   /** The refresh running now, if any. */
   let refreshInFlight: Promise<void> | null = null
 
@@ -1339,11 +1351,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * uncommitted files) without disturbing the view: the history stays on screen while it
    * reloads, and the selected commit stays selected if it still exists. `announce` reports it
    * in the status bar (an explicit refresh); otherwise it's silent (the window regaining focus).
-   * Skipped while an operation runs, since it reloads what it changed itself, and while a
-   * repository opens, since its reload would replace the opening one and lose a branch picked meanwhile;
+   * Skipped while an operation runs, since it reloads what it changed itself (one asked for during that reload,
+   * which may have read too early for it, waits for the operation to end instead), and while a repository opens, since its reload would replace the opening one and lose a branch picked meanwhile;
    * one that begins to open while the list is read is left to itself too.
    */
-  async function refresh(options: { announce?: boolean } = {}): Promise<void> {
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
+    if (reloading) refreshAfterReload = options
     if (refreshInFlight || loading.value || operationRunning.value || openingRepository()) return
     refreshInFlight = reread(() => refreshFromList(options.announce))
     try {
@@ -1364,6 +1377,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * repository still opening is read again too, once it has opened: it may have been read before the operation changed it.
    */
   async function reload(): Promise<void> {
+    reloading = true
     await reread(async () => {
       await openingFinished()
       if (repository.value) await rereadOpenRepository(repository.value)
@@ -1372,6 +1386,14 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await leaveEmptyUncommittedRow()
       await resumeSaved(open, { quietly: true })
     })
+  }
+
+  /** An operation is over: a refresh that came too late for what it read again runs now. */
+  function runRefreshAskedMeanwhile(): void {
+    const asked = refreshAfterReload
+    reloading = false
+    refreshAfterReload = null
+    if (asked) void refresh(asked)
   }
 
   /** A refresh: the list first, since what is open may have been taken off it or changed outside the app. */
