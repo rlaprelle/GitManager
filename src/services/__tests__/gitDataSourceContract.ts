@@ -1696,6 +1696,7 @@ function describeFetchingAllRules(name: string, createSubject: () => Promise<Fet
       expect(result.cancelled).toBe(true)
       expect(result.ended.map(({ id }) => id)).not.toContain(working)
       expect(result.total).toBeGreaterThan(result.ended.length)
+      expect(result.partlyFetched).toEqual([])
       expect(await repositoryOf(subject, working)).toMatchObject({ lastFetch, fetchProblem: null })
       // Nothing runs any more, so there is nothing to cancel.
       await source.cancelFetchAll()
@@ -1737,6 +1738,15 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
       const current = (await repositoryOf(subject)).currentBranch!
       expect((await subject.source.pull(subject.repoId, current)).message).toMatch(/^(Pulled|Already up to date)/)
       expect((await localBranch(subject, current)).behind).toBe(0)
+    })
+
+    it('records when it pulled, since a pull fetches first, even with nothing to bring', async () => {
+      const subject = await createCheckoutSubject()
+      const current = (await repositoryOf(subject)).currentBranch!
+      await subject.source.pull(subject.repoId, current)
+      const started = Date.now() - 2000
+      await subject.source.pull(subject.repoId, current)
+      expect(Date.parse((await repositoryOf(subject)).lastFetch!)).toBeGreaterThanOrEqual(started)
     })
 
     it('pushes a branch, which is then ahead by nothing', async () => {

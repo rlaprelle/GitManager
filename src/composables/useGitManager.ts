@@ -1221,7 +1221,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * stays. An operation, a refresh or an opening under way comes first: each reads for itself, and would be in its way.
    */
   async function rereadFetched(repoId: string): Promise<void> {
-    await quiet()
+    // Here rather than in a function of its own: between its answer and the next line another could take the place.
+    while (refreshInFlight || openingRepository() || openChanging.value) {
+      if (openChanging.value) await operationOver()
+      else await (refreshInFlight ?? openingReads)
+    }
     const open = repository.value
     if (open?.id !== repoId) return
     refreshInFlight = reread(() => rereadOpenRepository(open))
@@ -1231,14 +1235,6 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** An operation is changing the open repository. A clone, which may take minutes, has nothing to do with it. */
   const openChanging = computed(() => operationRunning.value && runningOperation.value !== 'clone')
-
-  /** Waits until nothing is read or changed in the open repository. */
-  async function quiet(): Promise<void> {
-    while (refreshInFlight || openingRepository() || openChanging.value) {
-      if (openChanging.value) await operationOver()
-      else await (refreshInFlight ?? openingReads)
-    }
-  }
 
   function operationOver(): Promise<void> {
     return new Promise((resolve) => {

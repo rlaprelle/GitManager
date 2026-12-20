@@ -321,8 +321,8 @@ export class GitCliDataSource implements GitDataSource {
 
   /** How every repository is fetched; `FetchAll` says which when. */
   private readonly fetchAllWork: FetchAllWork = {
-    repositories: async () => {
-      const toFetch = await mapAtMost(READ_AT_ONCE, await this.library.list(), (stored) => this.whatToFetchIn(stored))
+    repositories: async (signal) => {
+      const toFetch = await mapAtMost(READ_AT_ONCE, await this.library.list(), async (stored) => (signal.aborted ? null : this.whatToFetchIn(stored)))
       return toFetch.filter((repo) => repo !== null)
     },
     fetch: async (repoId, remote, how) => {
@@ -332,12 +332,16 @@ export class GitCliDataSource implements GitDataSource {
       return this.parts.remotes.fetchRemote(folder, remote.name, how)
     },
     ended: async (repoId, problem) => {
-      const stored = await this.library.stored(repoId).catch(() => null)
-      if (stored === null) return null
-      const repository = await this.summarize(stored)
+      const repository = await this.fetchAllWork.read(repoId)
+      if (repository === null) return null
       this.fetchProblems.note(repository, problem)
       return { ...repository, fetchProblem: problem }
     },
+    read: async (repoId) => {
+      const stored = await this.library.stored(repoId).catch(() => null)
+      return stored && this.summarize(stored)
+    },
+    listed: async () => new Set((await this.library.list()).map(({ id }) => id)),
   }
 
   /** Null for a repository with no remote to fetch, and for one that can't be read: its row already says why. */

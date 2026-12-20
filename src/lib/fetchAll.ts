@@ -1,5 +1,4 @@
 import type { FetchAllResult, FetchAllStep, Repository } from '@/types/git'
-import { mapAtMost } from './atMost'
 import type { NetworkTurns } from './networkTurns'
 
 // Fetching every repository: which is fetched when, when the user is asked to sign in, and what ends it. Both data sources
@@ -32,8 +31,8 @@ export type RemoteFetched = { ok: true } | { ok: false; needsSignIn: boolean; re
 
 /** What a data source does its own way. */
 export interface FetchAllWork {
-  /** The list's repositories that can be read and have a remote. */
-  repositories(): Promise<RepositoryToFetch[]>
+  /** The list's repositories that can be read and have a remote. Aborting `signal` may cut it short. */
+  repositories(signal: AbortSignal): Promise<RepositoryToFetch[]>
   /**
    * Fetches one remote. Never rejects: a failure is an answer. Unless the user `maySignIn`, nothing it starts may open a
    * window. Aborting `signal` stops it.
@@ -41,6 +40,10 @@ export interface FetchAllWork {
   fetch(repoId: string, remote: RemoteToFetch, how: { maySignIn: boolean; signal: AbortSignal }): Promise<RemoteFetched>
   /** Records how the repository's fetch ended and reads it again; null when it has left the list meanwhile. */
   ended(repoId: string, problem: string | null): Promise<Repository | null>
+  /** Reads a repository again whose fetch didn't end; null when it has left the list meanwhile. */
+  read(repoId: string): Promise<Repository | null>
+  /** The ids of the repositories in the list now. */
+  listed(): Promise<ReadonlySet<string>>
 }
 
 export const ALREADY_FETCHING_ALL = 'Every repository is already being fetched'
@@ -62,7 +65,7 @@ export class FetchAll {
     if (this.stopRunning) throw new Error(ALREADY_FETCHING_ALL)
     const stop = new AbortController()
     this.stopRunning = stop
-    const run = new FetchAllRun(work, this.turns, stop.signal, onStep).toTheEnd()
+    const run = new FetchAllRun(work, this.turns, stop, onStep).toTheEnd()
     this.running = run.catch(() => {})
     try {
       return await run
@@ -88,6 +91,8 @@ interface Errand {
   repository: RepositoryToFetch
   left: RemoteToFetch[]
   problems: string[]
+  /** One of its remotes has been fetched. */
+  partlyFetched: boolean
 }
 
 class FetchAllRun {
@@ -95,45 +100,89 @@ class FetchAllRun {
 
   private readonly endedOnes: Repository[] = []
 
-  private gone = 0
+  private readonly signal: AbortSignal
 
   constructor(
     private readonly work: FetchAllWork,
     private readonly turns: NetworkTurns,
-    private readonly signal: AbortSignal,
+    private readonly stop: AbortController,
     private readonly tell: (step: FetchAllStep) => void,
-  ) {}
+  ) {
+    this.signal = stop.signal
+  }
 
   async toTheEnd(): Promise<FetchAllResult> {
-    const repositories = await this.work.repositories()
-    this.errands = repositories.map((repository) => ({ repository, left: [...repository.remotes], problems: [] }))
+    const repositories = await this.work.repositories(this.signal)
+    if (this.signal.aborted) return { cancelled: true, total: 0, ended: [], partlyFetched: [] }
+    this.errands = repositories.map((repository) => ({ repository, left: [...repository.remotes], problems: [], partlyFetched: false }))
     for (const { id } of repositories) this.tell({ kind: 'waiting', repoId: id })
     await this.fetchQuietly(this.errands, () => true)
     await this.askForTheRest()
-    return { cancelled: this.signal.aborted, total: repositories.length - this.gone, ended: this.endedOnes }
+    return this.result()
+  }
+
+  private async result(): Promise<FetchAllResult> {
+    // None, unless the run was stopped.
+    const unfinished = this.errands.filter(({ left }) => left.length > 0)
+    const listed = unfinished.length > 0 ? await this.work.listed() : new Set()
+    const stillListed = unfinished.filter(({ repository }) => listed.has(repository.id))
+    const partlyFetched: Repository[] = []
+    await this.severalAtOnce(stillListed.filter((errand) => errand.partlyFetched), async ({ repository }) => {
+      const now = await this.work.read(repository.id)
+      if (now) partlyFetched.push(now)
+    })
+    return { cancelled: this.signal.aborted, total: this.endedOnes.length + stillListed.length, ended: this.endedOnes, partlyFetched }
+  }
+
+  /** Does `work` for each, several at once. */
+  private async severalAtOnce<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+    const queue = [...items]
+    await this.sideBySide(async () => {
+      while (queue.length > 0) await work(queue.shift()!)
+    })
+  }
+
+  /**
+   * Runs several of the same work beside each other. When one throws, the run is stopped, and has failed only once all
+   * have ended: a run that is over can't be cancelled any more, so nothing of it may still be fetching.
+   */
+  private async sideBySide(work: () => Promise<void>): Promise<void> {
+    const stoppingAll = async () => {
+      try {
+        await work()
+      } catch (error) {
+        this.stop.abort()
+        throw error
+      }
+    }
+    const ended = await Promise.allSettled(Array.from({ length: FETCH_AT_ONCE }, stoppingAll))
+    const failed = ended.find((one) => one.status === 'rejected')
+    if (failed) throw failed.reason
   }
 
   /** Fetches the remotes `due` of each, several repositories at once, each as soon as its turn is free. */
   private async fetchQuietly(errands: readonly Errand[], due: (remote: RemoteToFetch) => boolean): Promise<void> {
     const queue = [...errands]
-    const fetchTheQueue = async () => {
+    await this.sideBySide(async () => {
       while (queue.length > 0 && !this.signal.aborted) {
         const next = queue.findIndex(({ repository }) => !this.turns.isTaken(repository.turn))
         if (next < 0) await this.turns.whenOneEnds(this.signal)
         else await this.tryQuietly(queue.splice(next, 1)[0]!, due)
       }
-    }
-    await Promise.all(Array.from({ length: FETCH_AT_ONCE }, fetchTheQueue))
+    })
   }
 
   private async tryQuietly(errand: Errand, due: (remote: RemoteToFetch) => boolean): Promise<void> {
     const endTurn = this.turns.take(errand.repository.turn)!
-    this.tell({ kind: 'fetching', repoId: errand.repository.id })
-    for (const remote of errand.left.filter(due)) {
-      const fetched = await this.fetchOne(errand, remote, false)
-      if (fetched.ok || !fetched.needsSignIn) this.settle(errand, remote, fetched)
+    try {
+      this.tell({ kind: 'fetching', repoId: errand.repository.id })
+      for (const remote of errand.left.filter(due)) {
+        const fetched = await this.fetchOne(errand, remote, false)
+        if (fetched.ok || !fetched.needsSignIn) this.settle(errand, remote, fetched)
+      }
+    } finally {
+      endTurn()
     }
-    endTurn()
     await this.endOrWait(errand)
   }
 
@@ -144,11 +193,14 @@ class FetchAllRun {
       const endTurn = errand && (await this.turnOf(errand))
       if (!endTurn) return
       const remote = errand.left[0]!
-      this.tell({ kind: 'signing-in', repoId: errand.repository.id })
-      const fetched = await this.fetchOne(errand, remote, true)
-      endTurn()
+      const fetched = await this.askToSignIn(errand, remote).finally(endTurn)
       await (!fetched.ok && fetched.needsSignIn ? this.giveUpOn(remote.signInAt) : this.goOnAfterSignIn(errand, remote, fetched))
     }
+  }
+
+  private async askToSignIn(errand: Errand, remote: RemoteToFetch): Promise<RemoteFetched> {
+    this.tell({ kind: 'signing-in', repoId: errand.repository.id })
+    return this.fetchOne(errand, remote, true)
   }
 
   /** The repository's turn once it is free; null when the run is stopped first. */
@@ -175,7 +227,7 @@ class FetchAllRun {
       errand.left = errand.left.filter((remote) => remote.signInAt !== place)
       errand.problems.push(notSignedIn(place))
     }
-    await mapAtMost(FETCH_AT_ONCE, waiting, (errand) => this.endOrWait(errand))
+    await this.severalAtOnce(waiting, (errand) => this.endOrWait(errand))
   }
 
   private async fetchOne({ repository }: Errand, remote: RemoteToFetch, maySignIn: boolean): Promise<RemoteFetched> {
@@ -187,7 +239,10 @@ class FetchAllRun {
 
   private settle(errand: Errand, remote: RemoteToFetch, fetched: RemoteFetched): void {
     errand.left = errand.left.filter((other) => other !== remote)
-    if (fetched.ok) return
+    if (fetched.ok) {
+      errand.partlyFetched = true
+      return
+    }
     const onlyRemote = errand.repository.remotes.length === 1
     errand.problems.push(onlyRemote ? fetched.reason : `${remote.name}: ${fetched.reason}`)
   }
@@ -195,12 +250,12 @@ class FetchAllRun {
   /** Its turn is over by now: whoever hears that it has ended may start something else in it at once. */
   private async endOrWait(errand: Errand): Promise<void> {
     const { id } = errand.repository
-    if (errand.left.length > 0) return this.tell({ kind: 'waiting', repoId: id })
-    const repository = await this.work.ended(id, errand.problems.join('; ') || null)
-    if (repository === null) {
-      this.gone++
+    if (errand.left.length > 0) {
+      if (!this.signal.aborted) this.tell({ kind: 'waiting', repoId: id })
       return
     }
+    const repository = await this.work.ended(id, errand.problems.join('; ') || null)
+    if (repository === null) return
     this.endedOnes.push(repository)
     this.tell({ kind: 'ended', repository })
   }

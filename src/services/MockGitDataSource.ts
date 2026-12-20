@@ -327,6 +327,8 @@ export class MockGitDataSource implements GitDataSource {
   async removeRepository(repoId: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
     this.removed.add(repoId)
+    // It comes back under the same id if it is added again, which real repositories don't.
+    this.fetchProblems.note(repo, null)
     return { message: `Removed ${repo.name} from the list` }
   }
 
@@ -822,10 +824,16 @@ export class MockGitDataSource implements GitDataSource {
       this.fetchProblems.note(repo, problem)
       return this.summaryOf(repo)
     },
+    read: async (repoId) => {
+      const repo = this.listed().find(({ id }) => id === repoId)
+      return repo ? this.summaryOf(repo) : null
+    },
+    listed: async () => new Set(this.listed().map(({ id }) => id)),
   }
 
   private fetchedWithOthers(repoId: string, maySignIn: boolean): RemoteFetched {
-    const repo = this.repositories.find(({ id }) => id === repoId)!
+    const repo = this.listed().find(({ id }) => id === repoId)
+    if (!repo) return { ok: false, needsSignIn: false, reason: 'no longer in the list' }
     const how = repo.fetchedWithOthers
     if (typeof how === 'object') return { ok: false, needsSignIn: false, reason: how.fails }
     if (how === 'signs-in') this.signedIn ||= maySignIn
@@ -845,6 +853,8 @@ export class MockGitDataSource implements GitDataSource {
     if (upstream === null) {
       throw new Error(nothingToPull(branch, untrackedOn(branch, { remote: repo.remoteBranches, remotes: remotesOf(repo) })))
     }
+    // A pull fetches the branch's remote first.
+    if (upstream.kind === 'remote') repo.lastFetch = new Date().toISOString()
     if (upstream.gone) throw new Error(upstreamDeletedReason(upstream.name))
     if (local.ahead > 0 && local.behind > 0) {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
@@ -975,7 +985,7 @@ export class MockGitDataSource implements GitDataSource {
   }
 
   private summaryOf(repo: SampleRepository): Repository {
-    return { ...summaryOf(repo), fetchProblem: this.fetchProblems.of(repo) }
+    return { ...summaryOf(repo), fetchProblem: this.fetchProblems.of({ ...repo, problem: null }) }
   }
 
   private listed(): SampleRepository[] {
@@ -998,8 +1008,13 @@ export class MockGitDataSource implements GitDataSource {
 /** Waits so long, or until `signal` aborts. */
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
+    const end = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', end)
+      resolve()
+    }
+    const timer = setTimeout(end, signal.aborted ? 0 : ms)
+    signal.addEventListener('abort', end)
   })
 }
 

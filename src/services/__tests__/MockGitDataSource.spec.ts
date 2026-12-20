@@ -9,6 +9,7 @@ import { NO_COMMIT_YET } from '@/lib/commit'
 import { NOTHING_TO_STASH, NO_COMMIT_TO_STASH, STASH_LIST_CHANGED, unfinishedStashReason } from '@/lib/stash'
 import { NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
 import { unfinishedReason } from '@/lib/unfinished'
+import type { FoundRepository } from '@/types/git'
 
 /** home.txt moved to moved.txt and staged, with a new home.txt in its place. */
 const MOVED_AND_REPLACED: SampleWorkingTreeChange[] = [
@@ -146,6 +147,25 @@ describe('MockGitDataSource fetching every repository', () => {
     expect(asked).toEqual(['support'])
     expect(result.ended.filter(({ fetchProblem }) => fetchProblem !== null).map(({ id }) => id)).toEqual(['tokens'])
     expect((await signInsOf(source)).asked).toEqual([])
+  })
+
+  it('signs nobody in for a sample taken off the list meanwhile, and one added back starts afresh', async () => {
+    const source = new MockGitDataSource(undefined, 1)
+    const asked: string[] = []
+    await source.fetchAll((step) => {
+      if (step.kind !== 'signing-in') return
+      asked.push(step.repoId)
+      if (step.repoId === 'support') void source.removeRepository('support')
+    })
+    expect(asked).toEqual(['support', 'warehouse'])
+
+    const { path } = (await source.listRepositories()).find(({ id }) => id === 'tokens')!
+    await source.removeRepository('tokens')
+    const found: FoundRepository[] = []
+    await source.addRepository()
+    await source.findRepositories((some) => void found.push(...some))
+    await source.addFoundRepositories(found.filter((repo) => repo.path === path).map(({ id }) => id))
+    expect((await source.listRepositories()).find((repo) => repo.path === path)?.fetchProblem).toBeNull()
   })
 
   it('closes the pretend sign-in when cancelled, keeping what was fetched', async () => {

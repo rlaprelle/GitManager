@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FetchAllStep, Repository } from '@/types/git'
 import { ALREADY_FETCHING_ALL, FETCH_AT_ONCE, FetchAll, type FetchAllWork, type RemoteFetched, type RepositoryToFetch, notSignedIn } from '../fetchAll'
 import { NetworkTurns } from '../networkTurns'
@@ -15,6 +15,9 @@ class PretendRemotes implements FetchAllWork {
   /** 'tools/origin', or 'tools/origin asking' when a window was allowed, in the order they began. */
   readonly asked: string[] = []
   readonly removed = new Set<string>()
+  /** Those read again without having ended. */
+  readonly readAgain: string[] = []
+  readonly signals: AbortSignal[] = []
   running = 0
   mostAtOnce = 0
 
@@ -34,13 +37,23 @@ class PretendRemotes implements FetchAllWork {
     return this.list
   }
 
-  async fetch(repoId: string, remote: { name: string }, { maySignIn }: { maySignIn: boolean }) {
+  async fetch(repoId: string, remote: { name: string }, { maySignIn, signal }: { maySignIn: boolean; signal: AbortSignal }) {
+    this.signals.push(signal)
     this.asked.push(`${repoId}/${remote.name}${maySignIn ? ' asking' : ''}`)
     this.mostAtOnce = Math.max(this.mostAtOnce, ++this.running)
     await Promise.resolve()
     const answer = await (this.answers.get(`${repoId}/${remote.name}`)?.(maySignIn) ?? FETCHED)
     this.running--
     return answer
+  }
+
+  async listed() {
+    return new Set(this.list.map(({ id }) => id).filter((id) => !this.removed.has(id)))
+  }
+
+  async read(id: string) {
+    this.readAgain.push(id)
+    return this.ended(id, null)
   }
 
   async ended(id: string, fetchProblem: string | null) {
@@ -82,7 +95,7 @@ describe('FetchAll', () => {
   })
 
   it('has nothing to do for a list with nothing to fetch', async () => {
-    expect(await run()).toEqual({ cancelled: false, total: 0, ended: [] })
+    expect(await run()).toEqual({ cancelled: false, total: 0, ended: [], partlyFetched: [] })
   })
 
   it('never fetches more than so many at once', async () => {
@@ -249,13 +262,52 @@ describe('FetchAll', () => {
       expect(remotes.asked).toEqual(['tools/origin'])
     })
 
+    it('answers, apart, the repositories some of whose remotes had been fetched, as they are now', async () => {
+      remotes.add('half', { origin: 'example.com', upstream: 'example.org' }).add('failed', { origin: 'example.com', upstream: 'example.org' })
+      remotes.answers.set('failed/origin', () => failed('gone'))
+      for (const id of ['half', 'failed']) {
+        remotes.answers.set(`${id}/upstream`, async () => {
+          void all.cancel()
+          return failed('Git was stopped')
+        })
+      }
+      const result = await run()
+      expect(result).toMatchObject({ cancelled: true, total: 2, ended: [] })
+      expect(result.partlyFetched.map(({ id }) => id)).toEqual(['half'])
+      expect(remotes.readAgain).toEqual(['half'])
+    })
+
+    it('tells nothing and starts nothing once it is cancelled while the list is being read', async () => {
+      remotes.add('a').add('b')
+      let given: AbortSignal | undefined
+      remotes.repositories = async (signal?: AbortSignal) => {
+        given = signal
+        void all.cancel()
+        return remotes.list
+      }
+      expect(await run()).toEqual({ cancelled: true, total: 0, ended: [], partlyFetched: [] })
+      expect(given?.aborted).toBe(true)
+      expect(steps).toEqual([])
+      expect(remotes.asked).toEqual([])
+    })
+
+    it('no longer counts one taken off the list before its turn', async () => {
+      remotes.private('secret').private('removed')
+      const result = await all.run(remotes, (step) => {
+        if (step.kind !== 'signing-in') return
+        remotes.removed.add('removed')
+        void all.cancel()
+      })
+      expect(result).toMatchObject({ cancelled: true, total: 1 })
+    })
+
     it('closes the sign-in under way, and reports nobody as not signed in', async () => {
       remotes.private('a', () => {
         void all.cancel()
         return WANTS_SIGN_IN
       })
       remotes.private('b')
-      expect(await run()).toEqual({ cancelled: true, total: 2, ended: [] })
+      expect(await run()).toEqual({ cancelled: true, total: 2, ended: [], partlyFetched: [] })
       expect(remotes.asked).not.toContain('b/origin asking')
     })
 
@@ -265,13 +317,50 @@ describe('FetchAll', () => {
       const running = run()
       await expect.poll(() => steps).toEqual(['busy waiting'])
       await all.cancel()
-      expect(await running).toEqual({ cancelled: true, total: 1, ended: [] })
+      expect(await running).toEqual({ cancelled: true, total: 1, ended: [], partlyFetched: [] })
     })
 
     it('does nothing when nothing runs', async () => {
       await all.cancel()
       remotes.add('tools')
       expect(await run()).toMatchObject({ cancelled: false, total: 1 })
+    })
+  })
+
+  describe('when something in it throws, as telling a window that is closing may', () => {
+    const closed = new Error('Object has been destroyed')
+    const throwingAt = (kind: FetchAllStep['kind']) =>
+      all.run(remotes, (step) => {
+        note(step)
+        if (step.kind === kind) throw closed
+      })
+
+    it.each(['fetching', 'signing-in', 'ended'] as const)('leaves no turn taken when it was telling “%s”, and can run again', async (kind) => {
+      remotes.private('secret')
+      await expect(throwingAt(kind)).rejects.toThrow(closed)
+      expect(turns.isTaken('secret')).toBe(false)
+      expect((await run()).ended).toHaveLength(1)
+    })
+
+    it('stops the others, and is over only once they have ended, so that a cancel or closing the app still reaches them', async () => {
+      remotes.add('broken').add('slow').add('later')
+      let end = () => {}
+      remotes.answers.set('slow/origin', () => new Promise((resolve) => (end = () => resolve(failed('Git was stopped')))))
+      const run = all.run(remotes, (step) => {
+        note(step)
+        if (step.kind === 'ended' && step.repository.id === 'broken') throw closed
+      })
+      const ended = vi.fn()
+      run.catch(ended)
+      await expect.poll(() => steps).toContain('broken fetched')
+      await new Promise((resolve) => setTimeout(resolve))
+      expect(remotes.signals.every((signal) => signal.aborted)).toBe(true)
+      expect(all.isRunning).toBe(true)
+      expect(ended).not.toHaveBeenCalled()
+      end()
+      await expect(run).rejects.toThrow(closed)
+      expect(all.isRunning).toBe(false)
+      expect(['broken', 'slow', 'later'].filter((turn) => turns.isTaken(turn))).toEqual([])
     })
   })
 

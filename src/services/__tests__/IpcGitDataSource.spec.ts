@@ -386,7 +386,7 @@ describe('IpcGitDataSource', () => {
     const [first, second] = await new MockGitDataSource(undefined, 0).listRepositories()
     bridge.fetchAll = async () => {
       stepListeners.forEach((listener) => listener({ kind: 'ended', repository: first! }))
-      return { cancelled: false, total: 2, ended: [first!, second!] }
+      return { cancelled: false, total: 2, ended: [first!, second!], partlyFetched: [] }
     }
     const steps: FetchAllStep[] = []
     await new IpcGitDataSource(bridge).fetchAll((step) => steps.push(step))

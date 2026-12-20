@@ -236,10 +236,12 @@ export type FetchAllStep =
 export interface FetchAllResult {
   /** The user stopped it: what had been fetched by then stays, and the rest wasn't. */
   cancelled: boolean
-  /** The repositories there were to fetch: those in the list that can be read and have a remote. */
+  /** The repositories there were to fetch: those in the list that can be read and have a remote. 0 when it was stopped before it knew them. */
   total: number
   /** Those that were fetched or failed, as their steps said. */
   ended: Repository[]
+  /** Stopped when only some of their remotes had been fetched: as they are now, with what those brought. */
+  partlyFetched: Repository[]
 }
 
 /** A repository's branches. */

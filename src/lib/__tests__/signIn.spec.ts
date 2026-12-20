@@ -28,6 +28,7 @@ describe('needsSignIn', () => {
     ['a URL that names the user', "fatal: could not read Password for 'https://ana@example.com': terminal prompts disabled\n"],
     ['credentials the server refused', "fatal: Authentication failed for 'https://example.com/tools.git/'\n"],
     ['a locked ssh key', `git@example.com: Permission denied (publickey).\n${AFTER_SSH}`],
+    ['every way ssh knows', `corp\\ana@10.0.0.1: Permission denied (publickey,gssapi-keyex,gssapi-with-mic,password,keyboard-interactive,hostbased).\r\n${AFTER_SSH}`],
     ['a password for ssh', `git@example.com: Permission denied (publickey,password).\n${AFTER_SSH}`],
     ['a host not seen before', `Host key verification failed.\n${AFTER_SSH}`],
     ['ssh’s Windows line ends', `Host key verification failed.\r\n${AFTER_SSH}`],
@@ -47,6 +48,10 @@ describe('needsSignIn', () => {
       'a host ssh is told not to ask about',
       `No ED25519 host key is known for example.com and you have requested strict checking.\nHost key verification failed.\n${AFTER_SSH}`,
     ],
+    ['a server that refuses in ssh’s words, with a reason of its own', 'remote: Permission denied (repository is archived).\nfatal: unable to access\n'],
+    ['a server that passes on another’s refusal', `remote: git@example.com: Permission denied (publickey).\n${AFTER_SSH}`],
+    ['a gateway’s refusal, which ssh prints as it comes', `ana@tools: Permission denied (read-only).\n${AFTER_SSH}`],
+    ['git’s own refusal', 'error: Permission denied (publickey).\n'],
     ['a file that can’t be written', "error: cannot open '.git/FETCH_HEAD': Permission denied\n"],
     ['nothing at all', ''],
   ])('isn’t so for %s', (_what, stderr) => {

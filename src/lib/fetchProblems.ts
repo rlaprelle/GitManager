@@ -14,7 +14,9 @@ export class FetchProblems {
     else this.noted.set(id, { problem, lastFetch })
   }
 
-  of({ id, lastFetch }: Pick<Repository, 'id' | 'lastFetch'>): string | null {
+  /** Null too for one that can't be read: its row says that, and its last fetch isn't known. */
+  of({ id, lastFetch, problem }: Pick<Repository, 'id' | 'lastFetch' | 'problem'>): string | null {
+    if (problem !== null) return null
     const noted = this.noted.get(id)
     return noted !== undefined && noted.lastFetch === lastFetch ? noted.problem : null
   }

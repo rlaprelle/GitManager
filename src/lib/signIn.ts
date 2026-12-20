@@ -10,13 +10,20 @@
 //     a host never seen → "Host key verification failed." and nothing else
 //     a host whose key has changed, or any unknown host with StrictHostKeyChecking=yes → the same, after a line ending
 //       "you have requested strict checking." There ssh refuses without asking, so no window would help.
-//     a key with a passphrase, a key the server doesn't know, a password wanted → "user@host: Permission denied (…)."
+//     a key with a passphrase, a key the server doesn't know, a password wanted → "user@host: Permission denied (…).",
+//       with the ways to sign in that the server offers
+// Servers, and gateways in front of them, refuse in the same words for reasons no sign-in would change ("remote: Permission
+// denied (repository is archived)."), and ssh prints what the other side says as it comes. So ssh's own line is taken
+// whole: who, where, and nothing but ways to sign in that ssh knows.
 
 /** Git found no credentials to send, or the server didn't take those it found. */
 const HTTP_SIGN_IN = /^fatal: (?:could not read (?:Username|Password) for|Authentication failed for) /m
 
+/** The ways to sign in that OpenSSH's client knows (`authmethods` in its sshconnect2.c). */
+const SSH_METHODS = ['publickey', 'password', 'keyboard-interactive', 'hostbased', 'gssapi-with-mic', 'gssapi-keyex'].join('|')
+
 /** The server took none of the keys ssh could use without asking. */
-const SSH_SIGN_IN = /^\S+: Permission denied \(.*\)\.?\s*$/m
+const SSH_SIGN_IN = new RegExp(String.raw`^\S+@\S+: Permission denied \((?:${SSH_METHODS})(?:,(?:${SSH_METHODS}))*\)\.\s*$`, 'm')
 
 const SSH_UNKNOWN_HOST = /^Host key verification failed\.?\s*$/m
 const SSH_REFUSES_HOST = /you have requested strict checking/

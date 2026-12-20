@@ -150,6 +150,12 @@ export function placed(realPath: string): string {
   return placement().place(realPath)
 }
 
+/** A real folder as git code is handed it: on the host it is on, by the path the app knows it by. */
+export function folderAt(realPath: string): GitFolder {
+  const path = placed(realPath)
+  return { host: placement().chooseHost(path), path }
+}
+
 function placement(): Placement {
   if (placing) return placing()
   const host = thisComputer({ trashItem })
@@ -314,12 +320,12 @@ export const realGitSubjects: ContractSubjects = {
  * Makes git's side of the remote wait while a file exists, and answers the function that removes it: a fetch of the
  * folder takes until then.
  */
-export async function holdFetching(folder: string): Promise<() => Promise<void>> {
+export async function holdFetching(folder: string, remote = 'origin'): Promise<() => Promise<void>> {
   const held = `${folder}-held`.replaceAll('\\', '/')
   const uploadPack = `${folder}-upload-pack.sh`.replaceAll('\\', '/')
   await writeFile(held, '')
   await writeFile(uploadPack, `#!/bin/sh\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
-  await gitInFixture(fixtures, folder, 'config', 'remote.origin.uploadpack', `sh '${uploadPack}'`)
+  await gitInFixture(fixtures, folder, 'config', `remote.${remote}.uploadpack`, `sh '${uploadPack}'`)
   return () => rm(held, { force: true })
 }
 

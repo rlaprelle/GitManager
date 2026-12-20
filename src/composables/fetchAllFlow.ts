@@ -46,7 +46,10 @@ export function useFetchAllFlow({ source, report, repositories, repository, show
     fetchingAll.value = true
     report.info(FETCHING_ALL)
     try {
-      const { level, text } = fetchAllOutcome(await source.fetchAll(follow))
+      const result = await source.fetchAll(follow)
+      // The run stopped before these had ended, so no step told of them.
+      result.partlyFetched.forEach(showFetched)
+      const { level, text } = fetchAllOutcome(result)
       report[level](text)
     } catch (error) {
       report.failure(`Failed: ${errorMessage(error)}`)

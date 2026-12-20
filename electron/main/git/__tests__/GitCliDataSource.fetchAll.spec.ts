@@ -9,7 +9,9 @@ import { BEING_FETCHED } from '../../../../src/lib/remoteButtons'
 import type { FetchAllStep, Repository } from '../../../../src/types/git'
 import type { GitCliDataSource } from '../GitCliDataSource'
 import { cloneOriginInFixture, commitInFixture, createScratchRepository, gitInFixture, originOf } from './fixtures'
-import { checkoutRepository, fixtures, holdFetching, sourceFor, useRealGit } from './realGit'
+import type { GitHost } from '../host/GitHost'
+import { GitRemotes } from '../parts/GitRemotes'
+import { checkoutRepository, fixtures, holdFetching, onThisComputer, sourceFor, useRealGit } from './realGit'
 
 // Fetching every repository with real git, beyond the rules of the contract: whether git and ssh were allowed to ask, which
 // remotes of a repository are fetched, and what its reasons say. The order of it all has its tests in src/lib/fetchAll.
@@ -116,12 +118,65 @@ describe('fetching every repository with real git: what it fetches', () => {
       await gitInFixture(fixtures, folder, 'remote', 'add', skipped, originOf(fixtures, name))
       await gitInFixture(fixtures, folder, 'config', `remote.${skipped}.${setting}`, 'yes')
     }
+    // The last setting git reads is the one that holds: here the repository takes back what it said before.
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'kept', originOf(fixtures, name))
+    await gitInFixture(fixtures, folder, 'config', 'remote.kept.skipDefaultUpdate', 'true')
+    await gitInFixture(fixtures, folder, 'config', 'remote.kept.skipFetchAll', 'false')
     const source = sourceFor({ id: 'repo', path: folder })
     const { ended } = await fetchAll(source)
     expect(ended.repo!.fetchProblem).toMatch(/^backup: .*gone-backup\.git/)
     expect(ended.repo!.sync).toMatchObject({ behind: 1 })
     expect((await source.getBranches('repo')).remote.map((branch) => branch.name.split('/')[0])).not.toContain('team')
     expect((await source.getBranches('repo')).remote.some((branch) => branch.name.startsWith('old/'))).toBe(false)
+    expect((await source.getBranches('repo')).remote.map((branch) => branch.name)).toContain('kept/main')
+    // As git itself does.
+    await gitInFixture(fixtures, folder, 'remote', 'remove', 'backup')
+    const all = await gitInFixture(fixtures, folder, '-c', 'advice.fetchShowForcedUpdates=false', 'fetch', '--all')
+    expect(all).not.toMatch(/team|old/)
+    expect(all).toContain('kept')
+  })
+
+  it('cancelled halfway through a repository’s remotes, answers it as it is now, with what had been fetched', async () => {
+    const { folder, name } = await repositoryBehind()
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'slow', originOf(fixtures, name))
+    const release = await holdFetching(folder, 'slow')
+    try {
+      const source = sourceFor({ id: 'repo', path: folder })
+      const run = source.fetchAll(() => {})
+      // Origin is fetched first: its new commit is here before the other remote answers.
+      await expect.poll(async () => (await source.listRepositories())[0]!.sync, { timeout: 20_000 }).toMatchObject({ behind: 1 })
+      await source.cancelFetchAll()
+      const result = await run
+      expect(result).toMatchObject({ cancelled: true, total: 1, ended: [] })
+      expect(result.partlyFetched).toEqual([(await source.listRepositories())[0]])
+      expect(result.partlyFetched[0]).toMatchObject({ sync: { behind: 1 }, fetchProblem: null })
+    } finally {
+      await release()
+    }
+  })
+
+  it('starts no git once it is cancelled, though signing in was still being worked out', async () => {
+    const { folder } = await repositoryBehind()
+    const here = onThisComputer(folder)
+    const stop = new AbortController()
+    const started: string[][] = []
+    const host: GitHost = {
+      ...here.host,
+      run: (path, args, options) => (started.push(args), here.host.run(path, args, options)),
+      networkAccess: async () => (stop.abort(), { env: {}, settings: [] }),
+    }
+    expect(await new GitRemotes().fetchRemote({ ...here, host }, 'origin', { maySignIn: true, signal: stop.signal })).toMatchObject({ ok: false })
+    expect(started).toEqual([])
+  })
+
+  it('says only that a repository’s folder is gone once it is, not also that it couldn’t be fetched', async () => {
+    const broken = await createScratchRepository(fixtures, 'failed-then-gone')
+    await gitInFixture(fixtures, broken, 'remote', 'add', 'origin', path('gone-origin.git'))
+    const source = sourceFor({ id: 'broken', path: broken })
+    await fetchAll(source)
+    expect((await source.listRepositories())[0]).toMatchObject({ problem: null, fetchProblem: expect.stringMatching(/\w/) })
+    await rm(broken, { recursive: true, force: true })
+    expect((await source.listRepositories())[0]).toMatchObject({ problem: 'Folder not found', fetchProblem: null })
   })
 
   it('leaves out a repository it can’t read: its row says why already', async () => {

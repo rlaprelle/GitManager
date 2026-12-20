@@ -40,6 +40,7 @@ export function fetchAllOutcome({ cancelled, total, ended }: FetchAllResult): Fe
   const notFetched = ended.filter((repo) => repo.fetchProblem !== null)
   const fetched = ended.length - notFetched.length
   const failures = failureSentences(notFetched)
+  if (cancelled && total === 0) return { level: 'info', text: 'Fetching was cancelled before it began' }
   if (cancelled) {
     const text = [`Fetching was cancelled. ${fetched} of ${total} ${pluralWord(fetched, 'was', 'were')} fetched before that.`, ...failures].join(' ')
     return { level: failures.length > 0 ? 'warn' : 'info', text }

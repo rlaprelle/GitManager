@@ -15,7 +15,7 @@ import { PUSH_FLAG, type PushedOnto, type PushedRef, REMOTE_BRANCH_PREFIX, type 
 import { GitError } from '../host/runGit'
 import { branchesAt, checkedOutBranch, commitCount, git, hasBranchNamed, remotesOf, upstreamOf } from '../refs'
 import { explainRefusal, whenGitFails } from '../checks'
-import { type GitFolder, runGitIn } from '../host/GitHost'
+import { type GitFolder, appPathOf, runGitIn } from '../host/GitHost'
 
 /** How one remote is fetched while every repository is. */
 export interface FetchRemoteOptions {
@@ -32,7 +32,7 @@ export class GitRemotes {
    * shares with its worktrees.
    */
   async turnOf(folder: GitFolder): Promise<string> {
-    return (await runGitIn(folder, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim()
+    return appPathOf(folder, await runGitIn(folder, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
   }
 
   /** The remotes `git fetch --all` would fetch, and the host each one's user signs in to. */
@@ -42,9 +42,10 @@ export class GitRemotes {
       // Exit code 1: none is.
       git(folder, ['config', '--type=bool', '--get-regexp', String.raw`^remote\..*\.(skipfetchall|skipdefaultupdate)$`], [1]),
     ])
-    const leftOut = new Set([...skipped.matchAll(/^remote\.(.*)\.\w+ true$/gm)].map(([, name]) => name!))
+    // Both names set the same thing, and the last one git reads holds.
+    const leftOut = new Map([...skipped.matchAll(/^remote\.(.*)\.\w+ (true|false)$/gm)].map(([, name, value]) => [name!, value === 'true']))
     const remotes = [...listed.matchAll(/^(\S+)\t(.*) \(fetch\)/gm)].map(([, name, url]) => ({ name: name!, signInAt: signInPlace(url!) }))
-    return remotes.filter(({ name }) => !leftOut.has(name))
+    return remotes.filter(({ name }) => !leftOut.get(name))
   }
 
   /**
@@ -54,6 +55,7 @@ export class GitRemotes {
   async fetchRemote(folder: GitFolder, remote: string, { maySignIn, signal }: FetchRemoteOptions): Promise<RemoteFetched> {
     try {
       const network = await folder.host.networkAccess(folder.path, { quietly: !maySignIn })
+      signal.throwIfAborted()
       const args = ['fetch', '--prune', '--quiet', '--', remote]
       // In English, whatever git's language is: a remote that wants a sign-in is recognised by git's words.
       await preservingFetchHead(folder, () => runGitIn(folder, args, { network, signal, env: { LC_ALL: 'C' } }))

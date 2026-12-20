@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, normalize } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { commitInFixture, createScratchRepository, createStagingRepository } from './fixtures'
-import { choosing, fixtures, placed, sourceFor, useMadeUpHost, useRealGit, working } from './realGit'
+import { GitRemotes } from '../parts/GitRemotes'
+import { choosing, fixtures, folderAt, placed, sourceFor, useMadeUpHost, useRealGit, working } from './realGit'
 
 // What only holds where repositories are on more than one host: the repositories named away-… (and what is in them) are
 // a made-up second host's (madeUpHost.ts), the rest this computer's. The contract's rules on two hosts are GitCliDataSource.elsewhere*.
@@ -17,6 +18,14 @@ describe('GitCliDataSource with repositories on two hosts', () => {
     const result = await choosing(join(away, 'docs')).addRepository()
     expect(placed(away)).not.toBe(away)
     expect(result.repository).toMatchObject({ name: 'away-added', path: placed(away), currentBranch: 'main', problem: null })
+  })
+
+  it('gives a repository’s turn at the network the path the app knows it by, so two hosts’ never share one', async () => {
+    const away = await createScratchRepository(fixtures, 'away-turn')
+    const here = await createScratchRepository(fixtures, 'here-turn')
+    const remotes = new GitRemotes()
+    expect(normalize(await remotes.turnOf(folderAt(away)))).toBe(join(placed(away), '.git'))
+    expect(normalize(await remotes.turnOf(folderAt(here)))).toBe(join(here, '.git'))
   })
 
   it('compares a file of a repository on one host with a file of a repository on the other, either way round', async () => {

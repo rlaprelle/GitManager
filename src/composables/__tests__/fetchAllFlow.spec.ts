@@ -31,7 +31,7 @@ async function start() {
     /** The repository's fetch ends, with this about it different from its row. */
     ended: (id: string, change: Partial<Repository> = {}) => tell({ kind: 'ended', repository: { ...rowOf(id), ...change } }),
     async end(result: Partial<FetchAllResult> = {}) {
-      end({ cancelled: false, total: 2, ended: [], ...result })
+      end({ cancelled: false, total: 2, ended: [], partlyFetched: [], ...result })
       await settle()
     },
     async fail(error: Error) {
@@ -193,6 +193,42 @@ describe('fetching every repository while one is open', () => {
     // Once for the checkout, and once for the fetch.
     expect(getHistory).toHaveBeenCalledTimes(2)
     expect(gm.currentBranch.value).toBe('main')
+  })
+
+  it('reads the open one once at a time, when it was fetched twice during one operation', async () => {
+    const { gm, mock, held, ended, end } = await start()
+    let reading = 0
+    let mostAtOnce = 0
+    const getBranches = mock.getBranches.bind(mock)
+    mock.getBranches = async (repoId) => {
+      mostAtOnce = Math.max(mostAtOnce, ++reading)
+      await new Promise((resolve) => setTimeout(resolve))
+      reading--
+      return getBranches(repoId)
+    }
+    held.hold('checkout')
+    const switching = gm.checkoutBranch('main')
+    await settle()
+    for (let run = 0; run < 2; run++) {
+      void gm.fetchAll()
+      ended('inventory')
+      await end()
+    }
+    void held.callsTo('checkout')[0]!.release()
+    await switching
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(mostAtOnce).toBe(1)
+  })
+
+  it('shows what had been fetched of one that was stopped halfway', async () => {
+    const { gm, mock, rowOf, end } = await start()
+    const getBranches = vi.spyOn(mock, 'getBranches')
+    void gm.fetchAll()
+    await end({ cancelled: true, partlyFetched: [{ ...rowOf('inventory'), lastFetch: FETCHED_NOW }, { ...rowOf('pricing'), lastFetch: FETCHED_NOW }] })
+    expect(rowOf('inventory').lastFetch).toBe(FETCHED_NOW)
+    expect(rowOf('pricing').lastFetch).toBe(FETCHED_NOW)
+    expect(getBranches.mock.calls).toEqual([['inventory']])
+    expect(gm.status.value).toContain('0 of 2 were fetched')
   })
 
   it('doesn’t wait for a clone, which has nothing to do with it', async () => {

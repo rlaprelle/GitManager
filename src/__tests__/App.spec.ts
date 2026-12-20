@@ -104,7 +104,7 @@ describe('App', () => {
     expect(list.findAll('[data-testid="not-fetched"]')).toHaveLength(1)
     await list.get('button[aria-label="Cancel fetching every repository"]').trigger('click')
     expect(source.cancelFetchAll).toHaveBeenCalledTimes(1)
-    end({ cancelled: true, total: 2, ended: [{ ...pricing!, fetchProblem: 'no such host' }, inventory!] })
+    end({ cancelled: true, total: 2, ended: [{ ...pricing!, fetchProblem: 'no such host' }, inventory!], partlyFetched: [] })
     await flushPromises()
     expect(list.get('h2').text()).toBe('Repositories')
     expect(wrapper.get('[data-testid="toasts"]').text()).toContain('pricing-api: no such host')
