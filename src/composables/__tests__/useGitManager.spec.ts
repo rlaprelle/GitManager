@@ -1102,6 +1102,42 @@ describe('useGitManager', () => {
       expect(busy.status.value).toBe('Switched to main')
     })
 
+    it('refreshes once an operation is over when asked to while it read again what it had changed', async () => {
+      const held = heldSource()
+      const busy = await loadedManager(held.source)
+      held.hold('listRepositories')
+      const checkingOut = busy.checkoutBranch('main')
+      // What the switch did is on screen, so the user may have gone on to change something outside the app.
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+      const getHistory = vi.spyOn(held.source, 'getHistory')
+      await busy.refresh({ announce: true })
+      // The window gets the focus as well: the refresh asked for out loud still says that it ran.
+      await busy.refresh()
+      expect(getHistory).not.toHaveBeenCalled()
+
+      held.letThrough('listRepositories')
+      await held.callsTo('listRepositories')[0]!.release()
+      await checkingOut
+      await vi.waitFor(() => expect(busy.status.value).toBe('Refreshed inventory-service'))
+      expect(getHistory).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the commit picked in another repository alone when the one left before it had opened is read at last', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      held.hold('getBranches')
+      const left = gm.selectRepository('inventory')
+      await settle()
+      held.letThrough('getBranches')
+      await gm.selectRepository('pricing')
+      await gm.selectCommit(2)
+
+      await held.callsTo('getBranches')[0]!.release()
+      await left
+      expect(gm.repository.value!.id).toBe('pricing')
+      expect(gm.selectedCommitIndex.value).toBe(2)
+    })
+
     it('waits for a refresh already running before checking out', async () => {
       const held = heldSource()
       const waiting = await loadedManager(held.source)
@@ -1288,10 +1324,14 @@ describe('useGitManager', () => {
       held.hold('listRepositories')
       const refreshing = switching.refresh()
       const switched = switchTo(switching)
-      // The refresh puts a new list in place of the one the operation began with.
+      // The refresh puts a new list in place of the one the operation began with. Then nothing answers.
+      held.letThrough('listRepositories')
+      held.hold('getBranches')
       await held.callsTo('listRepositories')[0]!.release()
+      await held.callsTo('getBranches')[0]!.release()
       await refreshing
-      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(2))
+      held.hold('listRepositories')
+      await vi.waitFor(() => expect(held.callsTo('getBranches')).toHaveLength(2))
       const expectShown = () => {
         expect(switching.currentBranch.value).toBe(branch)
         const row = switching.repositories.value.find((repo) => repo.id === 'inventory')!
@@ -1300,9 +1340,44 @@ describe('useGitManager', () => {
         else expect(row.sync).toBeNull()
       }
       expectShown()
+      await held.callsTo('getBranches')[1]!.fail(new Error('locked'))
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(2))
+      expectShown()
       await held.callsTo('listRepositories')[1]!.fail(new Error('locked'))
       await switched
       expectShown()
+    })
+
+    it.each([
+      ['a commit', (gm: Manager) => (gm.setCommitDraft({ summary: 'Show the empty cart', description: '' }), gm.commitStaged()), 'develop', 2],
+      ['a push', (gm: Manager) => gm.push(), 'develop', 0],
+      ['a checkout', (gm: Manager) => gm.checkoutBranch('main'), 'main', 0],
+    ] as const)('has the row say what the branch list says after %s, before the list has been read and once it has', async (_, operate, branch, ahead) => {
+      const inner = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+      const listRepositories = inner.listRepositories.bind(inner)
+      let commitsOutside = 0
+      inner.listRepositories = async () =>
+        (await listRepositories()).map((repo) => ({ ...repo, sync: repo.sync && { ...repo.sync, ahead: repo.sync.ahead + commitsOutside } }))
+      const held = heldSource(inner)
+      const gm = await loadedManager(held.source)
+      await gm.selectRepository('storefront')
+      held.hold('listRepositories')
+      const operating = operate(gm)
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+      const expectAgreement = () => {
+        const { sync, currentBranch } = gm.repositories.value.find((repo) => repo.id === 'storefront')!
+        expect(currentBranch).toBe(branch)
+        expect(sync).toMatchObject({ tracking: { kind: 'usual' }, ahead, behind: 0 })
+        expect(sync).toEqual(syncOf(branch, gm.branches.value))
+      }
+      expectAgreement()
+
+      // Someone commits outside the app after the branches were read, and the list finds it.
+      commitsOutside = 5
+      await held.callsTo('listRepositories')[0]!.release()
+      await operating
+      expectAgreement()
+      expect(gm.repositories.value.find((repo) => repo.id === 'inventory')!.sync!.ahead, 'another row keeps what the list read').toBe(7)
     })
 
     it('takes a checkout made while a repository opens for no branch picked, so the Uncommitted changes row stays', async () => {
@@ -1347,11 +1422,11 @@ describe('useGitManager', () => {
     it('says nothing of a branch just checked out until it is known, rather than what the last one’s row said', async () => {
       const held = heldSource()
       const switching = await loadedManager(held.source)
-      held.hold('listRepositories')
+      held.hold('getBranches')
       const creating = switching.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
       await settle()
       expect(switching.repository.value).toMatchObject({ currentBranch: 'topic', sync: null })
-      await held.callsTo('listRepositories')[0]!.release()
+      await held.callsTo('getBranches')[0]!.release()
       await creating
       expect(switching.repository.value!.sync).toMatchObject({ tracking: { kind: 'local-only' } })
     })

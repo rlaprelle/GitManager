@@ -151,6 +151,11 @@ const NO_DIFF: FileDiff = { kind: 'hunks', hunks: [] }
 /** What the diff area shows a file of when the Uncommitted changes row is selected, rather than a commit. */
 const UNCOMMITTED = 'uncommitted'
 
+/** `announce`: an explicit refresh, reported in the status bar; otherwise it is silent. */
+interface RefreshOptions {
+  announce?: boolean
+}
+
 export function useGitManager(source: GitDataSource, options: GitManagerOptions) {
   const repositories = ref<Repository[]>([])
   const loading = ref(true)
@@ -416,6 +421,19 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     return repo ? { repository: repo.name } : {}
   }
 
+  /** The first reads of the repository opened last, which may have ended. */
+  let openingReads: Promise<unknown> = Promise.resolve()
+
+  /**
+   * Waits until the repository opened last has been read: not at all, when it has. Resolves whether it is still the
+   * one opened last, rather than another (or the same one again) opened meanwhile.
+   */
+  async function openingFinished(): Promise<boolean> {
+    const waitedFor = openingReads
+    await waitedFor
+    return waitedFor === openingReads
+  }
+
   /** Loads branches, stashes and history, then opens the newest commit. */
   async function openRepository(repo: Repository, restMs = AT_ONCE): Promise<void> {
     selectedRepoId.value = repo.id
@@ -439,14 +457,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     // are read beside it, and stay readable when it fails; a commit's files wait for it.
     resetCommitView(0, hasUncommitted.value)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
-    const [, historyLoaded, , stashesLoaded] = await Promise.all([
+    const reading = Promise.all([
       agreeingOnSync(start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches'))),
       start(historyLoad, restMs, readHistory, reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
-      start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes')),
+      countingStashes(repo.id, start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes'))),
     ])
-    if (stashesLoaded) agreeOnStashCount(repo.id, stashes.value.length)
-    if (!historyLoaded) return readingUncommitted
+    openingReads = reading
+    const [, historyLoaded] = await reading
+    // Another opened meanwhile, though this one's history came in time: what is selected now is the other's.
+    if (!historyLoaded || openingReads !== reading) return readingUncommitted
     // A branch picked while the history was loading had no commits to jump to yet: jump now.
     // (The list's entry, not the one opened: a checkout made meanwhile picked none.)
     if (selectedBranch.value !== repository.value?.currentBranch) resetCommitView(tipIndexOf(selectedBranch.value))
@@ -572,6 +592,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function agreeingOnSync(reading: Promise<boolean>): Promise<boolean> {
     const loaded = await reading
     if (loaded) agreeOnSync()
+    return loaded
+  }
+
+  /**
+   * Has the list agree with a reading of a repository's stashes as it arrives. Not later, once what is read beside
+   * it has arrived too: the stashes on screen may be another repository's by then.
+   */
+  async function countingStashes(repoId: string, reading: Promise<boolean>): Promise<boolean> {
+    const loaded = await reading
+    if (loaded) agreeOnStashCount(repoId, stashes.value.length)
     return loaded
   }
 
@@ -1188,6 +1218,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await work(repo)
     } finally {
       runningOperation.value = null
+      runRefreshAskedMeanwhile()
     }
   }
 
@@ -1350,6 +1381,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /** How often a repository has been added to the list or removed from it. */
   let listChanges = 0
 
+  /** Whether the running operation has begun to read again what it changed. Its result is on screen before it ends. */
+  let reloading = false
+
+  /** The refresh asked for meanwhile, if any, which runs once the operation is over. */
+  let refreshAfterReload: RefreshOptions | null = null
+
   /** The refresh running now, if any. */
   let refreshInFlight: Promise<void> | null = null
 
@@ -1358,13 +1395,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * uncommitted files) without disturbing the view: the history stays on screen while it
    * reloads, and the selected commit stays selected if it still exists. `announce` reports it
    * in the status bar (an explicit refresh); otherwise it's silent (the window regaining focus).
-   * Skipped while an operation runs, since it reloads what it changed itself, and while a
-   * repository opens, since its reload would replace the opening one and lose a branch picked meanwhile;
-   * one that begins to open while the list is read is left to itself too.
+   * Skipped while an operation runs, since it reloads what it changed itself (one asked for during that reload,
+   * which may have read too early for it, waits for the operation to end instead), and while a repository
+   * opens, since its reload would replace the opening one and lose a branch picked meanwhile; one that begins
+   * to open while the list is read is left to itself too.
    */
-  async function refresh(options: { announce?: boolean } = {}): Promise<void> {
+  async function refresh(options: RefreshOptions = {}): Promise<void> {
+    if (reloading) refreshAfterReload = { announce: Boolean(options.announce || refreshAfterReload?.announce) }
     if (refreshInFlight || loading.value || operationRunning.value || openingRepository()) return
-    refreshInFlight = reload(options.announce)
+    refreshInFlight = reread(() => refreshFromList(options.announce))
     try {
       await refreshInFlight
     } finally {
@@ -1377,18 +1416,66 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     return branchesLoad.loading.value || historyLoad.loading.value
   }
 
-  async function reload(announce = false): Promise<void> {
+  /**
+   * Re-reads everything an operation may have changed. Only the open repository's own part is what the user is waiting
+   * to see, so it comes first: the list reads every repository on it, which takes seconds when there are many. A
+   * repository still opening is read again too, once it has opened: it may have been read before the operation changed it.
+   * One opened during that wait isn't, since the operation was over by then.
+   */
+  async function reload(): Promise<void> {
+    reloading = true
+    await reread(async () => {
+      const stillOpen = await openingFinished()
+      if (stillOpen && repository.value) await rereadOpenRepository(repository.value)
+      const open = await rereadList()
+      // The branches were read before the list, which has a reading of its own.
+      agreeOnSync()
+      if (!open) return
+      await leaveEmptyUncommittedRow()
+      await resumeSaved(open, { quietly: true })
+    })
+  }
+
+  /** An operation is over: a refresh that came too late for what it read again runs now. */
+  function runRefreshAskedMeanwhile(): void {
+    const asked = refreshAfterReload
+    reloading = false
+    refreshAfterReload = null
+    if (asked) void refresh(asked)
+  }
+
+  /** A refresh: the list first, since what is open may have been taken off it or changed outside the app. */
+  async function refreshFromList(announce = false): Promise<void> {
+    const open = await rereadList()
+    if (open) {
+      await rereadOpenRepository(open)
+      // What was waiting to be resolved may be able to continue now (its branch checked out again, say).
+      await resumeSaved(open, { quietly: true })
+    } else {
+      // The branches of the one opening may have come before the list did.
+      agreeOnSync()
+    }
+    if (announce && repository.value) report.info(`Refreshed ${repository.value.name}`)
+  }
+
+  async function reread(work: () => Promise<void>): Promise<void> {
     try {
-      await rereadEverything(announce)
+      await work()
     } catch (error) {
       report.failure(`Couldn’t refresh: ${errorMessage(error)}`)
     }
   }
 
-  async function rereadEverything(announce: boolean): Promise<void> {
+  /**
+   * Reads the list, and answers the open repository as it is there. Null when there is nothing more to read: it has gone
+   * from the list, so another was opened, or the user went to another (or added one) while the list was read. That one
+   * is being read already, and reloading it would take its place.
+   */
+  async function rereadList(): Promise<Repository | null> {
     repositories.value = await listedNow()
-    await refreshOpenRepository()
-    if (announce && repository.value) report.info(`Refreshed ${repository.value.name}`)
+    const open = repository.value
+    if (!open) await openRepositoryOrClose()
+    return open && !openingRepository() ? open : null
   }
 
   /**
@@ -1404,31 +1491,19 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     }
   }
 
-  async function refreshOpenRepository(): Promise<void> {
-    const open = repositories.value.find((repo) => repo.id === selectedRepoId.value)
-    if (!open) {
-      await openRepositoryOrClose()
-      return
-    }
-    // The user went to another, or one was added, while the list was read: it is being read already, and reloading it
-    // here would take its place. Its branches may have come before the list did.
-    if (openingRepository()) return agreeOnSync()
+  /** Reads the open repository's own areas again, each kept on screen until its new answer arrives. */
+  async function rereadOpenRepository(open: Repository): Promise<void> {
     const [, , stashesLoaded] = await Promise.all([
       agreeingOnSync(branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches'))),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
-      stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes')),
+      countingStashes(open.id, stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes'))),
       reloadHistoryKeepingSelection(open.id),
       rereadComparedFiles(),
     ])
-    if (stashesLoaded) {
-      agreeOnStashCount(open.id, stashes.value.length)
-      if (selectedStashHash.value !== null) {
-        if (selectedStash.value) await retryFailedFileLoads()
-        else await showNewestCommit()
-      }
-    }
-    // What was waiting to be resolved may be able to continue now (its branch checked out again, say).
-    await resumeSaved(open, { quietly: true })
+    // A stash selected in another repository, opened meanwhile, is nothing these readings know about.
+    if (!stashesLoaded || selectedStashHash.value === null || repository.value?.id !== open.id) return
+    if (selectedStash.value) await retryFailedFileLoads()
+    else await showNewestCommit()
   }
 
   /** Compared files may be working-tree files or branches, which may have changed while the window was away. */
@@ -1681,7 +1756,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     drafts: options.commitDrafts,
   })
 
-  /** Amend mode has ended: the Uncommitted changes row, if it has nothing in it, goes, and the newest commit is shown. */
+  /** The Uncommitted changes row, if it has nothing in it any more, goes, and the newest commit is shown. */
   async function leaveEmptyUncommittedRow(): Promise<void> {
     if (uncommittedSelected.value && !hasUncommitted.value) await showNewestCommit()
   }
