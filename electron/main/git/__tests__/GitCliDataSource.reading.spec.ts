@@ -456,6 +456,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
       currentBranch: null,
       changedFileCount: 0,
       stashCount: 0,
+      sync: null,
       lastFetch: null,
       latestCommit: null,
       problem: 'Folder not found',

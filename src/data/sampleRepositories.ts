@@ -487,16 +487,17 @@ const dotfiles: SampleRepository = {
   path: 'C:\\dev\\dotfiles',
   currentBranch: 'main',
   workingTree: [],
-  lastFetch: minutesAgo(12),
-  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8', upstream: origin('main') }],
-  remoteBranches: [{ name: 'origin/main', tipHash: '6d2a0f8', isDefault: true }],
+  lastFetch: null,
+  withoutRemote: true,
+  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8', upstream: null }],
+  remoteBranches: [],
   commits: linearHistory([
     {
       hash: '6d2a0f8',
       message: 'Ignore IDE files',
       author: 'You',
       date: daysAgo(22, '20:11'),
-      refs: ['main', 'origin/main'],
+      refs: ['main'],
       files: [{ path: '.gitignore', status: 'M', hunks: gitignoreIdeDiff }],
     },
     {
@@ -510,7 +511,138 @@ const dotfiles: SampleRepository = {
   ]),
 }
 
-export const sampleRepositories: SampleRepository[] = [inventoryService, pricingApi, storefrontWeb, buildTools, dotfiles]
+/** Its checked-out branch was merged and deleted on the remote. */
+const supportPortal: SampleRepository = {
+  id: 'support',
+  name: 'support-portal',
+  path: 'C:\\dev\\support-portal',
+  currentBranch: 'fix/ticket-filter',
+  workingTree: [],
+  lastFetch: daysAgo(3, '16:40'),
+  localBranches: [
+    { name: 'fix/ticket-filter', ahead: 0, behind: 0, tipHash: '81b7d3e', upstream: { ...origin('fix/ticket-filter'), gone: true } },
+    { name: 'main', ahead: 0, behind: 0, tipHash: '3fe0c95', upstream: origin('main') },
+  ],
+  remoteBranches: [{ name: 'origin/main', tipHash: '3fe0c95', isDefault: true }],
+  commits: linearHistory([
+    {
+      hash: '81b7d3e',
+      message: 'Document the ticket filters',
+      author: 'You',
+      date: daysAgo(32, '15:20'),
+      refs: ['fix/ticket-filter'],
+      files: [{ path: 'README.md', status: 'M', hunks: readmeSetupDiff }],
+    },
+    {
+      hash: '3fe0c95',
+      message: 'Use distroless base image',
+      author: 'M. Okafor',
+      date: daysAgo(36, '11:15'),
+      refs: ['main', 'origin/main'],
+      files: [{ path: 'Dockerfile', status: 'M', hunks: distrolessDiff }],
+    },
+  ]),
+}
+
+/** On a branch that was never pushed, and never fetched since it was cloned. */
+const themeTokens: SampleRepository = {
+  id: 'tokens',
+  name: 'theme-tokens',
+  path: 'C:\\dev\\theme-tokens',
+  currentBranch: 'spike/contrast',
+  workingTree: [],
+  lastFetch: null,
+  localBranches: [
+    { name: 'spike/contrast', ahead: 0, behind: 0, tipHash: 'a94c1f6', upstream: null },
+    { name: 'main', ahead: 0, behind: 0, tipHash: '5d08be2', upstream: origin('main') },
+  ],
+  remoteBranches: [{ name: 'origin/main', tipHash: '5d08be2', isDefault: true }],
+  commits: linearHistory([
+    {
+      hash: 'a94c1f6',
+      message: 'Ignore IDE files',
+      author: 'You',
+      date: daysAgo(41, '17:05'),
+      refs: ['spike/contrast'],
+      files: [{ path: '.gitignore', status: 'M', hunks: gitignoreIdeDiff }],
+    },
+    {
+      hash: '5d08be2',
+      message: 'Document local setup',
+      author: 'J. Lindqvist',
+      date: daysAgo(44, '10:50'),
+      refs: ['main', 'origin/main'],
+      files: [{ path: 'README.md', status: 'M', hunks: readmeSetupDiff }],
+    },
+  ]),
+}
+
+/** Both its checked-out branch and the remote's have commits the other hasn't. */
+const warehouseSync: SampleRepository = {
+  id: 'warehouse',
+  name: 'warehouse-sync',
+  path: 'C:\\dev\\warehouse-sync',
+  currentBranch: 'feature/bin-locations',
+  workingTree: [],
+  lastFetch: daysAgo(1, '09:25'),
+  localBranches: [
+    { name: 'feature/bin-locations', ahead: 2, behind: 1, tipHash: 'f20a7c4', upstream: origin('feature/bin-locations') },
+    { name: 'main', ahead: 0, behind: 0, tipHash: '7be61d8', upstream: origin('main') },
+  ],
+  remoteBranches: [
+    { name: 'origin/main', tipHash: '7be61d8', isDefault: true },
+    { name: 'origin/feature/bin-locations', tipHash: 'c5390ea' },
+  ],
+  commits: [
+    {
+      hash: 'f20a7c4',
+      message: 'Report health for the probes',
+      author: 'You',
+      date: daysAgo(50, '16:30'),
+      refs: ['feature/bin-locations'],
+      parents: ['1d94b6f'],
+      files: [{ path: 'src/main/resources/application.yml', status: 'M', hunks: healthEndpointsDiff }],
+    },
+    {
+      hash: '1d94b6f',
+      message: 'Ignore IDE files',
+      author: 'You',
+      date: daysAgo(51, '13:10'),
+      refs: [],
+      parents: ['7be61d8'],
+      files: [{ path: '.gitignore', status: 'M', hunks: gitignoreIdeDiff }],
+    },
+    {
+      hash: 'c5390ea',
+      message: 'Cache Maven dependencies in CI',
+      author: 'M. Okafor',
+      date: daysAgo(52, '09:45'),
+      refs: ['origin/feature/bin-locations'],
+      parents: ['7be61d8'],
+      files: [{ path: '.github/workflows/build.yml', status: 'M', hunks: ciCacheDiff }],
+    },
+    {
+      hash: '7be61d8',
+      message: 'Document local setup',
+      author: 'J. Lindqvist',
+      date: daysAgo(55, '14:00'),
+      refs: ['main', 'origin/main'],
+      parents: [],
+      files: [{ path: 'README.md', status: 'M', hunks: readmeSetupDiff }],
+    },
+  ],
+}
+
+export const sampleRepositories: SampleRepository[] = [
+  inventoryService,
+  pricingApi,
+  storefrontWeb,
+  buildTools,
+  dotfiles,
+  supportPortal,
+  themeTokens,
+  warehouseSync,
+]
 
 export const SAMPLE_COMPARE_PATHS = {
   left: 'C:\\dev\\inventory-service\\src\\main\\resources\\application.yml',

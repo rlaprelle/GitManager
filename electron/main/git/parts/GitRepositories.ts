@@ -4,10 +4,9 @@ import type { CloneProgress, CloneRequest, Repository } from '../../../../src/ty
 import { FOLDER_NOT_FOUND } from '../../folders'
 import { cloneInto, planClone } from '../cloneInto'
 import { lastFetchTime } from '../fetchHead'
-import { readStashCount } from '../stash'
-import { readWorkingTree } from '../workingTree'
+import { readSummaryStatus } from '../workingTree'
 import { GitError } from '../host/runGit'
-import { checkedOutBranch, git } from '../refs'
+import { checkedOutSync, git, remotesOf } from '../refs'
 import { whenGitFails } from '../checks'
 import { type GitFolder, isFolderOn, runGitIn } from '../host/GitHost'
 
@@ -65,22 +64,23 @@ async function hasDotGit(folder: GitFolder): Promise<boolean> {
   )
 }
 
+/** Four processes, and a fifth only for a branch that isn't on its usual upstream: the list may hold many repositories. */
 async function readSummary(folder: GitFolder): Promise<RepositorySummary> {
   if (!(await isFolderOn(folder))) throw new GitError(FOLDER_NOT_FOUND)
-  const [currentBranch, changes, stashCount, lastFetch, latestCommit] = await Promise.all([
-    checkedOutBranch(folder),
-    readWorkingTree(folder),
-    readStashCount(folder),
+  const [status, remotes, lastFetch, latestCommit] = await Promise.all([
+    readSummaryStatus(folder),
+    remotesOf(folder),
     lastFetchTime(folder),
     latestCommitTime(folder),
   ])
-  const changedFileCount = changes.length
+  const { branch: currentBranch, changedFileCount, stashCount } = status
+  const sync = await checkedOutSync(folder, status, remotes)
   const { path } = folder
-  return { name: basename(path), path, currentBranch, changedFileCount, stashCount, lastFetch, latestCommit, problem: null }
+  return { name: basename(path), path, currentBranch, changedFileCount, stashCount, sync, lastFetch, latestCommit, problem: null }
 }
 
 function unreadableRepository({ path }: GitFolder, problem: string): RepositorySummary {
-  return { name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, lastFetch: null, latestCommit: null, problem }
+  return { name: basename(path), path, currentBranch: null, changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem }
 }
 
 /**

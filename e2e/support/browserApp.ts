@@ -16,7 +16,7 @@ export async function expectCommit(page: Page, hash: string, subject?: string): 
   if (subject !== undefined) await expect(details.getByRole('heading', { level: 2 })).toHaveText(subject)
 }
 
-/** Three lines for each repository instead of one, so that the five samples overflow their list at the smallest size. */
+/** Three lines for each repository instead of one, so that the samples overflow their list at the smallest size. */
 export async function showDetailedRepositories(page: Page): Promise<void> {
   await sidebar(page).getByRole('button', { name: 'List options' }).click()
   await page.getByRole('menuitemradio', { name: 'Detailed' }).click()

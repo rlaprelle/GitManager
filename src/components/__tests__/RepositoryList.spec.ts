@@ -5,11 +5,13 @@ import { type RepositoryView, matching } from '@/lib/repositoryList'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
-const listed: Repository[] = sampleRepositories.map((repo) => ({
+/** Five are enough to move through. */
+const listed: Repository[] = sampleRepositories.slice(0, 5).map((repo) => ({
   ...repo,
   changedFileCount: repo.workingTree.length,
   stashCount: repo.stashes?.length ?? 0,
   latestCommit: null,
+  sync: null,
   problem: null,
 }))
 

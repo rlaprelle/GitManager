@@ -30,7 +30,7 @@ const SUBMODULE = 'S'
  * `1 XY sub mH mI mW hH hI path`, a rename `2 XY sub mH mI mW hH hI Xscore path` followed by its old path
  * as a field of its own, a conflicted one `u XY sub m1 m2 m3 mW h1 h2 h3 path`, an untracked one `? path`.
  * X is the staged half (the last commit to the index) and Y the half that isn't (the index to the working tree).
- * Ignored ones (`!`) and headers (`#`) aren't asked for, and are skipped if they come anyway.
+ * Ignored ones (`!`) aren't asked for, and headers (`#`) are `parseSummaryStatus`'s; both are skipped.
  */
 export function parseWorkingTree(output: string): WorkingTreeChange[] {
   return listChanges(output).map(({ change }) => change)
@@ -184,6 +184,55 @@ function changesInsideSubmodule(sub: string): boolean {
 /** The working tree's entries with their HEAD/index object info, read afresh. */
 export async function readWorkingTreeEntries(folder: GitFolder): Promise<ListedChange[]> {
   return listChanges(await runGitIn(folder, WORKING_TREE_STATUS))
+}
+
+/** What the repository list shows of a repository, as far as one `git status` can say it. */
+export interface SummaryStatus {
+  /** The checked-out branch; null when HEAD is detached. */
+  branch: string | null
+  /** False on a branch with no commit yet. */
+  hasCommit: boolean
+  /**
+   * The upstream the branch is set to track, as git shortens it ('origin/main'); null when it tracks nothing. Not enough
+   * to say which branch it is: a local one may be called 'origin/main' too.
+   */
+  upstream: string | null
+  /** The commits it is ahead of and behind its upstream; null when it has none, or its upstream no longer exists. */
+  counts: { ahead: number; behind: number } | null
+  changedFileCount: number
+  stashCount: number
+}
+
+/**
+ * WORKING_TREE_STATUS with headers on the branch and the stashes, so that the repository list needs no process of its own
+ * for them. `--ahead-behind` is said because the user's `status.aheadBehind` may turn the counts off.
+ */
+const SUMMARY_STATUS = [...WORKING_TREE_STATUS, '--branch', '--ahead-behind', '--show-stash']
+
+export async function readSummaryStatus(folder: GitFolder): Promise<SummaryStatus> {
+  return parseSummaryStatus(await runGitIn(folder, SUMMARY_STATUS))
+}
+
+/**
+ * The headers come first, each a field of its own: `# branch.oid <hash>` (or `(initial)`), `# branch.head <branch>` (or
+ * `(detached)`), and, where there is something to say, `# branch.upstream <name>`, `# branch.ab +<ahead> -<behind>` and
+ * `# stash <count>`. The branch is its full ref less 'refs/heads/', so a tag of the same name doesn't change it. Only the
+ * fields before the first entry are headers: a renamed file's old path, a field of its own too, may be called '# stash 3'.
+ */
+export function parseSummaryStatus(output: string): SummaryStatus {
+  const fields = output.split(NUL)
+  const headers = fields.slice(0, fields.findIndex((field) => !field.startsWith('# ')))
+  const header = (name: string) => headers.find((field) => field.startsWith(`# ${name} `))?.slice(name.length + 3) ?? null
+  const head = header('branch.head')
+  const counts = /^\+(\d+) -(\d+)$/.exec(header('branch.ab') ?? '')
+  return {
+    branch: head === '(detached)' ? null : head,
+    hasCommit: header('branch.oid') !== '(initial)',
+    upstream: header('branch.upstream'),
+    counts: counts && { ahead: Number(counts[1]), behind: Number(counts[2]) },
+    changedFileCount: parseWorkingTree(output).length,
+    stashCount: Number(header('stash') ?? 0),
+  }
 }
 
 /** The working tree's changes, read afresh. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Repository } from '@/types/git'
+import type { BranchSync, Repository } from '@/types/git'
 import {
   type ListRecord,
   NO_LIST_RECORD,
@@ -17,7 +17,7 @@ import {
 } from '../repositoryList'
 
 function repository(id: string, more: Partial<Repository> = {}): Repository {
-  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, lastFetch: null, latestCommit: null, problem: null, ...more }
+  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, ...more }
 }
 
 describe('parseListRecord', () => {
@@ -114,6 +114,8 @@ describe('matching', () => {
 })
 
 describe('a repository in words', () => {
+  const LEVEL: BranchSync = { tracking: { kind: 'usual', upstream: 'origin/main' }, ahead: 0, behind: 0 }
+  const AHEAD_AND_BEHIND: BranchSync = { tracking: { kind: 'usual', upstream: 'origin/develop' }, ahead: 2, behind: 1 }
   const changed = repository('web', { currentBranch: 'develop', changedFileCount: 7, stashCount: 1 })
   const gone = repository('old', { currentBranch: null, problem: 'Folder not found' })
 
@@ -124,13 +126,36 @@ describe('a repository in words', () => {
     expect(repositoryRowName(gone)).toBe('old Folder not found')
   })
 
+  it('names how the branch stands with its remote between the branch and the changed files', () => {
+    expect(repositoryRowName({ ...changed, sync: AHEAD_AND_BEHIND })).toBe('web on develop, 2 ahead, 1 behind, 7 changed')
+    expect(repositoryRowName(repository('api', { sync: { tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 } }))).toBe('api on main, no remote')
+    expect(repositoryRowName(repository('api', { sync: LEVEL }))).toBe('api on main')
+  })
+
   it('describes a row by its folder, its branch, and its changes, stashes and latest commit when it has any', () => {
-    expect(repositoryDetails(changed)).toBe('C:\\dev\\web\nOn develop\n7 changed files, 1 stash')
     const at = new Date(2026, 11, 14, 6, 15).toISOString()
-    expect(repositoryDetails(repository('api', { latestCommit: at }))).toBe('C:\\dev\\api\nOn main\nLast commit Dec 14, 2026, 06:15')
-    expect(repositoryDetails(repository('api', { changedFileCount: 1 }))).toBe('C:\\dev\\api\nOn main\n1 changed file')
-    expect(repositoryDetails(repository('api', { stashCount: 2 }))).toBe('C:\\dev\\api\nOn main\n2 stashes')
+    const described = (repo: Repository) => repositoryDetails({ ...repo, lastFetch: at }).split('\n')
+    const fetched = 'Last fetched Dec 14, 2026, 06:15'
+    expect(described(changed)).toEqual(['C:\\dev\\web', 'On develop', '7 changed files, 1 stash', fetched])
+    expect(described(repository('api', { latestCommit: at }))).toEqual(['C:\\dev\\api', 'On main', 'Last commit Dec 14, 2026, 06:15', fetched])
+    expect(described(repository('api', { changedFileCount: 1 }))).toEqual(['C:\\dev\\api', 'On main', '1 changed file', fetched])
+    expect(described(repository('api', { stashCount: 2 }))).toEqual(['C:\\dev\\api', 'On main', '2 stashes', fetched])
     expect(repositoryDetails(gone)).toBe('C:\\dev\\old\nFolder not found')
+  })
+
+  it('describes how the branch stands with its remote after the branch, and a detached HEAD in words', () => {
+    expect(repositoryDetails({ ...changed, sync: AHEAD_AND_BEHIND }).split('\n').slice(1, 4)).toEqual([
+      'On develop',
+      '2 commits ahead of origin/develop, 1 behind',
+      '7 changed files, 1 stash',
+    ])
+    expect(repositoryDetails(repository('api', { currentBranch: null })).split('\n')[1]).toBe('Detached HEAD: a commit is checked out, not a branch')
+  })
+
+  it('says a repository was never fetched, unless it has no remote to fetch from', () => {
+    expect(repositoryDetails(repository('api', { sync: LEVEL }))).toBe('C:\\dev\\api\nOn main\nNot fetched since it was cloned or added')
+    const alone = repository('api', { sync: { tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 } })
+    expect(repositoryDetails(alone)).toBe('C:\\dev\\api\nOn main\nThis repository has no remote')
   })
 
   it('says what was done with a repository, and where it is', () => {

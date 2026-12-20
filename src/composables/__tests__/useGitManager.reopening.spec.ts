@@ -114,7 +114,7 @@ describe('opening the app again', () => {
 
 describe('the order of the list', () => {
   const shown = (gm: ReturnType<typeof useGitManager>) => gm.shownRepositories.value.map((repo) => repo.id)
-  const BY_NAME = ['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront']
+  const BY_NAME = ['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse']
 
   it('is by name until another is picked', async () => {
     const { gm } = await start()
@@ -126,7 +126,7 @@ describe('the order of the list', () => {
     const { gm, storage } = await start()
     gm.setRepositoryOrder('commit')
     // Each sample's latest commit is older than the one added before it.
-    const byCommit = ['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles']
+    const byCommit = ['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles', 'support', 'tokens', 'warehouse']
     expect(shown(gm)).toEqual(byCommit)
     await gm.selectRepository('dotfiles')
     await gm.moveToRepository('buildtools')
@@ -147,7 +147,7 @@ describe('the order of the list', () => {
       await gm.selectRepository('storefront')
       gm.setCommitDraft({ summary: 'Show the empty cart', description: '' })
       await gm.commitStaged()
-      expect(shown(gm)).toEqual(['storefront', 'inventory', 'pricing', 'buildtools', 'dotfiles'])
+      expect(shown(gm)).toEqual(['storefront', 'inventory', 'pricing', 'buildtools', 'dotfiles', 'support', 'tokens', 'warehouse'])
     } finally {
       vi.useRealTimers()
     }
@@ -162,14 +162,14 @@ describe('the order of the list', () => {
     gm.setRepositoryOrder('commit')
     await gm.addRepository()
     expect(gm.repository.value?.id).toBe('pricing')
-    expect(shown(gm)).toEqual(['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles'])
+    expect(shown(gm)).toEqual(['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles', 'support', 'tokens', 'warehouse'])
   })
 
   it('keeps the pinned ones on top, at once and after a restart, and forgets a pin with its repository', async () => {
     const { gm, storage } = await start()
     gm.togglePinnedRepository('storefront')
     gm.togglePinnedRepository('pricing')
-    const pinnedFirst = ['pricing', 'storefront', 'buildtools', 'dotfiles', 'inventory']
+    const pinnedFirst = ['pricing', 'storefront', 'buildtools', 'dotfiles', 'inventory', 'support', 'tokens', 'warehouse']
     expect(shown(gm)).toEqual(pinnedFirst)
     expect(shown((await start(storage)).gm)).toEqual(pinnedFirst)
 
@@ -187,9 +187,9 @@ describe('finding a repository', () => {
     gm.togglePinnedRepository('storefront')
     expect(found(gm)).toEqual(gm.shownRepositories.value.map((repo) => repo.id))
     gm.findText.value = 'o'
-    expect(found(gm)).toEqual(['buildtools', 'dotfiles', 'inventory', 'storefront'])
+    expect(found(gm)).toEqual(['buildtools', 'dotfiles', 'inventory', 'storefront', 'support', 'tokens', 'warehouse'])
     gm.findText.value = 'dev'
-    expect(found(gm).at(-1)).toBe('storefront')
+    expect(found(gm)[0]).toBe('buildtools')
     gm.findText.value = ''
     expect(found(gm)[0]).toBe('storefront')
   })

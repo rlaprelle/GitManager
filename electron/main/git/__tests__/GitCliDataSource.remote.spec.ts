@@ -2,9 +2,13 @@
 import { describe, expect, it } from 'vitest'
 import { readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { syncOf } from '../../../../src/lib/tracking'
+import type { BranchSync } from '../../../../src/types/git'
 import { GitCliDataSource } from '../GitCliDataSource'
+import type { GitHost } from '../host/GitHost'
+import { GitRepositories } from '../parts/GitRepositories'
 import { cloneOriginInFixture, commitInFixture, createScratchRepository, fixtureGit, gitInFixture, originOf } from './fixtures'
-import { allFixtures, checkoutRepository, fixtures, sourceFor, useRealGit } from './realGit'
+import { allFixtures, checkoutRepository, fixtures, onThisComputer, sourceFor, useRealGit } from './realGit'
 
 // GitCliDataSource on real git: what branches track, and fetch, pull and push. Its other areas are in the
 // GitCliDataSource.*.spec.ts beside it.
@@ -72,6 +76,127 @@ describe('GitCliDataSource saying what each branch tracks', () => {
 
     await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'feature/local')
     expect(await upstreamOf(source, 'stacked')).toEqual({ name: 'feature/local', kind: 'local', gone: true })
+  })
+})
+
+describe('GitCliDataSource saying in the list how the checked-out branch stands with its remote', () => {
+  /** The list's answer, which must be what the branch list says of the same branch. */
+  async function syncIn(source: GitCliDataSource): Promise<BranchSync | null> {
+    const { sync, currentBranch, problem } = (await source.listRepositories())[0]!
+    expect(problem).toBeNull()
+    expect(sync).toEqual(syncOf(currentBranch, await source.getBranches('repo')))
+    return sync
+  }
+  const usual = { kind: 'usual', upstream: 'origin/main' }
+
+  it('counts the commits on each side as of the last fetch, whatever the user’s status.aheadBehind says', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    expect(await syncIn(source)).toEqual({ tracking: usual, ahead: 0, behind: 0 })
+    const colleague = await cloneOriginInFixture(fixtures, name)
+    await commitInFixture(fixtures, colleague, 'colleague.txt', 'hi\n', 'Colleague’s work')
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', 'main')
+    for (const file of ['a.txt', 'b.txt']) await commitInFixture(fixtures, folder, file, 'mine\n', `Add ${file}`)
+    await gitInFixture(fixtures, folder, 'config', 'status.aheadBehind', 'false')
+    expect(await syncIn(source)).toEqual({ tracking: usual, ahead: 2, behind: 0 })
+    await source.fetch('repo')
+    expect(await syncIn(source)).toEqual({ tracking: usual, ahead: 2, behind: 1 })
+  })
+
+  it('reads the branch and its upstream by their full names, when tags and a branch have those names too', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'tag', 'main')
+    await gitInFixture(fixtures, folder, 'update-ref', 'refs/tags/origin/main', 'HEAD')
+    await gitInFixture(fixtures, folder, 'update-ref', 'refs/heads/origin/main', 'HEAD')
+    expect((await source.listRepositories())[0]!.currentBranch).toBe('main')
+    expect(await syncIn(source)).toEqual({ tracking: usual, ahead: 0, behind: 0 })
+  })
+
+  it('tells a branch on no remote from one that isn’t tracking its namesake', async () => {
+    const { source, folder } = await checkoutRepository()
+    await source.checkout('repo', { local: 'feature/local' })
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'not-tracking', candidate: 'origin/feature/local' }, ahead: 0, behind: 0 })
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--no-track', '-c', 'feature/fresh')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'local-only' }, ahead: 0, behind: 0 })
+  })
+
+  it('reads a repository on its usual upstream with four git processes, and any other with five', async () => {
+    const { folder } = await checkoutRepository()
+    // With this, a status not told to count would leave the counts out, and take a fifth process to find them.
+    await gitInFixture(fixtures, folder, 'config', 'status.aheadBehind', 'false')
+    const processesToRead = async () => {
+      const { host, path } = onThisComputer(folder)
+      let processes = 0
+      const counting: GitHost = { ...host, run: (...args) => (processes++, host.run(...args)) }
+      expect((await new GitRepositories().summarize({ host: counting, path })).problem).toBeNull()
+      return processes
+    }
+    expect(await processesToRead()).toBe(4)
+    await commitInFixture(fixtures, folder, 'mine.txt', 'mine\n', 'Add mine')
+    expect(await processesToRead()).toBe(4)
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--no-track', '-c', 'feature/fresh')
+    expect(await processesToRead()).toBe(5)
+  })
+
+  it('names an unusual upstream, with the counts against it: another name, or a local branch', async () => {
+    const { source, folder } = await checkoutRepository()
+    await source.checkout('repo', { local: 'feature/local' })
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=origin/main')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'other', upstream: 'origin/main' }, ahead: 1, behind: 0 })
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=main')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'other', upstream: 'main' }, ahead: 1, behind: 0 })
+  })
+
+  it('follows a local branch in a repository with no remote, and says so once that branch is deleted', async () => {
+    const folder = await createScratchRepository(fixtures, 'sync-local-upstream')
+    const source = sourceFor({ id: 'repo', path: folder })
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', 'base')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--track', '-c', 'topic', 'base')
+    await commitInFixture(fixtures, folder, 'topic.txt', 'topic\n', 'Start the topic')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'other', upstream: 'base' }, ahead: 1, behind: 0 })
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'base')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'deleted', upstream: 'base', onRemote: false }, ahead: 0, behind: 0 })
+  })
+
+  it('counts no stashes in the old name of a renamed file', async () => {
+    const folder = await createScratchRepository(fixtures, 'sync-header-names')
+    await commitInFixture(fixtures, folder, '# stash 3', 'text\n', 'Add a file named like a header')
+    await gitInFixture(fixtures, folder, 'mv', '# stash 3', 'moved.txt')
+    const [listed] = await sourceFor({ id: 'repo', path: folder }).listRepositories()
+    expect(listed).toMatchObject({ stashCount: 0, changedFileCount: 1, problem: null })
+  })
+
+  it('finds no usual remote among several when none is called origin', async () => {
+    const { source, folder, name } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'remote', 'rename', 'origin', 'team')
+    await gitInFixture(fixtures, folder, 'remote', 'add', 'backup', originOf(fixtures, name))
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'other', upstream: 'team/main' }, ahead: 0, behind: 0 })
+  })
+
+  it('says the remote branch was deleted once a fetch has found that', async () => {
+    const { source, name } = await checkoutRepository()
+    await source.checkout('repo', { remote: 'origin/feature/remote' })
+    const colleague = await cloneOriginInFixture(fixtures, name)
+    await gitInFixture(fixtures, colleague, 'push', '--quiet', 'origin', '--delete', 'feature/remote')
+    expect((await syncIn(source))!.tracking.kind).toBe('usual')
+    await source.fetch('repo')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'deleted', upstream: 'origin/feature/remote', onRemote: true }, ahead: 0, behind: 0 })
+  })
+
+  it('says nothing of a detached HEAD or a branch with no commit, but that there is no remote whatever is checked out', async () => {
+    const { source, folder } = await checkoutRepository()
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--orphan', 'unborn')
+    expect(await syncIn(source)).toBeNull()
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--detach', 'main')
+    expect(await syncIn(source)).toBeNull()
+
+    const noRemote = { tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 }
+    const alone = await createScratchRepository(fixtures, 'sync-no-remote')
+    const aloneSource = sourceFor({ id: 'repo', path: alone })
+    expect(await syncIn(aloneSource)).toEqual(noRemote)
+    await gitInFixture(fixtures, alone, 'switch', '--quiet', '--detach')
+    expect(await syncIn(aloneSource)).toEqual(noRemote)
+    await gitInFixture(fixtures, alone, 'switch', '--quiet', '--orphan', 'unborn')
+    expect(await syncIn(aloneSource)).toEqual(noRemote)
   })
 })
 

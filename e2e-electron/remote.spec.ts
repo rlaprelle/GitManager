@@ -1,5 +1,5 @@
 import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import {
   cloneOriginInFixture,
@@ -48,6 +48,26 @@ test.describe('fetching, pulling and pushing', () => {
     await expect(window.getByRole('banner')).toContainText('↓1 vs origin')
     await expect(window.locator('footer')).toContainText('Last fetch: just now')
     expect(await tipOf(repo, 'origin/main')).toBe(await tipOf(colleague, 'main'))
+  })
+
+  test('the list says how each repository stands with its remote, as of its last fetch', async () => {
+    const alone = await createScratchRepository(fixtures, `${name}-alone`)
+    await rm(join(repo, '.git', 'FETCH_HEAD'))
+    await launch([
+      { id: 'repo', path: repo },
+      { id: 'alone', path: alone },
+    ])
+    const row = (path: string) => sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('button', { name: new RegExp(`^${basename(path)} on `) })
+    await expect(row(repo)).toHaveAccessibleDescription(/Not fetched since it was cloned or added$/)
+    await expect(row(repo).getByTestId('sync-mark')).toHaveCount(0)
+    await expect(row(alone).getByTestId('sync-mark')).toHaveText('no remote')
+
+    await colleaguePushes('theirs.txt')
+    await commitInFixture(fixtures, repo, 'mine.txt', 'mine\n', 'Add mine')
+    await headerButton('Fetch').click()
+    await expect(row(repo).getByTestId('sync-mark')).toHaveText('↑1 ↓1')
+    await expect(row(repo)).toHaveAccessibleName(`${name} on main, 1 ahead, 1 behind`)
+    await expect(row(repo)).toHaveAccessibleDescription(/1 commit ahead of origin\/main, 1 behind .*Last fetched \w{3} \d{1,2}, \d{4}, \d\d:\d\d$/)
   })
 
   test('each branch shows its tip’s short hash, and a fetch moves the remote branch’s hash', async () => {

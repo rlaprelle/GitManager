@@ -12,6 +12,7 @@ import {
   lastCommitMoved,
 } from '@/lib/commit'
 import { divergedPushRefusal } from '@/lib/remoteButtons'
+import { syncOf } from '@/lib/tracking'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import { NO_PATHS } from '@/lib/staging'
@@ -119,6 +120,8 @@ export interface MergeSubject {
    * checked-out branch moved and another in a folder it split up.
    */
   movedFolders(): Promise<{ branch: string; places: UnsurePlace[] }>
+  /** Has the checked-out branch track one that is then deleted, so that its upstream is gone. */
+  deleteUpstreamOf(branch: string): Promise<void>
 }
 
 /**
@@ -914,6 +917,21 @@ function describeMergingRules(name: string, createMergeSubject: () => Promise<Me
       expect(await tipOf(subject, preview.into)).not.toBe(preview.ours)
     })
 
+    it('counts no commits ahead for a branch that tracks nothing, or whose upstream was deleted', async () => {
+      const subject = await createMergeSubject()
+      const { source, repoId, clean } = subject
+      const start = { kind: 'local', name: await checkedOut(subject) } as const
+      const mergedInto = async (name: string) => {
+        await source.merge(repoId, await source.previewMerge(repoId, clean), [])
+        return (await source.getBranches(repoId)).local.find((branch) => branch.name === name)
+      }
+      await source.createBranch(repoId, { name: 'tracks-nothing', start, checkout: true })
+      expect(await mergedInto('tracks-nothing')).toMatchObject({ upstream: null, ahead: 0, behind: 0 })
+      await source.createBranch(repoId, { name: 'upstream-deleted', start, checkout: true })
+      await subject.deleteUpstreamOf('upstream-deleted')
+      expect(await mergedInto('upstream-deleted')).toMatchObject({ upstream: { gone: true }, ahead: 0, behind: 0 })
+    })
+
     it('says where files whose folder was moved will go, and merges them', async () => {
       const subject = await createMergeSubject()
       const { source, repoId, clean } = subject
@@ -994,6 +1012,9 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
       const { repository, message } = await source.cloneRepository({ url, name: 'cloned' }, (progress) => heard.push(progress))
       expect(message).toBe(`Cloned cloned, in ${repository!.path}`)
       expect(repository).toMatchObject({ name: 'cloned', currentBranch: 'main', changedFileCount: 0, problem: null })
+      // A clone brings everything, but git records no fetch.
+      expect(repository!.lastFetch).toBeNull()
+      expect(repository!.sync).toEqual({ tracking: { kind: 'usual', upstream: 'origin/main' }, ahead: 0, behind: 0 })
       // The sample data is a Windows machine's; real git uses the platform's separator.
       const slashed = (path: string) => path.replaceAll('\\', '/').toLowerCase()
       expect(slashed(repository!.path)).toBe(slashed(`${folder}/cloned`))
@@ -1629,6 +1650,23 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
       expect(remote.find((candidate) => candidate.name === subject.remoteOnly)?.tipHash).toBe(tipHash)
     })
 
+    it('lists how the checked-out branch stands with the remote, through its first push and its deletion there', async () => {
+      const subject = await createCheckoutSubject()
+      const { source, repoId } = subject
+      const syncNow = async () => {
+        const { sync, currentBranch } = await repositoryOf(subject)
+        expect(sync).toEqual(syncOf(currentBranch, await source.getBranches(repoId)))
+        return sync
+      }
+      await source.createBranch(repoId, { name: 'topic', start: { kind: 'local', name: subject.otherLocal }, checkout: true })
+      expect(await syncNow()).toEqual({ tracking: { kind: 'local-only' }, ahead: 0, behind: 0 })
+      await source.push(repoId, 'topic')
+      expect(await syncNow()).toEqual({ tracking: { kind: 'usual', upstream: 'origin/topic' }, ahead: 0, behind: 0 })
+      const { branch, tipHash } = await source.previewDelete(repoId, { kind: 'remote', name: 'origin/topic' })
+      await source.deleteBranch(repoId, { branch, tipHash })
+      expect(await syncNow()).toEqual({ tracking: { kind: 'deleted', upstream: 'origin/topic', onRemote: true }, ahead: 0, behind: 0 })
+    })
+
     it('refuses to pull a branch with no branch to pull from, in the words its Pull button has', async () => {
       const subject = await createCheckoutSubject()
       await subject.source.createBranch(subject.repoId, { name: 'topic', start: { kind: 'local', name: subject.otherLocal }, checkout: true })
@@ -1721,6 +1759,12 @@ function describeReadingBranchesRules(name: string, createSubject: () => Promise
           // A branch that is still there is one the lists have; one that has gone is in neither.
           if (upstream !== null) expect(namesOf[upstream.kind].includes(upstream.name), `${repo.name}: ${name}`).toBe(!upstream.gone)
         }
+      })
+    })
+
+    it('says in the repository list what its branches say of the checked-out one', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        expect(repo.sync, repo.name).toEqual(syncOf(repo.currentBranch, await source.getBranches(repo.id)))
       })
     })
 

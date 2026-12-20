@@ -50,7 +50,7 @@ import { type GitFolder, runGitIn } from './host/GitHost'
 const UNIT = '\x1f'
 const STASH_LIST_FORMAT = '%H%x1f%aI%x1f%gs'
 
-/** How many stashes the repository holds; 0 when there are none. */
+/** How many stashes the repository holds; 0 when there are none. The repository list has it from `readSummaryStatus`. */
 export async function readStashCount(folder: GitFolder): Promise<number> {
   const output = await runGitIn(folder, ['stash', 'list', '--format=%H'])
   return output.split('\n').filter(Boolean).length
