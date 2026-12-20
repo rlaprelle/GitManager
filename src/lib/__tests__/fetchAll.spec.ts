@@ -277,6 +277,13 @@ describe('FetchAll', () => {
       expect(remotes.readAgain).toEqual(['half'])
     })
 
+    it('answers nothing of one that leaves the list just as it is read again', async () => {
+      remotes.add('half', { origin: 'example.com', upstream: 'example.org' })
+      remotes.answers.set('half/origin', async () => (void all.cancel(), FETCHED))
+      remotes.read = async () => null
+      expect((await run()).partlyFetched).toEqual([])
+    })
+
     it('tells nothing and starts nothing once it is cancelled while the list is being read', async () => {
       remotes.add('a').add('b')
       let given: AbortSignal | undefined

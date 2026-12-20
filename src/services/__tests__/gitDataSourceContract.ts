@@ -1703,6 +1703,17 @@ function describeFetchingAllRules(name: string, createSubject: () => Promise<Fet
       expect((await source.fetchAll(() => {})).ended.map(({ id }) => id)).toContain(working)
     })
 
+    it('cancelled before it has begun, tells nothing and fetches nothing', async () => {
+      const subject = await createSubject()
+      const { lastFetch } = await repositoryOf(subject, subject.working)
+      const steps: FetchAllStep[] = []
+      const run = subject.source.fetchAll((step) => steps.push(step))
+      await subject.source.cancelFetchAll()
+      expect(await run).toEqual({ cancelled: true, total: 0, ended: [], partlyFetched: [] })
+      expect(steps).toEqual([])
+      expect((await repositoryOf(subject, subject.working)).lastFetch).toBe(lastFetch)
+    })
+
     it('says nothing of a repository taken off the list meanwhile', async () => {
       const subject = await createSubject()
       const { source, working } = subject

@@ -820,9 +820,8 @@ export class MockGitDataSource implements GitDataSource {
     },
     ended: async (repoId, problem) => {
       const repo = this.listed().find(({ id }) => id === repoId)
-      if (!repo) return null
-      this.fetchProblems.note(repo, problem)
-      return this.summaryOf(repo)
+      if (repo) this.fetchProblems.note(repo, problem)
+      return this.fetchAllWork.read(repoId)
     },
     read: async (repoId) => {
       const repo = this.listed().find(({ id }) => id === repoId)
@@ -1013,7 +1012,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
       signal.removeEventListener('abort', end)
       resolve()
     }
-    const timer = setTimeout(end, signal.aborted ? 0 : ms)
+    const timer = setTimeout(end, ms)
     signal.addEventListener('abort', end)
   })
 }
