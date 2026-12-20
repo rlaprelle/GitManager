@@ -10,6 +10,7 @@ import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
 import { LARGE_DIFF_LINES } from '@/lib/largeDiff'
+import type { FetchAllResult } from '@/types/git'
 import App from '../App.vue'
 
 // An app left mounted would go on answering the window's keys and focus, in the tests after it.
@@ -77,6 +78,36 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="header-sync"]').exists()).toBe(false)
     expect(mark('inventory-service').exists()).toBe(false)
+  })
+
+  it('fetches every repository from the list’s heading: the rows, the header and the end all follow it, and it can be cancelled', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    let step: Parameters<GitDataSource['fetchAll']>[0] = () => {}
+    let end: (result: FetchAllResult) => void = () => {}
+    source.fetchAll = (onStep) => ((step = onStep), new Promise((resolve) => (end = resolve)))
+    source.cancelFetchAll = vi.fn(async () => {})
+    const wrapper = await mountApp(source)
+    const list = wrapper.get('section')
+    const header = wrapper.get('header')
+    await list.get('button[aria-label="Fetch every repository"]').trigger('click')
+    step({ kind: 'fetching', repoId: 'inventory' })
+    step({ kind: 'waiting', repoId: 'pricing' })
+    await flushPromises()
+    expect(list.get('h2').text()).toBe('0 of 2')
+    expect(list.findAll('[data-testid="fetch-step"]').map((mark) => mark.attributes('data-kind')).sort()).toEqual(['fetching', 'waiting'])
+    expect(buttonByText({ findAll: header.findAll.bind(header) } as typeof wrapper, 'Fetch').attributes('aria-disabled')).toBe('true')
+
+    const [inventory, pricing] = await source.listRepositories()
+    step({ kind: 'ended', repository: { ...pricing!, fetchProblem: 'no such host' } })
+    await flushPromises()
+    expect(list.get('h2').text()).toBe('1 of 2')
+    expect(list.findAll('[data-testid="not-fetched"]')).toHaveLength(1)
+    await list.get('button[aria-label="Cancel fetching every repository"]').trigger('click')
+    expect(source.cancelFetchAll).toHaveBeenCalledTimes(1)
+    end({ cancelled: true, total: 2, ended: [{ ...pricing!, fetchProblem: 'no such host' }, inventory!], partlyFetched: [] })
+    await flushPromises()
+    expect(list.get('h2').text()).toBe('Repositories')
+    expect(wrapper.get('[data-testid="toasts"]').text()).toContain('pricing-api: no such host')
   })
 
   it('tells the history which branches are remote, from the branch list', async () => {

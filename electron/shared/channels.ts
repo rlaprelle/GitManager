@@ -49,6 +49,8 @@ export const IpcChannel = {
   PreviewDelete: 'git:preview-delete',
   DeleteBranch: 'git:delete-branch',
   Fetch: 'git:fetch',
+  FetchAll: 'git:fetch-all',
+  CancelFetchAll: 'git:cancel-fetch-all',
   Pull: 'git:pull',
   Push: 'git:push',
   GetUnfinishedOperation: 'git:get-unfinished-operation',
@@ -63,6 +65,8 @@ export const IpcEvent = {
   CloneProgress: 'clone:progress',
   /** Repositories a running search has just found: a FoundRepository[], sent to the window that asked for the search. */
   RepositoriesFound: 'repositories:found',
+  /** Where a repository is while every one is fetched: a FetchAllStep, sent to the window that asked for it. */
+  FetchAllStep: 'git:fetch-all-step',
   /** An update has downloaded and waits for a restart: its version. */
   UpdateReady: 'update:ready',
 } as const

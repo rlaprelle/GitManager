@@ -459,6 +459,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
       sync: null,
       lastFetch: null,
       latestCommit: null,
+      fetchProblem: null,
       problem: 'Folder not found',
     })
   })

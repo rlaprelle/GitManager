@@ -30,7 +30,7 @@ export function madeUpHost(root: string, trashItem: TrashItem): MadeUpHost {
     name: 'a made-up host',
     run: (folder, args, options) => local.run(real(folder), args, options),
     runBytes: (folder, args, options) => local.runBytes(real(folder), args, options),
-    networkAccess: (folder) => local.networkAccess(real(folder)),
+    networkAccess: (folder, options) => local.networkAccess(real(folder), options),
     toGitPath,
     fromGitPath,
     files,

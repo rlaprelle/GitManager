@@ -150,6 +150,12 @@ export function placed(realPath: string): string {
   return placement().place(realPath)
 }
 
+/** A real folder as git code is handed it: on the host it is on, by the path the app knows it by. */
+export function folderAt(realPath: string): GitFolder {
+  const path = placed(realPath)
+  return { host: placement().chooseHost(path), path }
+}
+
 function placement(): Placement {
   if (placing) return placing()
   const host = thisComputer({ trashItem })
@@ -251,6 +257,24 @@ export const realGitSubjects: ContractSubjects = {
     await gitInFixture(fixtures, api, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
     return { source: choosing(folder, { id: 'api', path: api }) }
   },
+  fetchAll: async () => {
+    const { folder: working, name } = await checkoutRepository()
+    const { folder: failing, name: failingName } = await checkoutRepository()
+    const withoutRemote = await createScratchRepository(fixtures, `${name}-without-remote`)
+    await gitInFixture(fixtures, failing, 'remote', 'set-url', 'origin', join(fixtures.root, 'no-such-origin.git'))
+    const repositories = { working, failing, withoutRemote }
+    return {
+      source: sourceFor(...Object.entries(repositories).map(([id, path]) => ({ id, path }))),
+      working: 'working',
+      remoteBranch: 'origin/feature/remote',
+      failing: 'failing',
+      mend: async () => {
+        await gitInFixture(fixtures, failing, 'remote', 'set-url', 'origin', originOf(fixtures, failingName))
+      },
+      withoutRemote: 'withoutRemote',
+      hold: () => holdFetching(working),
+    }
+  },
   merge: async () => {
     const folder = await createMergeRepository(fixtures, `merge-contract-${++mergeRepositories}`)
     return {
@@ -290,6 +314,19 @@ export const realGitSubjects: ContractSubjects = {
     const folder = await repositoryWithChangesInTheWay(what)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', other: 'other', file: 'shared.txt', newFile: 'new.txt' }
   },
+}
+
+/**
+ * Makes git's side of the remote wait while a file exists, and answers the function that removes it: a fetch of the
+ * folder takes until then.
+ */
+export async function holdFetching(folder: string, remote = 'origin'): Promise<() => Promise<void>> {
+  const held = `${folder}-held`.replaceAll('\\', '/')
+  const uploadPack = `${folder}-upload-pack.sh`.replaceAll('\\', '/')
+  await writeFile(held, '')
+  await writeFile(uploadPack, `#!/bin/sh\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
+  await gitInFixture(fixtures, folder, 'config', `remote.${remote}.uploadpack`, `sh '${uploadPack}'`)
+  return () => rm(held, { force: true })
 }
 
 let blockedRepositories = 0

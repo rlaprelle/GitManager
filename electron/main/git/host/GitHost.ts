@@ -23,8 +23,9 @@ export interface GitHost {
   /**
    * How a command that talks to a remote runs in `folder` (fetch, pull, push, clone, deleting a remote branch):
    * where git and ssh may ask the user to sign in. Worked out once per host, since each host has its own git.
+   * `quietly`: nothing may ask, so a remote that wants a sign-in fails (fetching every repository tries that first).
    */
-  networkAccess(folder: string): Promise<NetworkAccess>
+  networkAccess(folder: string, options?: { quietly?: boolean }): Promise<NetworkAccess>
   /** An app path as git on this host names it: for an argument, an environment value, or git's input. */
   toGitPath(path: string): string
   /** An absolute path git printed (`--show-toplevel`, `--git-path`), as an app path. */

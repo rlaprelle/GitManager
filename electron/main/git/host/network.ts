@@ -34,6 +34,32 @@ export function networkAccess(askpass: string | null, ownSshCommand: boolean): N
   }
 }
 
+/** Why ssh may not ask: with it, ssh fails where it would have asked, and says the same as when nobody answers. */
+const NEVER_ASK = '-o BatchMode=yes'
+
+/**
+ * How fetching every repository first tries each remote: with whatever git and ssh can use without asking (saved
+ * credentials, an ssh agent, an unlocked key), and with no window whatever the user's settings say.
+ *
+ * - Git Credential Manager is told to stay hidden, as in every command that doesn't use the network.
+ * - Git's own askpass is empty, which also keeps git from `core.askPass` and from SSH_ASKPASS, its other two choices.
+ * - ssh is given a program that can't answer (`false`) to ask with, and is forced to use it, since it would otherwise
+ *   ask on a console nobody sees and wait there. That holds for the user's own ssh command too, which is left as it is;
+ *   the app's own never gets as far as asking (BatchMode). For TortoiseGit's plink, git adds `-batch` itself.
+ */
+export function quietNetworkAccess(ownSshCommand: boolean): NetworkAccess {
+  return {
+    env: {
+      GCM_INTERACTIVE: 'never',
+      GIT_ASKPASS: '',
+      SSH_ASKPASS: 'false',
+      SSH_ASKPASS_REQUIRE: 'force',
+      ...(ownSshCommand ? {} : { GIT_SSH_COMMAND: `${SSH_WITH_TIMEOUTS} ${NEVER_ASK}` }),
+    },
+    settings: STALL_SETTINGS,
+  }
+}
+
 /** Whether the user picked the ssh git runs: GIT_SSH or GIT_SSH_COMMAND, or core.sshCommand (`configured`). */
 export function hasOwnSshCommand(env: NodeJS.ProcessEnv, configured: string): boolean {
   return Boolean(env.GIT_SSH?.trim() || env.GIT_SSH_COMMAND?.trim() || configured.trim())
@@ -84,12 +110,13 @@ export type AskGit = (folder: string, args: string[], options?: RunGitOptions) =
  * the sign-in window is, is worked out once for the host, from its own git: one host's answer is no use to another's.
  */
 export function networkAccessOf(git: AskGit, findAskpass: FindAskpass = askpassFinder((folder) => git(folder, ['--exec-path']))) {
-  return async (folder: string): Promise<NetworkAccess> => {
+  return async (folder: string, { quietly = false }: { quietly?: boolean } = {}): Promise<NetworkAccess> => {
     const [askpass, configured] = await Promise.all([
-      findAskpass(folder),
+      quietly ? null : findAskpass(folder),
       // Exit code 1: not set.
       git(folder, ['config', '--get', 'core.sshCommand'], { okExitCodes: [1] }),
     ])
-    return networkAccess(askpass, hasOwnSshCommand(process.env, configured))
+    const ownSshCommand = hasOwnSshCommand(process.env, configured)
+    return quietly ? quietNetworkAccess(ownSshCommand) : networkAccess(askpass, ownSshCommand)
   }
 }

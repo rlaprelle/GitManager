@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile } from 'node:child_process'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
+import { withoutCredentials } from '../../../../src/lib/signIn'
 import { type StoppableProcess, stopProcessTree } from './processTree'
 
 /** A git command failed; the message is git's own explanation, without its "fatal:" prefix. */
@@ -229,9 +230,10 @@ function environmentFor(network: NetworkAccess | undefined): NodeJS.ProcessEnv {
 
 /**
  * The first line git wrote to stderr, without its 'fatal: ' / 'error: ' prefix. Advice lines
- * ('hint: ...') are skipped: git prints them before the error they explain.
+ * ('hint: ...') are skipped: git prints them before the error they explain. Git leaves a password out of an address it
+ * names, but not a token given as the user name.
  */
 export function gitMessage(stderr: string): string {
   const line = stderr.split(/\r?\n/).find((candidate) => candidate.trim() && !candidate.startsWith('hint:')) ?? ''
-  return line.replace(/^(fatal|error): /, '').trim()
+  return withoutCredentials(line.replace(/^(fatal|error): /, '').trim())
 }

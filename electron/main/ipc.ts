@@ -103,7 +103,7 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.AddFoundRepositories, (ids) => source.addFoundRepositories(texts(ids)))
   handle(IpcChannel.RemoveRepository, (repoId) => source.removeRepository(text(repoId)))
   handle(IpcChannel.ChooseCloneFolder, () => source.chooseCloneFolder())
-  // The two handlers that talk back while they run: what they have to say goes to the window that asked.
+  // The three handlers that talk back while they run: what they have to say goes to the window that asked.
   ipc.handle(IpcChannel.FindRepositories, (event) =>
     answered(async (): Promise<FolderSearchAnswer> => {
       const found: FoundRepository[] = []
@@ -120,6 +120,9 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
     ),
   )
   handle(IpcChannel.CancelClone, () => source.cancelClone())
+  // Its answer has every repository that ended, so a step that comes after it is no loss.
+  ipc.handle(IpcChannel.FetchAll, (event) => answered(() => source.fetchAll((step) => senderOf(event)?.send(IpcEvent.FetchAllStep, step))))
+  handle(IpcChannel.CancelFetchAll, () => source.cancelFetchAll())
   handle(IpcChannel.GetReadyUpdate, () => updates?.readyVersion() ?? null)
   handle(IpcChannel.InstallUpdate, () => {
     if (!updates) throw new Error('Only the installed app updates itself')
@@ -152,10 +155,10 @@ async function answered<T>(work: () => Promise<T> | T): Promise<IpcResult<T>> {
   }
 }
 
-/** The window an IPC call came from, to send it events. */
+/** The window an IPC call came from, to send it events; null once it has closed, though the call may still run. */
 function senderOf(event: unknown): { send(channel: string, ...args: unknown[]): void } | null {
-  const sender = (event as { sender?: { send?: unknown } } | null)?.sender
-  return typeof sender?.send === 'function' ? (sender as { send(channel: string, ...args: unknown[]): void }) : null
+  const sender = (event as { sender?: { send?: unknown; isDestroyed?: () => boolean } } | null)?.sender
+  return typeof sender?.send === 'function' && !sender.isDestroyed?.() ? (sender as { send(channel: string, ...args: unknown[]): void }) : null
 }
 
 const NOT_A_COMPARE_SIDE = 'Expected a file to compare: { kind: "repository", repoId, branch, path } or { kind: "file", fileId }'

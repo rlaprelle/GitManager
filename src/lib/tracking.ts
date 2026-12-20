@@ -139,6 +139,14 @@ export function repositoryMarkSpoken(sync: BranchSync): string {
   return [sync.ahead > 0 && `${sync.ahead} ahead`, sync.behind > 0 && `${sync.behind} behind`].filter(Boolean).join(', ')
 }
 
+/** What a screen reader hears of the mark a repository has while its last fetch, with all the others, stands as failed. */
+export const NOT_FETCHED_SPOKEN = 'couldn’t be fetched'
+
+/** The same mark's tooltip, and its line in the row's. */
+export function notFetchedSentence(reason: string): string {
+  return `Couldn’t be fetched: ${reason}`
+}
+
 /** What the row's tooltip says of the mark, and of what has none (an unusual upstream), as whole lines. */
 export function repositorySentences(sync: BranchSync): string[] {
   const { tracking } = sync

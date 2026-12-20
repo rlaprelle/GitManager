@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import type { FetchStep } from '@/lib/fetchAllWords'
 import { attentionOf } from '@/lib/repositoryFilter'
 import type { RepositoryView } from '@/lib/repositoryList'
 import type { BranchSync, Repository, Tracking } from '@/types/git'
@@ -16,6 +17,7 @@ const WEB: Repository = {
   lastFetch: new Date(2026, 11, 15, 9, 5).toISOString(),
   latestCommit: new Date(2026, 11, 14, 6, 15).toISOString(),
   problem: null,
+  fetchProblem: null,
 }
 const GONE: Repository = { ...WEB, currentBranch: null, changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: 'Folder not found' }
 
@@ -73,6 +75,34 @@ describe('RepositoryRow', () => {
       expect(marked(level({ kind: 'no-remote' }), view)).toBe('muted: no remote')
       expect(marked(level({ kind: 'usual', upstream: 'origin/develop' }), view)).toBeNull()
       expect(marked(null, view)).toBeNull()
+    }
+  })
+
+  it('shows where it is while every repository is fetched, instead of its marks, and says it in its name', async () => {
+    for (const view of ['compact', 'detailed'] as const) {
+      const row = mountRow({ ...WEB, fetchProblem: 'no such host' }, view)
+      const at = async (fetchStep: FetchStep) => {
+        await row.setProps({ fetchStep })
+        const step = row.get('[data-testid="fetch-step"]')
+        expect(row.find('[data-testid="sync-mark"]').exists()).toBe(false)
+        expect(row.find('[data-testid="not-fetched"]').exists()).toBe(false)
+        return [own(row).attributes('aria-label'), step.text(), step.find('svg').exists()]
+      }
+      expect(await at('waiting')).toEqual(['storefront-web on develop, waiting, 7 changed', 'waiting', false])
+      expect(await at('fetching')).toEqual(['storefront-web on develop, fetching, 7 changed', '', true])
+      expect(await at('signing-in')).toEqual(['storefront-web on develop, signing in, 7 changed', 'signing in', false])
+    }
+  })
+
+  it('warns, before its marks, of one that couldn’t be fetched, and gives the reason in its title', () => {
+    for (const view of ['compact', 'detailed'] as const) {
+      const row = mountRow({ ...WEB, fetchProblem: 'no such host' }, view)
+      const warning = row.get('[data-testid="not-fetched"]')
+      expect(warning.element.nextElementSibling).toBe(row.get('[data-testid="sync-mark"]').element)
+      expect(own(row).attributes('aria-label')).toBe('storefront-web on develop, couldn’t be fetched, 2 ahead, 1 behind, 7 changed')
+      expect(own(row).attributes('title')).toContain('no such host')
+      expect(mountRow({ ...WEB, sync: null, fetchProblem: 'no such host' }, view).find('[data-testid="not-fetched"]').exists()).toBe(true)
+      expect(mountRow(WEB, view).find('[data-testid="not-fetched"]').exists()).toBe(false)
     }
   })
 

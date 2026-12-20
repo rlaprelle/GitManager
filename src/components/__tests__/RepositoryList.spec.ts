@@ -14,6 +14,7 @@ const listed: Repository[] = sampleRepositories.slice(0, 5).map((repo) => ({
   latestCommit: null,
   sync: null,
   problem: null,
+  fetchProblem: null,
 }))
 
 function mountList(selectedId = 'inventory', repositories = listed, view: RepositoryView = 'detailed') {
@@ -32,6 +33,36 @@ describe('RepositoryList', () => {
     for (const fixed of ['h2', 'button[aria-label="Add repository"]', 'button[aria-label="Clone repository"]']) {
       expect(scroller!.contains(wrapper.get(fixed).element), fixed).toBe(false)
     }
+  })
+
+  it('has one button that fetches every repository and, while that runs, cancels it', async () => {
+    const wrapper = mountList()
+    const button = wrapper.get('button[aria-label="Fetch every repository"]')
+    await button.trigger('click')
+    expect(wrapper.emitted('fetchAll')).toHaveLength(1)
+    await wrapper.setProps({ fetchingAll: true })
+    // The same button, so the keyboard that was on it still is.
+    expect(wrapper.get('button[aria-label="Cancel fetching every repository"]').element).toBe(button.element)
+    expect(button.attributes('title')).toBe('Cancel fetching every repository')
+    await button.trigger('click')
+    expect(wrapper.emitted('cancelFetchAll')).toHaveLength(1)
+    expect(wrapper.emitted('fetchAll')).toHaveLength(1)
+    await wrapper.setProps({ canFetch: false })
+    expect(button.element.isConnected).toBe(false)
+  })
+
+  it('counts in its heading, and aloud, while every repository is fetched, and says on each row where it is', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountList()
+    expect(wrapper.get('h2').text()).toBe('Repositories')
+    await wrapper.setProps({ fetchingAll: true, fetchAllProgress: { done: 2, total: 7 }, fetchSteps: { pricing: 'waiting' } })
+    expect(wrapper.get('h2').text()).toBe('2 of 7')
+    // The pane keeps its name.
+    expect(wrapper.get('h2').attributes('aria-label')).toBe('Repositories')
+    expect(wrapper.get('button[aria-label^="pricing-api on"]').attributes('aria-label')).toContain('waiting')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('[data-testid="fetch-all-announced"]').text()).toBe('Fetching every repository: 2 of 7 done')
+    vi.useRealTimers()
   })
 
   it('lists every repository with its path and current branch', () => {

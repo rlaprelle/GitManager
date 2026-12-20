@@ -2,15 +2,18 @@
 import { computed } from 'vue'
 import type { Repository } from '@/types/git'
 import { headLabel, pluralize } from '@/lib/format'
+import { FETCH_STEP_LABELS, type FetchStep } from '@/lib/fetchAllWords'
 import { type RepositoryView, repositoryDetails, repositoryRowName } from '@/lib/repositoryList'
-import { repositoryMark } from '@/lib/tracking'
 import GmIcon from './GmIcon.vue'
+import RepositoryMarks from './RepositoryMarks.vue'
 
 const props = defineProps<{
   repository: Repository
   selected: boolean
   pinned: boolean
   view: RepositoryView
+  /** Where it is while every repository is fetched: shown instead of its marks. */
+  fetchStep?: FetchStep
   /** Shared by the row's buttons: they are one Tab stop of the list (`useListKeys`). */
   tabindex: 0 | -1
 }>()
@@ -18,8 +21,6 @@ const props = defineProps<{
 defineEmits<{ select: []; togglePin: []; remove: [] }>()
 
 const compact = computed(() => props.view === 'compact')
-/** How the checked-out branch stands with its remote, as the branch list marks it. */
-const mark = computed(() => props.repository.sync && repositoryMark(props.repository.sync))
 const pinLabel = computed(() => `${props.pinned ? 'Unpin' : 'Pin'} ${props.repository.name}`)
 
 /**
@@ -52,7 +53,7 @@ const action =
         :tabindex="tabindex"
         class="gm-row-hover w-full cursor-pointer rounded-lg border-0 text-left text-gm-text"
         :class="[selected ? 'bg-gm-selected' : 'bg-transparent', compact ? 'flex h-7 items-center gap-2 pr-2 pl-2.5' : 'flex items-start gap-2.5 px-2.5 py-2']"
-        :aria-label="repositoryRowName(repository)"
+        :aria-label="repositoryRowName(repository, fetchStep && FETCH_STEP_LABELS[fetchStep])"
         :title="repositoryDetails(repository)"
         :aria-pressed="selected"
         @click="$emit('select')"
@@ -63,9 +64,7 @@ const action =
             <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="repository.problem ? 'min-w-20 text-gm-warn' : 'min-w-11 text-gm-muted'">
               <span class="block truncate" :class="[besideButtons, repository.problem && 'pr-6']">{{ repository.problem ?? headLabel(repository.currentBranch) }}</span>
             </span>
-            <span v-if="mark" class="text-[11px]" :class="[marks, mark.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn']" data-testid="sync-mark" :data-kind="mark.tone">
-              {{ mark.text }}
-            </span>
+            <RepositoryMarks :class="marks" :repository="repository" :fetch-step="fetchStep" />
             <span
               v-if="repository.changedFileCount > 0"
               class="rounded-full bg-gm-warn-bg px-1.5 py-px text-[11px] text-gm-warn"
@@ -98,9 +97,7 @@ const action =
                   on {{ headLabel(repository.currentBranch) }}<span v-if="repository.stashCount > 0" data-testid="repo-stashes"> · {{ pluralize(repository.stashCount, 'stash', 'stashes') }}</span>
                 </span>
               </span>
-              <span v-if="mark" class="text-[11px]" :class="[marks, mark.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn']" data-testid="sync-mark" :data-kind="mark.tone">
-                {{ mark.text }}
-              </span>
+              <RepositoryMarks :class="marks" :repository="repository" :fetch-step="fetchStep" />
             </span>
           </span>
         </template>

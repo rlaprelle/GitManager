@@ -132,6 +132,11 @@ const {
   confirmDelete,
   cancelDelete,
   fetchRemote,
+  fetchingAll,
+  fetchAllProgress,
+  fetchSteps,
+  fetchAll,
+  cancelFetchAll,
   pull,
   push,
   addRepository,
@@ -313,6 +318,7 @@ const diffEmptyMessage = computed(() => (historyLoading.value ? '' : (historyMes
 
 const canCheckout = computed(() => props.operations.includes('checkout'))
 const canDelete = computed(() => props.operations.includes('deleteBranch'))
+const canFetch = computed(() => props.operations.includes('fetch'))
 const canClone = computed(() => props.operations.includes('clone'))
 /**
  * A branch needs somewhere to start: a branch the repository lists, or a commit of the history on screen. A
@@ -458,7 +464,7 @@ onUnmounted(() => {
       <div v-else class="flex min-h-0 flex-auto max-[860px]:flex-wrap">
         <nav
           aria-label="Repositories and branches"
-          class="flex min-w-0 flex-[1_1_260px] flex-col border-r border-gm-line bg-gm-sidebar"
+          class="flex min-w-0 flex-[1_1_272px] flex-col border-r border-gm-line bg-gm-sidebar"
           :class="paneSizes.sidebar !== null && sizedSidebar"
         >
           <RepositoryList
@@ -473,6 +479,12 @@ onUnmounted(() => {
             :find-text="findText"
             :filter="repositoryFilter"
             :filter-counts="filterCounts"
+            :can-fetch="canFetch"
+            :fetching-all="fetchingAll"
+            :fetch-all-progress="fetchAllProgress"
+            :fetch-steps="fetchSteps"
+            @fetch-all="fetchAll"
+            @cancel-fetch-all="cancelFetchAll"
             @select="selectRepository"
             @move="moveToRepository"
             @add="addRepository"
