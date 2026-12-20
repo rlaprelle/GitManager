@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import type { SampleRepository } from '@/data/sampleTypes'
 import { MOVED_SINCE } from '@/lib/merge'
@@ -6,7 +6,7 @@ import { conflictsIn, resultText } from '@/lib/mergeChunks'
 import type { GitDataSource } from '@/services/GitDataSource'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { type DraftStorage, mergeDraftKey, mergeDrafts } from '../mergeDrafts'
-import { useGitManager } from '../useGitManager'
+import { HISTORY_LIMIT, useGitManager } from '../useGitManager'
 import { heldSource, settle } from './heldSource'
 
 /** Saved merges live here, like localStorage across a restart; a fresh one per test. */
@@ -208,6 +208,8 @@ describe('the Merge dialog', () => {
   })
 })
 
+const MERGE_OF_BUGFIX = "Merge branch 'bugfix/sku-null-check' into feature/stock-reservations"
+
 describe('a clean merge', () => {
   it('completes from the dialog, reports it, and re-reads the history', async () => {
     const gm = await loaded()
@@ -218,6 +220,88 @@ describe('a clean merge', () => {
     expect(gm.status.value).toBe('Merged bugfix/sku-null-check into feature/stock-reservations (1 commit)')
     expect(gm.commits.value[0]!.message).toBe("Merge branch 'bugfix/sku-null-check' into feature/stock-reservations")
     expect(gm.runningOperation.value).toBeNull()
+  })
+
+  it('shows in the history without waiting for the repository list, which takes long when it is', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    await picked(gm, 'bugfix/sku-null-check')
+    held.hold('listRepositories')
+    const merging = gm.startMerge()
+    await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+    expect(gm.commits.value[0]!.message).toBe(MERGE_OF_BUGFIX)
+    expect(gm.branches.value.local.find((branch) => branch.name === 'feature/stock-reservations')!.tipHash).toBe(gm.commits.value[0]!.hash)
+    // Still the merge's: nothing else starts until the list has been read too.
+    expect(gm.runningOperation.value).toBe('merge')
+
+    await held.callsTo('listRepositories')[0]!.release()
+    await merging
+    expect(gm.runningOperation.value).toBeNull()
+  })
+
+  it('shows in the history when the repository was still opening, its history read before the merge', async () => {
+    const source = new MockGitDataSource()
+    const gm = await loaded(source)
+    const readBefore = await source.getHistory('inventory', HISTORY_LIMIT)
+    let answer = () => {}
+    vi.spyOn(source, 'getHistory').mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(readBefore))))
+    const opening = gm.selectRepository('inventory')
+    await settle()
+    await picked(gm, 'bugfix/sku-null-check')
+    const merging = gm.startMerge()
+    await vi.waitFor(() => expect(gm.status.value).toMatch(/^Merged/))
+    await settle()
+    answer()
+    await Promise.all([opening, merging])
+    expect(gm.commits.value[0]!.message).toBe(MERGE_OF_BUGFIX)
+    // What was opening is kept: the commit it opened on, with its files.
+    expect(gm.commit.value!.hash).toBe(readBefore.commits[0]!.hash)
+    expect(gm.files.value).not.toEqual([])
+  })
+
+  it('leaves another repository the user went to alone, while the merged one was still opening', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    held.hold('getHistory')
+    const opening = gm.selectRepository('inventory')
+    await settle()
+    await picked(gm, 'bugfix/sku-null-check')
+    const merging = gm.startMerge()
+    await vi.waitFor(() => expect(gm.status.value).toMatch(/^Merged/))
+    const other = gm.selectRepository('pricing')
+    await settle()
+    await held.callsTo('getHistory')[0]!.release()
+    // The first repository's history is no answer for the one on screen, which is still opening, after the merge:
+    // the merge is over without it.
+    await merging
+    expect(gm.runningOperation.value).toBeNull()
+    expect(gm.historyMessage.value).toBe('Loading history…')
+
+    await held.callsTo('getHistory')[1]!.release()
+    await Promise.all([opening, other])
+    expect(held.callsTo('getHistory').map(({ args }) => args[0])).toEqual(['inventory', 'pricing'])
+    expect(gm.repository.value?.id).toBe('pricing')
+    held.letThrough('getHistory')
+    expect(gm.commits.value).toEqual((await held.source.getHistory('pricing', HISTORY_LIMIT)).commits)
+    expect(gm.files.value).not.toEqual([])
+  })
+
+  it('reads the merged repository only once more when the user left it, still opening, and came back', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    held.hold('getHistory')
+    const opening = gm.selectRepository('inventory')
+    await settle()
+    await picked(gm, 'bugfix/sku-null-check')
+    const merging = gm.startMerge()
+    await vi.waitFor(() => expect(gm.status.value).toMatch(/^Merged/))
+    const away = gm.selectRepository('pricing')
+    const back = gm.selectRepository('inventory')
+    await settle()
+    for (const call of held.callsTo('getHistory')) await call.release()
+    await Promise.all([opening, merging, away, back])
+    expect(gm.commits.value[0]!.message).toBe(MERGE_OF_BUGFIX)
+    expect(held.callsTo('getHistory').map(({ args }) => args[0])).toEqual(['inventory', 'pricing', 'inventory'])
   })
 
   it('keeps the dialog open with the reason when it fails', async () => {

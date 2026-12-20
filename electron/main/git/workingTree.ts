@@ -216,10 +216,12 @@ export async function readSummaryStatus(folder: GitFolder): Promise<SummaryStatu
 /**
  * The headers come first, each a field of its own: `# branch.oid <hash>` (or `(initial)`), `# branch.head <branch>` (or
  * `(detached)`), and, where there is something to say, `# branch.upstream <name>`, `# branch.ab +<ahead> -<behind>` and
- * `# stash <count>`. The branch is its full ref less 'refs/heads/', so a tag of the same name doesn't change it.
+ * `# stash <count>`. The branch is its full ref less 'refs/heads/', so a tag of the same name doesn't change it. Only the
+ * fields before the first entry are headers: a renamed file's old path, a field of its own too, may be called '# stash 3'.
  */
 export function parseSummaryStatus(output: string): SummaryStatus {
-  const headers = output.split(NUL).filter((field) => field.startsWith('# '))
+  const fields = output.split(NUL)
+  const headers = fields.slice(0, fields.findIndex((field) => !field.startsWith('# ')))
   const header = (name: string) => headers.find((field) => field.startsWith(`# ${name} `))?.slice(name.length + 3) ?? null
   const head = header('branch.head')
   const counts = /^\+(\d+) -(\d+)$/.exec(header('branch.ab') ?? '')

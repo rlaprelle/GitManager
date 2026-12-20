@@ -252,6 +252,22 @@ describe('what a repository’s row says of its checked-out branch', () => {
     expect(repositorySentences(deleted)).toEqual(['origin/main, which this branch tracks, was deleted'])
   })
 
+  it('says the same to the eye and the ear, whatever the counts: none for a branch with nothing to be compared with', () => {
+    const uncounted: Tracking[] = [
+      { kind: 'no-remote' },
+      { kind: 'local-only' },
+      { kind: 'not-tracking', candidate: 'origin/main' },
+      { kind: 'deleted', upstream: 'origin/main', onRemote: true },
+      { kind: 'deleted', upstream: 'base', onRemote: false },
+    ]
+    for (const tracking of uncounted) {
+      const counted = sync(tracking, 2, 1)
+      expect(repositoryMark(counted), tracking.kind).toEqual(repositoryMark(sync(tracking)))
+      expect(repositoryMarkSpoken(counted), tracking.kind).toBe(repositoryMark(counted)?.text ?? '')
+      expect(repositorySentences(counted), tracking.kind).toEqual(repositorySentences(sync(tracking)))
+    }
+  })
+
   it('leaves an unusual upstream, and an untracked namesake, to the tooltip', () => {
     const other: Tracking = { kind: 'other', upstream: 'team/main' }
     expect(repositoryMark(sync(other))).toBeNull()

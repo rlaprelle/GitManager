@@ -270,6 +270,11 @@ export const realGitSubjects: ContractSubjects = {
           ],
         }
       },
+      deleteUpstreamOf: async (branch) => {
+        await gitInFixture(fixtures, folder, 'branch', '--quiet', 'soon-deleted')
+        await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=soon-deleted', branch)
+        await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'soon-deleted')
+      },
     }
   },
   staging: async ({ identity, submodule, movedAndReplaced }) => {
