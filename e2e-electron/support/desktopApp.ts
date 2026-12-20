@@ -8,6 +8,7 @@ import type { StoredRepository } from '../../electron/main/library/RepositoryLib
 import { type Fixtures, createFixtures, removeFixtures } from '../../electron/main/git/__tests__/fixtures'
 import type { IpcResult } from '../../src/types/bridge'
 import { createFailureEvidence } from './failureEvidence'
+import { firstDrawing, watchMainProcess } from './mainProcess'
 
 // Launching the built desktop app (out/) for a test, and what the specs find in it. The suite is split by
 // area (e2e-electron/<area>.spec.ts), so that its files run on several workers; each file calls
@@ -100,7 +101,7 @@ export async function startAnotherCopy(): Promise<number | null> {
 }
 
 /**
- * Starts the built app with this environment, and records it in case the test fails. Its window stays off
+ * Starts the built app with this environment, waits for it to draw, and records it in case the test fails. Its window stays off
  * screen (GIT_MANAGER_HIDDEN_WINDOW), so a run neither flashes windows nor takes what the developer types,
  * unless the environment says otherwise: GIT_MANAGER_HIDDEN_WINDOW=0 shows it, to watch a test.
  *
@@ -113,12 +114,14 @@ export async function open(env: Record<string, string>): Promise<void> {
   const folder = settings.GIT_MANAGER_USER_DATA
   if (!folder) throw new Error('open() needs GIT_MANAGER_USER_DATA: every launch gets a data folder of its own')
   app = await electron.launch({ args: [`--user-data-dir=${folder}`, HAS_A_MOUSE, '.'], env: settings })
+  await watchMainProcess(app)
   await evidence.record(app)
   await useRecycleBinIn(recycleBinIn(folder))
   window = await app.firstWindow()
   if (settings.GIT_MANAGER_HIDDEN_WINDOW === '1') await behaveAsFocused(window)
   const hasAMouse = await window.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches)
   if (!hasAMouse) throw new Error(`The page says it has no mouse, despite ${HAS_A_MOUSE}: hovering won't show what it should`)
+  await firstDrawing(app, window)
 }
 
 /**
