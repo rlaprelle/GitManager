@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { parseWorkingTree, submoduleChange } from '../workingTree'
+import { parseSummaryStatus, parseWorkingTree, submoduleChange } from '../workingTree'
 
 const NUL = '\0'
 const HASH = 'a'.repeat(40)
@@ -162,5 +162,43 @@ describe('submoduleChange', () => {
       from: OLD,
       to: null,
     })
+  })
+})
+
+describe('parseSummaryStatus', () => {
+  const output = (...fields: string[]) => [...fields, ''].join('\0')
+
+  it('reads the branch, its upstream and counts, the stashes and the changes from one status', () => {
+    const read = parseSummaryStatus(
+      output('# branch.oid 1a2b', '# branch.head feature/x', '# branch.upstream origin/feature/x', '# branch.ab +2 -13', '# stash 3', '? # branch.head no', '? b'),
+    )
+    expect(read).toEqual({
+      branch: 'feature/x',
+      hasCommit: true,
+      upstream: 'origin/feature/x',
+      counts: { ahead: 2, behind: 13 },
+      changedFileCount: 2,
+      stashCount: 3,
+    })
+  })
+
+  it('has no upstream, counts or stashes when git gives none, and no counts for an upstream that has gone', () => {
+    expect(parseSummaryStatus(output('# branch.oid 1a2b', '# branch.head main'))).toEqual({
+      branch: 'main',
+      hasCommit: true,
+      upstream: null,
+      counts: null,
+      changedFileCount: 0,
+      stashCount: 0,
+    })
+    expect(parseSummaryStatus(output('# branch.oid 1a2b', '# branch.head main', '# branch.upstream origin/main'))).toMatchObject({
+      upstream: 'origin/main',
+      counts: null,
+    })
+  })
+
+  it('tells a detached HEAD, and a branch with no commit', () => {
+    expect(parseSummaryStatus(output('# branch.oid 1a2b', '# branch.head (detached)')).branch).toBeNull()
+    expect(parseSummaryStatus(output('# branch.oid (initial)', '# branch.head main'))).toMatchObject({ branch: 'main', hasCommit: false })
   })
 })

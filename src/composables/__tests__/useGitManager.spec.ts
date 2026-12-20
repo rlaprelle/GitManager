@@ -7,7 +7,7 @@ import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
 import { storefrontWorkingTree } from '@/data/sampleWorkingTree'
 import { DIFF_TOO_LARGE, LARGE_DIFF_LINES, diffSize } from '@/lib/largeDiff'
-import { noteText } from '@/lib/tracking'
+import { noteText, syncOf } from '@/lib/tracking'
 import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
 import { stagingRows } from '@/lib/staging'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -863,11 +863,11 @@ describe('useGitManager', () => {
       const added = adding.addTickedRepositories()
       await settle()
       expect(adding.runningOperation.value).toBe('addRepositories')
-      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
       await held.callsTo('listRepositories')[0]!.release()
       await Promise.all([refreshing, added])
       expect(adding.runningOperation.value).toBeNull()
-      expect(adding.repositories.value).toHaveLength(17)
+      expect(adding.repositories.value).toHaveLength(20)
       expect(adding.repository.value?.name).toBe('inventory-service')
       expect(adding.status.value).toBe('Added 12 repositories')
     })
@@ -967,7 +967,7 @@ describe('useGitManager', () => {
       const fetching = adding.fetchRemote()
       await settle()
       await adding.addTickedRepositories()
-      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
       expect(adding.folderSearch.value).not.toBeNull()
       await held.callsTo('fetch')[0]!.release()
       await fetching
@@ -976,7 +976,7 @@ describe('useGitManager', () => {
     it('opens a repository that was already listed when it is added again', async () => {
       const adding = await loadedManager(addingSource('storefront', 'storefront-web is already in the list'))
       await adding.addRepository()
-      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
       expect(adding.repository.value?.name).toBe('storefront-web')
       expect(adding.uncommittedSelected.value).toBe(true)
       expect(adding.status.value).toBe('storefront-web is already in the list')
@@ -992,7 +992,7 @@ describe('useGitManager', () => {
       })
       const adding = await loadedManager(source)
       await adding.addRepository()
-      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront'])
+      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
       expect(adding.repository.value?.name).toBe('dotfiles')
       expect(adding.status.value).toBe('Added dotfiles')
     })
@@ -1042,7 +1042,7 @@ describe('useGitManager', () => {
     })
 
     it('removing the last repository leaves nothing open', async () => {
-      for (const id of ['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles']) await gm.removeRepository(id)
+      for (const { id } of sampleRepositories) await gm.removeRepository(id)
       expect(gm.repositories.value).toEqual([])
       expect(gm.repository.value).toBeUndefined()
       expect(gm.commits.value).toEqual([])
@@ -1204,6 +1204,89 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Pushed 2 commits to origin/feature/stock-reservations')
       expect(gm.headerSync.value).toBeNull()
       expect(gm.branches.value.local.find((branch) => branch.name === 'feature/stock-reservations')!.ahead).toBe(0)
+    })
+
+    it('keeps the repository’s row saying what its branch list says, through a checkout, a first push and a deletion', async () => {
+      const rowAgrees = () => {
+        const { sync, currentBranch } = gm.repository.value!
+        expect(sync).toEqual(syncOf(currentBranch, gm.branches.value))
+        return sync
+      }
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual' }, ahead: 2, behind: 0 })
+      await gm.push()
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual' }, ahead: 0, behind: 0 })
+      await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'local-only' } })
+      await gm.push()
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual', upstream: 'origin/topic' } })
+      await gm.checkoutBranch('main')
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual', upstream: 'origin/main' } })
+    })
+
+    it('takes the row’s word from the branches when they are read after the list, and never from another repository’s', async () => {
+      const inner = new MockGitDataSource()
+      const getBranches = inner.getBranches.bind(inner)
+      // Someone commits outside the app between the two reads.
+      inner.getBranches = async (id) => {
+        const read = await getBranches(id)
+        for (const branch of read.local) branch.ahead += 5
+        return read
+      }
+      const held = heldSource(inner)
+      const late = await loadedManager(held.source)
+      const aheadIn = (id: string) => late.repositories.value.find((repo) => repo.id === id)!.sync!.ahead
+      expect(aheadIn('inventory')).toBe(7)
+      expect(aheadIn('storefront')).toBe(1)
+
+      held.hold('getBranches')
+      const opening = late.selectRepository('storefront')
+      await settle()
+      expect(aheadIn('storefront')).toBe(1)
+      await held.callsTo('getBranches')[0]!.release()
+      await opening
+      expect(aheadIn('storefront')).toBe(6)
+      expect(aheadIn('inventory')).toBe(7)
+
+      // While the branches can't be read, the row keeps what the list read.
+      inner.getBranches = () => Promise.reject(new Error('locked'))
+      held.letThrough('getBranches')
+      await late.refresh()
+      expect(aheadIn('storefront')).toBe(1)
+    })
+
+    it('keeps what the branches of a repository just opened said, when an older reading of the list arrives after them', async () => {
+      const inner = new MockGitDataSource()
+      const getBranches = inner.getBranches.bind(inner)
+      inner.getBranches = async (id) => {
+        const read = await getBranches(id)
+        for (const branch of read.local) branch.ahead += 5
+        return read
+      }
+      const held = heldSource(inner)
+      const late = await loadedManager(held.source)
+      held.hold('listRepositories', 'getHistory')
+      const refreshing = late.refresh()
+      const opening = late.selectRepository('storefront')
+      await settle()
+      const ahead = () => late.repository.value!.sync!.ahead
+      expect(ahead()).toBe(6)
+      await held.callsTo('listRepositories')[0]!.release()
+      expect(ahead()).toBe(6)
+      await held.callsTo('getHistory')[0]!.release()
+      await Promise.all([refreshing, opening])
+      expect(ahead()).toBe(6)
+    })
+
+    it('says nothing of a branch just checked out until it is known, rather than what the last one’s row said', async () => {
+      const held = heldSource()
+      const switching = await loadedManager(held.source)
+      held.hold('listRepositories')
+      const creating = switching.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
+      await settle()
+      expect(switching.repository.value).toMatchObject({ currentBranch: 'topic', sync: null })
+      await held.callsTo('listRepositories')[0]!.release()
+      await creating
+      expect(switching.repository.value!.sync).toMatchObject({ tracking: { kind: 'local-only' } })
     })
 
     it('says what is running, one operation at a time, and keeps the selection when it reloads', async () => {

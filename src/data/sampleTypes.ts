@@ -77,15 +77,18 @@ export interface SampleBlockedChanges {
 
 /**
  * Sample repositories are always readable, so they have no `problem`; the mock adds it. Their `changedFileCount`
- * and `stashCount` are counted from their lists, and `latestCommit` read from their branches' commits.
+ * and `stashCount` are counted from their lists, `latestCommit` read from their branches' commits, and `sync` worked out
+ * from their branches.
  */
-export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount' | 'latestCommit'> {
+export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount' | 'latestCommit' | 'sync'> {
   /** What differs from the last commit; empty when nothing does. */
   workingTree: SampleWorkingTreeChange[]
   /** Stashes, newest first; absent or empty when none. */
   stashes?: SampleStash[]
   localBranches: Branches['local']
   remoteBranches: Branches['remote']
+  /** No remote at all, rather than the one the samples have ('origin'). */
+  withoutRemote?: true
   /** Newest first. */
   commits: SampleCommit[]
   /** The samples store no file contents, so a merge's conflicts are written out, by branch merged in. */

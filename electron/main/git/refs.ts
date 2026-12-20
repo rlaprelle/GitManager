@@ -1,6 +1,8 @@
-import type { BranchLists } from '../../../src/types/git'
-import { BRANCH_FORMAT, BRANCH_REFS, UPSTREAM_FORMAT, type Upstream, branchNamedBy, localBranchRef, parseBranches, parseUpstream } from './parse'
+import type { BranchLists, BranchSync } from '../../../src/types/git'
+import { ownNameOnUsualRemote, syncOf } from '../../../src/lib/tracking'
+import { BRANCH_FORMAT, BRANCH_REFS, REMOTE_BRANCH_PREFIX, UPSTREAM_FORMAT, type Upstream, branchNamedBy, localBranchRef, parseBranches, parseUpstream } from './parse'
 import { type GitFolder, runGitIn } from './host/GitHost'
+import type { SummaryStatus } from './workingTree'
 
 // What several parts read of a repository's refs: its branches, remotes and upstreams, and counts of commits.
 
@@ -40,4 +42,21 @@ export function hasBranchNamed(branches: { name: string }[], name: string): bool
 /** The repository's local and remote branches, as `for-each-ref` lists them. */
 export async function branchesAt(folder: GitFolder): Promise<BranchLists> {
   return parseBranches(await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, ...BRANCH_REFS]))
+}
+
+/**
+ * How the checked-out branch stands with the remotes, as the branch list would say it (`syncOf`). A branch on its usual
+ * upstream, as most are, is told from `status` alone; any other takes a look at the refs, the same way the branch list is
+ * read, at two branches instead of all of them.
+ */
+export async function checkedOutSync(folder: GitFolder, status: SummaryStatus, remotes: string[]): Promise<BranchSync | null> {
+  const { branch, hasCommit, upstream, counts } = status
+  const nothingTracked = upstream === null && remotes.length === 0
+  if (branch === null || !hasCommit || nothingTracked) return syncOf(null, { local: [], remote: [], remotes })
+  const ownName = ownNameOnUsualRemote(branch, remotes)
+  // Wrong only for a branch that tracks a *local* branch called 'origin/<its name>', until the repository is opened.
+  if (counts && upstream !== null && upstream === ownName) return { tracking: { kind: 'usual', upstream }, ...counts }
+  const refs = [localBranchRef(branch), ...(ownName === null ? [] : [`${REMOTE_BRANCH_PREFIX}${ownName}`])]
+  const listed = parseBranches(await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, ...refs]))
+  return syncOf(branch, { ...listed, remotes })
 }

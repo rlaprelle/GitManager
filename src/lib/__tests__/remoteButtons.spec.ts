@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import type { Branches, LocalBranch, TrackedBranch } from '@/types/git'
 import {
   NO_BRANCH_CHECKED_OUT,
-  NO_REMOTE,
   NO_USUAL_REMOTE,
   REMOTE_BUTTONS_UNKNOWN,
   divergedPushNote,
@@ -12,6 +11,7 @@ import {
   whyNoFetch,
   whyNoPull,
 } from '../remoteButtons'
+import { NO_REMOTE } from '../tracking'
 
 const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
 const local = (name: string, upstream: TrackedBranch | null): LocalBranch => ({ name, ahead: 0, behind: 0, tipHash: 'a1', upstream })

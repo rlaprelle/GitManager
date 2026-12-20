@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { Repository } from '@/types/git'
 import { headLabel, pluralize } from '@/lib/format'
 import { type RepositoryView, repositoryDetails, repositoryRowName } from '@/lib/repositoryList'
+import { repositoryMark } from '@/lib/tracking'
 import GmIcon from './GmIcon.vue'
 
 const props = defineProps<{
@@ -17,6 +18,8 @@ const props = defineProps<{
 defineEmits<{ select: []; togglePin: []; remove: [] }>()
 
 const compact = computed(() => props.view === 'compact')
+/** How the checked-out branch stands with its remote, as the branch list marks it. */
+const mark = computed(() => props.repository.sync && repositoryMark(props.repository.sync))
 const pinLabel = computed(() => `${props.pinned ? 'Unpin' : 'Pin'} ${props.repository.name}`)
 
 /**
@@ -24,6 +27,14 @@ const pinLabel = computed(() => `${props.pinned ? 'Unpin' : 'Pin'} ${props.repos
  * the open repository's count until something else is clicked.
  */
 const shownWhenWanted = 'opacity-0 group-has-[:focus-visible]:opacity-100 group-hover:opacity-100'
+
+/**
+ * The buttons take the marks' place, however wide that is. The box that holds the branch and the marks keeps its size, so
+ * the name never moves: the marks are only hidden, and the branch leaves the flow, to end where the buttons begin.
+ */
+const marks = 'flex-none whitespace-nowrap group-has-[:focus-visible]:invisible group-hover:invisible'
+const besideButtons =
+  'group-has-[:focus-visible]:absolute group-has-[:focus-visible]:inset-x-0 group-has-[:focus-visible]:pr-12 group-hover:absolute group-hover:inset-x-0 group-hover:pr-12'
 
 const action =
   'inline-flex cursor-pointer items-center justify-center border-0 bg-transparent text-gm-muted hover:bg-gm-hover hover:text-gm-text focus-visible:opacity-100'
@@ -48,25 +59,21 @@ const action =
       >
         <template v-if="compact">
           <span class="min-w-0 flex-[0_1_auto] truncate font-semibold" :class="repository.problem && 'text-gm-muted'">{{ repository.name }}</span>
-          <!--
-            The buttons stand in for the count and the end of the branch, which is cut short to make room inside its own
-            box: the box keeps its size, so the name never moves.
-          -->
-          <span
-            class="flex-[1_1000_0] truncate text-[12px]"
-            :class="[
-              repository.problem ? 'min-w-20 pr-6 text-gm-warn' : 'min-w-11 text-gm-muted',
-              repository.changedFileCount > 0 ? 'group-has-[:focus-visible]:pr-5 group-hover:pr-5' : 'group-has-[:focus-visible]:pr-11 group-hover:pr-11',
-            ]"
-          >
-            {{ repository.problem ?? headLabel(repository.currentBranch) }}
-          </span>
-          <span
-            v-if="repository.changedFileCount > 0"
-            class="flex-none rounded-full bg-gm-warn-bg px-1.5 py-px text-[11px] text-gm-warn group-has-[:focus-visible]:invisible group-hover:invisible"
-            data-testid="changed-count"
-          >
-            {{ repository.changedFileCount }}
+          <span class="relative flex flex-[1_1000_0] items-center gap-2">
+            <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="repository.problem ? 'min-w-20 text-gm-warn' : 'min-w-11 text-gm-muted'">
+              <span class="block truncate" :class="[besideButtons, repository.problem && 'pr-6']">{{ repository.problem ?? headLabel(repository.currentBranch) }}</span>
+            </span>
+            <span v-if="mark" class="text-[11px]" :class="[marks, mark.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn']" data-testid="sync-mark" :data-kind="mark.tone">
+              {{ mark.text }}
+            </span>
+            <span
+              v-if="repository.changedFileCount > 0"
+              class="rounded-full bg-gm-warn-bg px-1.5 py-px text-[11px] text-gm-warn"
+              :class="marks"
+              data-testid="changed-count"
+            >
+              {{ repository.changedFileCount }}
+            </span>
           </span>
         </template>
 
@@ -85,8 +92,15 @@ const action =
             </span>
             <span class="truncate font-mono text-[11px] text-gm-faint">{{ repository.path }}</span>
             <span v-if="repository.problem" class="truncate pr-6 text-[12px] text-gm-warn group-has-[:focus-visible]:pr-12 group-hover:pr-12">{{ repository.problem }}</span>
-            <span v-else class="truncate pr-6 text-[12px] text-gm-muted group-has-[:focus-visible]:pr-12 group-hover:pr-12">
-              on {{ headLabel(repository.currentBranch) }}<span v-if="repository.stashCount > 0" data-testid="repo-stashes"> · {{ pluralize(repository.stashCount, 'stash', 'stashes') }}</span>
+            <span v-else class="relative flex items-center gap-2">
+              <span class="h-[18px] w-0 flex-auto text-[12px] leading-[18px] text-gm-muted">
+                <span class="block truncate" :class="besideButtons">
+                  on {{ headLabel(repository.currentBranch) }}<span v-if="repository.stashCount > 0" data-testid="repo-stashes"> · {{ pluralize(repository.stashCount, 'stash', 'stashes') }}</span>
+                </span>
+              </span>
+              <span v-if="mark" class="text-[11px]" :class="[marks, mark.tone === 'muted' ? 'text-gm-muted' : 'text-gm-warn']" data-testid="sync-mark" :data-kind="mark.tone">
+                {{ mark.text }}
+              </span>
             </span>
           </span>
         </template>

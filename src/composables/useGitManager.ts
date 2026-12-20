@@ -33,7 +33,7 @@ import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/li
 import { isFinding } from '@/lib/find'
 import { arrange, lastOpenedId, matching, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
-import { type HeaderNote, headerTracking, trackingOf } from '@/lib/tracking'
+import { type HeaderNote, headerTracking, syncOf, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
 import { stashRefName } from '@/lib/stash'
 import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
@@ -267,10 +267,13 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    */
   const hasUncommitted = computed(() => Boolean(repository.value?.changedFileCount) || staging.amending.value !== null)
 
+  /** The open repository's branches have been read; false while they load, and when they couldn't be. */
+  const branchesKnown = computed(() => !branchesLoad.loading.value && !branchesLoad.failed.value)
+
   /** The checked-out branch as the branch list has it: null when it isn't listed (no commit yet), undefined while unknown. */
   const checkedOutListed = computed<LocalBranch | null | undefined>(() => {
     const name = repository.value?.currentBranch
-    if (!name || branchesLoad.loading.value || branchesLoad.failed.value) return undefined
+    if (!name || !branchesKnown.value) return undefined
     return branches.value.local.find((local) => local.name === name) ?? null
   })
 
@@ -314,8 +317,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    */
   const remoteButtons = computed<RemoteButtons>(() => {
     const repo = repository.value
-    const branchesKnown = !branchesLoad.loading.value && !branchesLoad.failed.value
-    return repo && branchesKnown ? remoteButtonsFor(branches.value, repo.currentBranch) : REMOTE_BUTTONS_UNKNOWN
+    return repo && branchesKnown.value ? remoteButtonsFor(branches.value, repo.currentBranch) : REMOTE_BUTTONS_UNKNOWN
   })
 
   /** What the history pane says instead of rows: loading, couldn't load, or no commits; null when it has rows. */
@@ -438,7 +440,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     resetCommitView(0, hasUncommitted.value)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded, , stashesLoaded] = await Promise.all([
-      start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')),
+      start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')).then(agreeOnSync),
       start(historyLoad, restMs, readHistory, reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
       start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes')),
@@ -549,6 +551,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     repositories.value = repositories.value.map((listed) =>
       listed.id === repoId && listed.stashCount !== count ? { ...listed, stashCount: count } : listed,
     )
+  }
+
+  /**
+   * The open repository's row says of its checked-out branch what the branch list and the header say, whichever was read
+   * last. Until the branches are known, the row keeps what the list read.
+   */
+  function agreeOnSync(): void {
+    const open = repository.value
+    if (!open || !branchesKnown.value) return
+    const sync = syncOf(open.currentBranch, branches.value)
+    repositories.value = repositories.value.map((listed) => (listed.id === open.id ? { ...listed, sync } : listed))
   }
 
   async function openFile(restMs = AT_ONCE): Promise<void> {
@@ -952,11 +965,18 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       report.info(`Uncommitted changes are in the way of switching to ${destination}`)
       return undefined
     }
-    repo.currentBranch = result.branch
+    showCheckedOut(repo, result.branch)
     selectedBranch.value = result.branch
     const left = reportMove(repo, result)
     await reload()
     return left
+  }
+
+  /** The branch is checked out now. What its row says of it goes too: that was the last one's, until the branches are read. */
+  function showCheckedOut(repo: Repository, branch: string): void {
+    repo.currentBranch = branch
+    repo.sync = null
+    agreeOnSync()
   }
 
   /**
@@ -1030,7 +1050,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         await refreshInFlight
         const { message } = await source.createBranch(repo.id, request)
         newBranchDialogOpen.value = false
-        if (request.checkout) repo.currentBranch = request.name
+        if (request.checkout) showCheckedOut(repo, request.name)
         report.info(message)
       } catch (error) {
         const reason = errorMessage(error)
@@ -1378,10 +1398,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       return
     }
     // The user went to another, or one was added, while the list was read: it is being read already, and reloading it
-    // here would take its place.
-    if (openingRepository()) return
+    // here would take its place. Its branches may have come before the list did.
+    if (openingRepository()) return agreeOnSync()
     const [, , stashesLoaded] = await Promise.all([
-      branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches')),
+      branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches')).then(agreeOnSync),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
       stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes')),
       reloadHistoryKeepingSelection(open.id),

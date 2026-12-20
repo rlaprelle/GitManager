@@ -1,5 +1,5 @@
-import type { Branches, LocalBranch } from '@/types/git'
-import { type Tracking, type Untracked, trackingOf, usualRemoteOf } from './tracking'
+import type { Branches, LocalBranch, Tracking } from '@/types/git'
+import { NO_REMOTE, type Untracked, trackingOf, usualRemoteOf } from './tracking'
 
 // Whether Fetch, Pull and Push can work in a repository, and why not when one can't. The header's
 // buttons say it before they are pressed, and both data sources refuse in the same words, so what a
@@ -23,7 +23,6 @@ const AVAILABLE: ButtonState = { available: true, note: null }
 /** What the buttons are before the branches are known: as usable as they ever were, saying nothing. */
 export const REMOTE_BUTTONS_UNKNOWN: RemoteButtons = { fetch: AVAILABLE, pull: AVAILABLE, push: AVAILABLE }
 
-export const NO_REMOTE = 'This repository has no remote'
 export const NO_BRANCH_CHECKED_OUT = 'No branch is checked out'
 /** A branch that tracks nothing goes to origin, or to the only remote: with several and no origin, there is no telling which. */
 export const NO_USUAL_REMOTE = 'No remote is called origin, so there is nowhere to push it'
