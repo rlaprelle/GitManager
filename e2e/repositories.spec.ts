@@ -236,7 +236,7 @@ test.describe('finding a repository', () => {
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
   const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
   const pane = (page: Page) => sidebar(page).locator('section').first()
-  const showBox = (page: Page) => sidebar(page).getByRole('button', { name: 'Find a repository' }).click()
+  const showBox = (page: Page) => sidebar(page).getByRole('button', { name: 'Find or filter repositories' }).click()
 
   test('Ctrl+K shows the box, typing leaves what matches, and Enter opens the first match among all the rest', async ({ page }) => {
     await expect(rows(page)).toHaveCount(8)
@@ -261,7 +261,7 @@ test.describe('finding a repository', () => {
   })
 
   test('the button shows the box and hides it again, every repository back', async ({ page }) => {
-    const button = sidebar(page).getByRole('button', { name: 'Find a repository' })
+    const button = sidebar(page).getByRole('button', { name: 'Find or filter repositories' })
     await expect(button).toHaveAttribute('aria-expanded', 'false')
     await button.click()
     await expect(box(page)).toBeFocused()
@@ -314,6 +314,194 @@ test.describe('finding a repository', () => {
     await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
     await expect(box(page)).toHaveValue('')
     await expect(rows(page)).toHaveCount(20)
+  })
+})
+
+test.describe('showing only the repositories that need attention', () => {
+  const pane = (page: Page) => sidebar(page).getByRole('region', { name: 'Repositories' })
+  const search = (page: Page) => pane(page).getByRole('button', { name: 'Find or filter repositories' })
+  const box = (page: Page) => pane(page).getByRole('textbox', { name: 'Find a repository' })
+  const filters = (page: Page) => pane(page).getByRole('group', { name: 'Filter repositories' }).getByRole('button')
+  const filter = (page: Page, name: string) => filters(page).and(page.getByRole('button', { name: new RegExp(`^${name}`) }))
+  const rows = (page: Page) => pane(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  const openOne = (page: Page) => header(page).getByTestId('header-repo')
+  const said = (page: Page) => pane(page).getByTestId('find-result')
+
+  test('the search button shows five filters, each with its count, in full words; one is on at a time, and goes when chosen again', async ({ page }) => {
+    await expect(filters(page)).toHaveCount(0)
+    await search(page).click()
+    await expect(box(page)).toBeFocused()
+    const names = [
+      'Anything that needs attention: 4 repositories',
+      'Uncommitted changes: 1 repository',
+      'Commits to push: 3 repositories',
+      'Commits to pull: 1 repository',
+      'Problems: 1 repository',
+    ]
+    await expect(filters(page)).toHaveText(['Any 4', '1', '3', '1', '1'])
+    for (const [index, name] of names.entries()) {
+      await expect(filters(page).nth(index)).toHaveAccessibleName(name)
+      await expect(filters(page).nth(index)).toHaveAttribute('title', name)
+    }
+    const { height } = (await pane(page).boundingBox())!
+
+    await filter(page, 'Commits to push').click()
+    await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
+    await filter(page, 'Problems').click()
+    await expectRows(page, 'support-portal')
+    await expect(filter(page, 'Commits to push')).toHaveAttribute('aria-pressed', 'false')
+    // Branches stays where it is while the rows come and go.
+    expect((await pane(page).boundingBox())!.height).toBe(height)
+    await filter(page, 'Problems').click()
+    await expect(rows(page)).toHaveCount(8)
+    await expect(filters(page)).toHaveCount(5)
+  })
+
+  test('the search button is lit while the box is open, and only then', async ({ page }) => {
+    const background = () => search(page).evaluate((button) => getComputedStyle(button).backgroundColor)
+    const lit = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('div'))
+      probe.style.backgroundColor = 'var(--color-gm-hover)'
+      const colour = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      return colour
+    })
+    expect(await background()).toBe('rgba(0, 0, 0, 0)')
+    // With the keys, so that the mouse over the button isn't what lights it.
+    await page.keyboard.press('Control+k')
+    await expect(box(page)).toBeFocused()
+    expect(await background()).toBe(lit)
+    await page.keyboard.press('Escape')
+    expect(await background()).toBe('rgba(0, 0, 0, 0)')
+  })
+
+  test('the focus ring shows on a filter that is on, which has the ring’s usual colour for its own', async ({ page }) => {
+    await page.keyboard.press('Control+k')
+    await page.keyboard.press('Tab')
+    const any = filter(page, 'Anything')
+    await expect(any).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(any).toHaveAttribute('aria-pressed', 'true')
+    const ring = await any.evaluate((button) => {
+      const { outlineStyle, outlineWidth, outlineOffset, outlineColor, backgroundColor } = getComputedStyle(button)
+      /** The contrast of two colours, as WCAG reckons it. */
+      const light = (colour: string) => {
+        const [red, green, blue] = colour.match(/[\d.]+/g)!.map((part) => {
+          const value = Number(part) / 255
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * red! + 0.7152 * green! + 0.0722 * blue! + 0.05
+      }
+      const [dark, bright] = [light(outlineColor), light(backgroundColor)].sort((a, b) => a - b)
+      return { style: outlineStyle, width: parseFloat(outlineWidth), offset: parseFloat(outlineOffset), contrast: bright! / dark! }
+    })
+    expect(ring.style).toBe('solid')
+    expect(ring.width).toBe(2)
+    expect(ring.contrast).toBeGreaterThan(3)
+    // Inside the button, so that no neighbour covers it, with some of the button's colour around it to show against.
+    expect(ring.offset).toBeLessThan(-ring.width)
+
+    const { width } = (await any.boundingBox())!
+    await page.keyboard.press('Tab')
+    expect((await any.boundingBox())!.width).toBe(width)
+  })
+
+  test('a filter stays on while repositories are opened, and the one worked in keeps its row until another is', async ({ page }) => {
+    await search(page).click()
+    await filter(page, 'Commits to push').click()
+    await header(page).getByRole('button', { name: 'Push', exact: true }).click()
+    await expect(status(page)).toHaveText('Pushed 2 commits to origin/feature/stock-reservations')
+    await expect(filter(page, 'Commits to push')).toHaveText('2')
+    await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
+    await page.keyboard.press('F5')
+    await expect(status(page)).toHaveText('Refreshed inventory-service')
+    await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
+
+    // The keys go on from the row that then goes.
+    await row(page, 'inventory-service').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(openOne(page)).toHaveText('storefront-web')
+    await expectRows(page, 'storefront-web', 'warehouse-sync')
+    await expect(row(page, 'storefront-web')).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(openOne(page)).toHaveText('warehouse-sync')
+    await expect(row(page, 'warehouse-sync')).toBeFocused()
+  })
+
+  test('the list says so when a filter’s last match goes, beside the row of the repository it went in', async ({ page }) => {
+    await row(page, 'support-portal').click()
+    await search(page).click()
+    await filter(page, 'Problems').click()
+    await expectRows(page, 'support-portal')
+    await expect(said(page)).toHaveText('')
+    // Its remote branch was deleted: a push makes it again.
+    await header(page).getByRole('button', { name: 'Push', exact: true }).click()
+    await expect(filter(page, 'Problems')).toHaveAccessibleName('Problems: no repositories')
+    await expect(said(page)).toHaveText('No repositories with a problem')
+    await expectRows(page, 'support-portal')
+    await box(page).fill('pricing')
+    await expect(said(page)).toHaveText('No repositories with a problem match “pricing”')
+    await expect(rows(page)).toHaveCount(0)
+  })
+
+  test('Enter opens the first match and clears the text, keeping the box and the filter', async ({ page }) => {
+    await page.keyboard.press('Control+k')
+    await filter(page, 'Commits to push').click()
+    await page.keyboard.press('Control+k')
+    await page.keyboard.type('ware')
+    await expectRows(page, 'warehouse-sync')
+    await page.keyboard.press('Enter')
+    await expect(openOne(page)).toHaveText('warehouse-sync')
+    await expect(box(page)).toHaveValue('')
+    await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
+    await expect(row(page, 'warehouse-sync')).toBeFocused()
+    // With nothing typed, the filter's first.
+    await page.keyboard.press('Control+k')
+    await page.keyboard.press('Enter')
+    await expect(openOne(page)).toHaveText('inventory-service')
+    await expect(filter(page, 'Commits to push')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('the keyboard reaches the filters from the box, and Esc takes away the text, the filter and the box in turn', async ({ page }) => {
+    await page.keyboard.press('Control+k')
+    await page.keyboard.press('Tab')
+    await expect(filter(page, 'Anything')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Space')
+    await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
+    await page.keyboard.press('Control+k')
+    await page.keyboard.type('front')
+    await expectRows(page, 'storefront-web')
+    await page.keyboard.press('Escape')
+    await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
+    await page.keyboard.press('Escape')
+    await expect(rows(page)).toHaveCount(8)
+    await expect(box(page)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(box(page)).toHaveCount(0)
+    await expect(filters(page)).toHaveCount(0)
+    await expect(row(page, 'inventory-service')).toBeFocused()
+  })
+
+  test('hiding the box, and adding repositories, take the filter off', async ({ page }) => {
+    await search(page).click()
+    await filter(page, 'Problems').click()
+    await expect(rows(page)).toHaveCount(1)
+    await search(page).click()
+    await expect(rows(page)).toHaveCount(8)
+    await search(page).click()
+    await expect(filter(page, 'Problems')).toHaveAttribute('aria-pressed', 'false')
+
+    await filter(page, 'Problems').click()
+    await pane(page).getByRole('button', { name: 'Add repository' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add repositories' })
+    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
+    await expect(rows(page)).toHaveCount(20)
+    await expect(filter(page, 'Problems')).toHaveAttribute('aria-pressed', 'false')
   })
 })
 

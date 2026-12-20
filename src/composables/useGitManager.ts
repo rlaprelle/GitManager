@@ -30,8 +30,7 @@ import { errorMessage } from '@/lib/errorMessage'
 import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } from '@/lib/largeDiff'
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
-import { isFinding } from '@/lib/find'
-import { arrange, lastOpenedId, matching, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
+import { lastOpenedId, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
 import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, syncOf, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
@@ -48,6 +47,7 @@ import { useConflictResolver } from './conflictResolver'
 import { useMergeFlow } from './mergeFlow'
 import { useParentFlow } from './parentFlow'
 import { type ReportOptions, useReporter } from './reporter'
+import { useRepositoryFinder } from './repositoryFinder'
 import { type RepositoryListMemory, repositoryListMemory } from './repositoryListMemory'
 import { type RowChoice, useStagingFlow } from './stagingFlow'
 import { useStashFlow } from './stashFlow'
@@ -234,16 +234,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     () => repositories.value.find((r) => r.id === selectedRepoId.value),
   )
 
-  /** The repositories in the order the list shows them. */
-  const shownRepositories = computed(() => arrange(repositories.value, listMemory.record.value))
-  /** What the user typed to find a repository; kept through a refresh, and cleared when one is added. */
-  const findText = ref('')
-  /** Those of them the text finds, where a pin lifts nothing; all of them when there is none. */
-  const foundRepositories = computed(() =>
-    isFinding(findText.value)
-      ? matching(arrange(repositories.value, { ...listMemory.record.value, pinned: [] }), findText.value)
-      : shownRepositories.value,
-  )
+  /** What the repository list shows, and what narrows it: the text typed and the filter. */
+  const finder = useRepositoryFinder({ repositories, open: repository, record: listMemory.record })
+  const { shownRepositories } = finder
 
   const branches = computed(() => branchesLoad.value.value)
   /** What the user typed to find a branch; cleared when another repository opens, whose branches it wasn't about. */
@@ -1347,7 +1340,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     repositories.value.push(added)
     listChanges++
     // So that it can be seen.
-    findText.value = ''
+    finder.showEverything()
   }
 
   /** Takes a repository off the list; if it was open, opens another. */
@@ -1902,8 +1895,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     addTickedRepositories: adding.addTicked,
     closeFolderSearch: adding.closeFolderSearch,
     shownRepositories,
-    foundRepositories,
-    findText,
+    foundRepositories: finder.foundRepositories,
+    findText: finder.findText,
+    repositoryFilter: finder.repositoryFilter,
+    filterCounts: finder.filterCounts,
     branchFindText,
     repositoryView: computed(() => listMemory.record.value.view),
     repositoryOrder: computed(() => listMemory.record.value.order),

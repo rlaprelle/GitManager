@@ -152,6 +152,8 @@ const {
   setRepositoryView,
   foundRepositories,
   findText,
+  repositoryFilter,
+  filterCounts,
   branchFindText,
   repositoryOrder,
   setRepositoryOrder,
@@ -346,13 +348,14 @@ const rootStyle = computed(() => ({ ...accentStyle.value, ...paneVars.value }))
  * own flex sizing (!). min() keeps a size remembered from a bigger window from crowding out the neighbour:
  * the subtracted px are PANE_LIMITS' reserves.
  *
- * Stashes has a minimum of 120px, and Repositories and Branches, with their find boxes, one of 156px (each list's own
- * classes say so too). Stashes keeps room for the other two, and never has its height from theirs, so moving the boundary above Branches leaves
- * it alone. Where all three still can't have what they were given, Repositories gives way.
+ * Stashes has a minimum of 120px, Branches, with its find box, one of 156px, and Repositories, with its find box and
+ * filters, one of 188px (each list's own classes say so too). Stashes keeps room for the other two, and never has its
+ * height from theirs, so moving the boundary above Branches leaves it alone. Where all three still can't have what
+ * they were given, Repositories gives way.
  */
 const sizedSidebar = 'min-[860px]:flex-[0_0_min(var(--gm-sidebar-size),calc(100%_-_720px))]!'
 const sizedRepositories = 'min-[860px]:flex-[0_1_var(--gm-repositories-size)]! min-[860px]:max-h-none!'
-const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_312px))]! min-[860px]:max-h-none!'
+const sizedStashes = 'min-[860px]:flex-[0_0_min(var(--gm-stashes-size),calc(100%_-_344px))]! min-[860px]:max-h-none!'
 const sizedDiff = 'min-[860px]:flex-[0_0_min(var(--gm-diff-size),calc(100%_-_220px))]!'
 
 // Changes made outside the app (a commit, a branch switch, an edited file) show up when the
@@ -468,12 +471,15 @@ onUnmounted(() => {
             :order="repositoryOrder"
             :pinned="pinnedRepositories"
             :find-text="findText"
+            :filter="repositoryFilter"
+            :filter-counts="filterCounts"
             @select="selectRepository"
             @move="moveToRepository"
             @add="addRepository"
             @clone="openCloneDialog"
             @remove="removeRepository"
             @find="findText = $event"
+            @filter="repositoryFilter = $event"
             @view="setRepositoryView"
             @order="setRepositoryOrder"
             @toggle-pin="togglePinnedRepository"

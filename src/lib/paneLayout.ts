@@ -20,8 +20,8 @@ const STASHES_MIN = 120
 /** Of Branches: its heading, the box to find one, Local and one whole branch, a second line included. */
 const BRANCHES_MIN = 156
 
-/** And of Repositories: its heading, the box to find one and one whole detailed row. */
-const REPOSITORIES_MIN = 156
+/** And of Repositories: its heading, the box to find one, the filters and one whole detailed row. */
+const REPOSITORIES_MIN = 188
 
 /**
  * Each pane's smallest size, and the space its neighbour keeps however far the divider moves (px).

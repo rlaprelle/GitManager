@@ -78,8 +78,8 @@ describe('parsePaneSizes', () => {
   })
 
   it('round-trips through serializePaneSizes, which leaves out unsized panes', () => {
-    const sizes = { ...NO_PANE_SIZES, repositories: 160, stashes: 180, fileList: 260 }
-    expect(serializePaneSizes(sizes)).toBe('{"repositories":160,"stashes":180,"fileList":260}')
+    const sizes = { ...NO_PANE_SIZES, repositories: 200, stashes: 180, fileList: 260 }
+    expect(serializePaneSizes(sizes)).toBe('{"repositories":200,"stashes":180,"fileList":260}')
     expect(parsePaneSizes(serializePaneSizes(sizes))).toEqual(sizes)
   })
 })

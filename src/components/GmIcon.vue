@@ -19,6 +19,8 @@ export type IconName =
   | 'merge'
   | 'arrow-right'
   | 'arrow-left'
+  | 'arrow-up'
+  | 'arrow-down'
   | 'check'
   | 'info'
   | 'copy'
@@ -133,6 +135,14 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
     <template v-else-if="name === 'arrow-left'">
       <path d="M19 12H5" />
       <path d="M11 6l-6 6 6 6" />
+    </template>
+    <template v-else-if="name === 'arrow-up'">
+      <path d="M12 20V5" />
+      <path d="M6 11l6-6 6 6" />
+    </template>
+    <template v-else-if="name === 'arrow-down'">
+      <path d="M12 4v15" />
+      <path d="M6 13l6 6 6-6" />
     </template>
     <template v-else-if="name === 'check'">
       <path d="M5 12.5l4.5 4.5L19 7.5" />

@@ -90,6 +90,9 @@ function clear(event?: Event): void {
       <kbd v-else aria-hidden="true" class="flex-none font-sans text-[11px]">{{ hint }}</kbd>
     </div>
 
+    <!-- What else narrows the list, under the box and over what is said of the two together. -->
+    <slot />
+
     <!-- Always in the page while the box is, so that a screen reader hears it change. -->
     <p role="status" data-testid="find-result" class="m-0 flex-none px-4 text-[12px] text-gm-muted [overflow-wrap:anywhere]" :class="noMatch && 'pb-2'">
       {{ noMatch }}

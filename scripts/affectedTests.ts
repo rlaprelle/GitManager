@@ -23,6 +23,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'electron/main/git/gitVersion.ts': ['app'],
 
   'src/components/RepositoryList.vue': ['repositories'],
+  'src/components/RepositoryFilters.vue': ['repositories'],
   'src/components/RepositoryListMenu.vue': ['repositories'],
   'src/components/RepositoryRow.vue': ['repositories'],
   'src/components/NoRepositories.vue': ['repositories'],
@@ -35,6 +36,8 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/lib/find.ts': ['repositories', 'branches'],
   'src/components/FindBox.vue': ['repositories', 'branches'],
   'src/composables/useFindBox.ts': ['repositories', 'branches'],
+  'src/lib/repositoryFilter.ts': ['repositories'],
+  'src/composables/repositoryFinder.ts': ['repositories'],
   'src/composables/repositoryListMemory.ts': ['repositories'],
   'electron/main/git/cloneInto.ts': ['repositories'],
   'electron/main/git/parts/GitRepositories.ts': ['repositories'],
