@@ -12,6 +12,8 @@ import {
 import { IpcChannel } from '../electron/shared/channels'
 import {
   answerSlowly,
+  app,
+  branchRow,
   fixtures,
   launch,
   pressEscapeRepeatedly,
@@ -42,6 +44,8 @@ test.describe('merging a real repository', () => {
     await expect(window.getByRole('option', { name: /Sessions last 30 minutes/ })).toBeVisible()
   })
 
+  const historyRows = () => window.getByRole('listbox', { name: 'Commits' }).getByRole('option')
+
   async function pickBranch(branch: string) {
     await window.getByRole('banner').getByRole('button', { name: 'Merge…' }).click()
     await mergeDialog().getByLabel('Branch to merge').selectOption(branch)
@@ -63,6 +67,44 @@ test.describe('merging a real repository', () => {
     expect(await onDisk('tools/tax.ts')).toBe('export const tax = 2\n')
     expect(await git('status', '--porcelain=v1')).toBe('')
   })
+
+  test('a merge commit heads the history at once, though the repository list takes long to read', async () => {
+    const selected = historyRows().filter({ hasText: 'Sessions last 30 minutes' })
+    await selected.click()
+    await listRepositoriesSlowly()
+    await pickBranch('feature/apart')
+    await mergeDialog().getByRole('button', { name: 'Merge', exact: true }).click()
+    await expect(status()).toHaveText('Merged feature/apart into main (1 commit)')
+
+    const merge = historyRows().first()
+    await expect(merge).toContainText("Merge branch 'feature/apart'")
+    await expect(merge).toContainText((await git('rev-parse', 'main')).slice(0, 7))
+    await expect(merge.getByTestId('commit-description')).toContainText('main')
+    await expect(merge).toBeInViewport()
+    await expect(branchRow('main')).toHaveAccessibleDescription((await git('rev-parse', 'main')).slice(0, 7))
+    // The commit the user was on is still the one selected.
+    await expect(selected).toHaveAttribute('aria-selected', 'true')
+    // All of it while the list was still being read.
+    await expect.poll(listReadings).toEqual({ begun: 1, ended: 0 })
+  })
+
+  /** From now on the app waits far longer for the repository list than these tests do: there are many on it, say. */
+  async function listRepositoriesSlowly() {
+    await app!.evaluate(({ ipcMain }, channel) => {
+      const readings = { begun: 0, ended: 0 }
+      Object.assign(globalThis, { listReadings: readings })
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, async () => {
+        readings.begun++
+        await new Promise((resolve) => setTimeout(resolve, 60_000))
+        readings.ended++
+        return { ok: true, value: [] }
+      })
+    }, IpcChannel.ListRepositories)
+  }
+
+  const listReadings = () =>
+    app!.evaluate(() => (globalThis as unknown as { listReadings: { begun: number; ended: number } }).listReadings)
 
   test('resolving a conflict leaves every file alone until Complete merge', async () => {
     const head = await git('rev-parse', 'HEAD')
@@ -121,6 +163,10 @@ test.describe('merging a real repository', () => {
     await expect(status()).toHaveText('Moved main forward to feature/ahead (1 commit)')
     expect(await git('rev-parse', 'main')).toBe(await git('rev-parse', 'feature/ahead'))
     expect(await onDisk('ahead.txt')).toBe('ahead\n')
+    // No new commit: the history shows main on the other branch's, which it already had.
+    const ahead = historyRows().filter({ hasText: 'Get ahead' })
+    await expect(ahead.getByTestId('commit-description')).toHaveText(/main.*feature\/ahead|feature\/ahead.*main/)
+    await expect(historyRows().filter({ hasText: 'Merge branch' })).toHaveCount(0)
   })
 
   test('uncommitted changes in a file the merge touches stop it before it starts', async () => {
