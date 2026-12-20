@@ -575,7 +575,7 @@ export class MockGitDataSource implements GitDataSource {
     })
     repo.workingTree = left
     local.tipHash = hash
-    if (local.upstream && !local.upstream.gone) local.ahead += 1
+    countAhead(local, 1)
     moveLabel(repo, local.name, hash)
     return { message: committedMessage(hash, local.name, request.message) }
   }
@@ -882,7 +882,7 @@ export class MockGitDataSource implements GitDataSource {
       files: resolutions.map(({ path }) => ({ path, status: 'M', hunks: [] })),
     })
     local.tipHash = hash
-    local.ahead += preview.commits + 1
+    countAhead(local, preview.commits + 1)
     moveLabel(repo, preview.into, hash)
     return { message: mergedMessage(preview.branch, preview.into, preview.commits) }
   }
@@ -1092,6 +1092,11 @@ function moveRemoteBranch(repo: SampleRepository, name: string, tipHash: string)
   if (onRemote) onRemote.tipHash = tipHash
   else repo.remoteBranches.push({ name, tipHash })
   return onRemote === undefined
+}
+
+/** Counts commits the branch has just been given, when it has an upstream to be ahead of. */
+function countAhead(local: LocalBranch, commits: number): void {
+  if (local.upstream && !local.upstream.gone) local.ahead += commits
 }
 
 /** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */

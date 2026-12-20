@@ -74,6 +74,12 @@ describeGitDataSourceContract('MockGitDataSource', {
           { path: 'scripts/reorder.sql', goesTo: null },
         ],
       }),
+      deleteUpstreamOf: async (name) => {
+        await source.push('inventory', name)
+        const branch = { kind: 'remote', name: `origin/${name}` } as const
+        const { tipHash } = await source.previewDelete('inventory', branch)
+        await source.deleteBranch('inventory', { branch, tipHash })
+      },
     }
   },
   // storefront-web has one uncommitted change of each kind, some staged, on develop.

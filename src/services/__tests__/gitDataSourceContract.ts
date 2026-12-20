@@ -120,6 +120,8 @@ export interface MergeSubject {
    * checked-out branch moved and another in a folder it split up.
    */
   movedFolders(): Promise<{ branch: string; places: UnsurePlace[] }>
+  /** Has the checked-out branch track one that is then deleted, so that its upstream is gone. */
+  deleteUpstreamOf(branch: string): Promise<void>
 }
 
 /**
@@ -913,6 +915,21 @@ function describeMergingRules(name: string, createMergeSubject: () => Promise<Me
       expect(preview).toMatchObject({ outcome: 'merge-commit', conflicts: [] })
       await source.merge(repoId, preview, [])
       expect(await tipOf(subject, preview.into)).not.toBe(preview.ours)
+    })
+
+    it('counts no commits ahead for a branch that tracks nothing, or whose upstream was deleted', async () => {
+      const subject = await createMergeSubject()
+      const { source, repoId, clean } = subject
+      const start = { kind: 'local', name: await checkedOut(subject) } as const
+      const mergedInto = async (name: string) => {
+        await source.merge(repoId, await source.previewMerge(repoId, clean), [])
+        return (await source.getBranches(repoId)).local.find((branch) => branch.name === name)
+      }
+      await source.createBranch(repoId, { name: 'tracks-nothing', start, checkout: true })
+      expect(await mergedInto('tracks-nothing')).toMatchObject({ upstream: null, ahead: 0, behind: 0 })
+      await source.createBranch(repoId, { name: 'upstream-deleted', start, checkout: true })
+      await subject.deleteUpstreamOf('upstream-deleted')
+      expect(await mergedInto('upstream-deleted')).toMatchObject({ upstream: { gone: true }, ahead: 0, behind: 0 })
     })
 
     it('says where files whose folder was moved will go, and merges them', async () => {

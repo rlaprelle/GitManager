@@ -146,6 +146,25 @@ describe('GitCliDataSource saying in the list how the checked-out branch stands 
     expect(await syncIn(source)).toEqual({ tracking: { kind: 'other', upstream: 'main' }, ahead: 1, behind: 0 })
   })
 
+  it('follows a local branch in a repository with no remote, and says so once that branch is deleted', async () => {
+    const folder = await createScratchRepository(fixtures, 'sync-local-upstream')
+    const source = sourceFor({ id: 'repo', path: folder })
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', 'base')
+    await gitInFixture(fixtures, folder, 'switch', '--quiet', '--track', '-c', 'topic', 'base')
+    await commitInFixture(fixtures, folder, 'topic.txt', 'topic\n', 'Start the topic')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'other', upstream: 'base' }, ahead: 1, behind: 0 })
+    await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'base')
+    expect(await syncIn(source)).toEqual({ tracking: { kind: 'deleted', upstream: 'base', onRemote: false }, ahead: 0, behind: 0 })
+  })
+
+  it('counts no stashes in the old name of a renamed file', async () => {
+    const folder = await createScratchRepository(fixtures, 'sync-header-names')
+    await commitInFixture(fixtures, folder, '# stash 3', 'text\n', 'Add a file named like a header')
+    await gitInFixture(fixtures, folder, 'mv', '# stash 3', 'moved.txt')
+    const [listed] = await sourceFor({ id: 'repo', path: folder }).listRepositories()
+    expect(listed).toMatchObject({ stashCount: 0, changedFileCount: 1, problem: null })
+  })
+
   it('finds no usual remote among several when none is called origin', async () => {
     const { source, folder, name } = await checkoutRepository()
     await gitInFixture(fixtures, folder, 'remote', 'rename', 'origin', 'team')

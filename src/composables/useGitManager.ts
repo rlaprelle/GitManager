@@ -440,7 +440,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     resetCommitView(0, hasUncommitted.value)
     const readingUncommitted = uncommittedSelected.value ? openUncommitted(restMs) : clearCommitAreas()
     const [, historyLoaded, , stashesLoaded] = await Promise.all([
-      start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches')).then(agreeOnSync),
+      agreeingOnSync(start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches'))),
       start(historyLoad, restMs, readHistory, reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
       start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes')),
@@ -448,7 +448,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (stashesLoaded) agreeOnStashCount(repo.id, stashes.value.length)
     if (!historyLoaded) return readingUncommitted
     // A branch picked while the history was loading had no commits to jump to yet: jump now.
-    if (selectedBranch.value !== repo.currentBranch) resetCommitView(tipIndexOf(selectedBranch.value))
+    // (The list's entry, not the one opened: a checkout made meanwhile picked none.)
+    if (selectedBranch.value !== repository.value?.currentBranch) resetCommitView(tipIndexOf(selectedBranch.value))
     // Still on the uncommitted changes, they are being read. Otherwise a commit is selected: a branch was picked
     // meanwhile, or the changes had gone before the history came, with no newest commit to open yet.
     const opening = uncommittedSelected.value ? readingUncommitted : openSelection()
@@ -562,6 +563,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     if (!open || !branchesKnown.value) return
     const sync = syncOf(open.currentBranch, branches.value)
     repositories.value = repositories.value.map((listed) => (listed.id === open.id ? { ...listed, sync } : listed))
+  }
+
+  /**
+   * Has the row agree with a reading of the branches as it arrives. Not with one that failed or that another took the
+   * place of: the branches may be empty then, waiting to be read again.
+   */
+  async function agreeingOnSync(reading: Promise<boolean>): Promise<boolean> {
+    const loaded = await reading
+    if (loaded) agreeOnSync()
+    return loaded
   }
 
   async function openFile(restMs = AT_ONCE): Promise<void> {
@@ -965,17 +976,19 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       report.info(`Uncommitted changes are in the way of switching to ${destination}`)
       return undefined
     }
-    showCheckedOut(repo, result.branch)
+    showCheckedOut(repo.id, result.branch)
     selectedBranch.value = result.branch
     const left = reportMove(repo, result)
     await reload()
     return left
   }
 
-  /** The branch is checked out now. What its row says of it goes too: that was the last one's, until the branches are read. */
-  function showCheckedOut(repo: Repository, branch: string): void {
-    repo.currentBranch = branch
-    repo.sync = null
+  /**
+   * The branch is checked out now. What its row says of it goes too: that was the last one's, until the branches are read.
+   * By id: a refresh the operation waited for has put other objects in the list than the one the operation was given.
+   */
+  function showCheckedOut(repoId: string, branch: string): void {
+    repositories.value = repositories.value.map((listed) => (listed.id === repoId ? { ...listed, currentBranch: branch, sync: null } : listed))
     agreeOnSync()
   }
 
@@ -1050,7 +1063,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
         await refreshInFlight
         const { message } = await source.createBranch(repo.id, request)
         newBranchDialogOpen.value = false
-        if (request.checkout) showCheckedOut(repo, request.name)
+        if (request.checkout) showCheckedOut(repo.id, request.name)
         report.info(message)
       } catch (error) {
         const reason = errorMessage(error)
@@ -1401,7 +1414,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     // here would take its place. Its branches may have come before the list did.
     if (openingRepository()) return agreeOnSync()
     const [, , stashesLoaded] = await Promise.all([
-      branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches')).then(agreeOnSync),
+      agreeingOnSync(branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches'))),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
       stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes')),
       reloadHistoryKeepingSelection(open.id),

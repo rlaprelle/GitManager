@@ -31,8 +31,10 @@ async function loadedManager(source?: GitDataSource) {
   return gm
 }
 
+type Manager = Awaited<ReturnType<typeof loadedManager>>
+
 describe('useGitManager', () => {
-  let gm: Awaited<ReturnType<typeof loadedManager>>
+  let gm: Manager
 
   beforeEach(async () => {
     gm = await loadedManager()
@@ -1275,6 +1277,71 @@ describe('useGitManager', () => {
       await held.callsTo('getHistory')[0]!.release()
       await Promise.all([refreshing, opening])
       expect(ahead()).toBe(6)
+    })
+
+    it.each([
+      ['a checkout', 'main', (gm: Manager) => gm.checkoutBranch('main'), { tracking: { kind: 'usual', upstream: 'origin/main' } }],
+      ['a branch created', 'topic', (gm: Manager) => gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true }), null],
+    ] as const)('shows the branch at once after %s that waited for a refresh, and still when nothing can be read again', async (_, branch, switchTo, sync) => {
+      const held = heldSource()
+      const switching = await loadedManager(held.source)
+      held.hold('listRepositories')
+      const refreshing = switching.refresh()
+      const switched = switchTo(switching)
+      // The refresh puts a new list in place of the one the operation began with.
+      await held.callsTo('listRepositories')[0]!.release()
+      await refreshing
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(2))
+      const expectShown = () => {
+        expect(switching.currentBranch.value).toBe(branch)
+        const row = switching.repositories.value.find((repo) => repo.id === 'inventory')!
+        expect(row.currentBranch).toBe(branch)
+        if (sync) expect(row.sync).toMatchObject(sync)
+        else expect(row.sync).toBeNull()
+      }
+      expectShown()
+      await held.callsTo('listRepositories')[1]!.fail(new Error('locked'))
+      await switched
+      expectShown()
+    })
+
+    it('takes a checkout made while a repository opens for no branch picked, so the Uncommitted changes row stays', async () => {
+      const held = heldSource()
+      const opening = await loadedManager(held.source)
+      held.hold('getHistory')
+      const opened = opening.selectRepository('storefront')
+      await settle()
+      const switched = opening.checkoutBranch('main')
+      await settle()
+      held.letThrough('getHistory')
+      for (const call of held.callsTo('getHistory')) await call.release()
+      await Promise.all([opened, switched])
+      expect(opening.currentBranch.value).toBe('main')
+      expect(opening.uncommittedSelected.value).toBe(true)
+    })
+
+    it('says nothing on a row from a reading of the branches that another has taken the place of', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      const row = (id: string) => gm.repositories.value.find((repo) => repo.id === id)!.sync
+      const listed = { storefront: row('storefront'), pricing: row('pricing') }
+      held.hold('getBranches')
+      const left = gm.selectRepository('storefront')
+      const opened = gm.selectRepository('pricing')
+      await settle()
+      const [ofTheOneLeft, ofTheOneOpened] = held.callsTo('getBranches')
+      await ofTheOneOpened!.fail(new Error('locked'))
+      await opened
+      // Read again, its branches are neither known nor being loaded for the first time.
+      const refreshing = gm.refresh()
+      await settle()
+      expect(held.callsTo('getBranches')).toHaveLength(3)
+      await ofTheOneLeft!.release()
+      await left
+      expect({ storefront: row('storefront'), pricing: row('pricing') }).toEqual(listed)
+      await held.callsTo('getBranches')[2]!.release()
+      await refreshing
+      expect(row('pricing')).toEqual(listed.pricing)
     })
 
     it('says nothing of a branch just checked out until it is known, rather than what the last one’s row said', async () => {

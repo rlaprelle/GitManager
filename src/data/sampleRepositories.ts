@@ -487,7 +487,7 @@ const dotfiles: SampleRepository = {
   path: 'C:\\dev\\dotfiles',
   currentBranch: 'main',
   workingTree: [],
-  lastFetch: minutesAgo(12),
+  lastFetch: null,
   withoutRemote: true,
   localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '6d2a0f8', upstream: null }],
   remoteBranches: [],
