@@ -1352,8 +1352,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * reloads, and the selected commit stays selected if it still exists. `announce` reports it
    * in the status bar (an explicit refresh); otherwise it's silent (the window regaining focus).
    * Skipped while an operation runs, since it reloads what it changed itself (one asked for during that reload,
-   * which may have read too early for it, waits for the operation to end instead), and while a repository opens, since its reload would replace the opening one and lose a branch picked meanwhile;
-   * one that begins to open while the list is read is left to itself too.
+   * which may have read too early for it, waits for the operation to end instead), and while a repository
+   * opens, since its reload would replace the opening one and lose a branch picked meanwhile; one that begins
+   * to open while the list is read is left to itself too.
    */
   async function refresh(options: RefreshOptions = {}): Promise<void> {
     if (reloading) refreshAfterReload = options
