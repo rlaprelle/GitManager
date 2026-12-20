@@ -6,6 +6,7 @@ import { STASH_MOVED_SINCE } from '../../../../src/lib/stash'
 import type { StashRef } from '../../../../src/types/git'
 import { applyStashEntry, createStash, previewStash, readStashCount, readStashes, stashConflicts } from '../stash'
 import { readWorkingTree } from '../workingTree'
+import { anyCapitalsDisk } from './anyCapitalsDisk'
 import { commitInFixture, createScratchRepository, gitInFixture } from './fixtures'
 import { fixtures, useRealGit, onThisComputer } from './realGit'
 
@@ -268,26 +269,25 @@ describe('files a stash adds', () => {
     expect(await read(folder, 'settings.txt')).toBe('mine, ignored\n')
   })
 
-  // Elsewhere the two names are two files, and neither is in the other's way.
-  it.skipIf(process.platform !== 'win32')('never overwrite one whose name differs only in capitals, where that is the same file', async () => {
+  it('never overwrite one whose name differs only in capitals, where the disk takes the two for one', async () => {
     const folder = await scratch()
     await put(folder, 'Settings.txt', 'stashed\n')
     await git(folder, 'add', 'Settings.txt')
     const ref = await stashAll(folder)
     await commitInFixture(fixtures, folder, '.gitignore', 'settings.txt\n', 'Ignore settings')
     await put(folder, 'settings.txt', 'mine, ignored\n')
-    await expect(applyStashEntry(onThisComputer(folder), ref, true)).rejects.toThrow('untracked file Settings.txt would be overwritten')
+    await expect(applyStashEntry(anyCapitalsDisk(folder), ref, true)).rejects.toThrow('untracked file Settings.txt would be overwritten')
     expect(await read(folder, 'settings.txt')).toBe('mine, ignored\n')
     expect(await readStashCount(onThisComputer(folder))).toBe(1)
   })
 
-  it.skipIf(process.platform !== 'win32')('never overwrite changes to the file whose capitals are all the stash changed', async () => {
+  it('never overwrite changes to the file whose capitals are all the stash changed', async () => {
     const folder = await scratch()
     await commitInFixture(fixtures, folder, 'notes.txt', 'line 1\n', 'Add notes')
     await git(folder, 'mv', 'notes.txt', 'Notes.txt')
     const ref = await stashAll(folder)
     await put(folder, 'notes.txt', 'mine, not staged\n')
-    await expect(applyStashEntry(onThisComputer(folder), ref, true)).rejects.toThrow('your changes to notes.txt would be overwritten')
+    await expect(applyStashEntry(anyCapitalsDisk(folder), ref, true)).rejects.toThrow('your changes to notes.txt would be overwritten')
     expect(await read(folder, 'notes.txt')).toBe('mine, not staged\n')
   })
 
@@ -299,8 +299,8 @@ describe('files a stash adds', () => {
     await git(folder, 'mv', 'docs', 'elsewhere')
     await git(folder, 'mv', 'elsewhere', 'Docs')
     const ref = await stashAll(folder)
-    expect((await previewStash(onThisComputer(folder), ref)).blockedBy).toEqual(NOTHING)
-    await applyStashEntry(onThisComputer(folder), ref, true)
+    expect((await previewStash(anyCapitalsDisk(folder), ref)).blockedBy).toEqual(NOTHING)
+    await applyStashEntry(anyCapitalsDisk(folder), ref, true)
     expect(await git(folder, 'ls-files')).toContain('Docs/notes.txt')
   })
 
@@ -309,7 +309,7 @@ describe('files a stash adds', () => {
     await commitInFixture(fixtures, folder, 'notes.txt', 'line 1\n', 'Add notes')
     await git(folder, 'mv', 'notes.txt', 'Notes.txt')
     const ref = await stashAll(folder)
-    await applyStashEntry(onThisComputer(folder), ref, true)
+    await applyStashEntry(anyCapitalsDisk(folder), ref, true)
     expect(await git(folder, 'ls-files')).toContain('Notes.txt')
   })
 })

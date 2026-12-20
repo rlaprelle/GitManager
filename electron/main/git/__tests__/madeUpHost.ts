@@ -47,13 +47,13 @@ function swapRoot(path: string, from: string, to: string): string {
 }
 
 /** Whether `path` is `folder` or inside it, however git wrote its slashes. */
-function isUnder(path: string, folder: string): boolean {
+export function isUnder(path: string, folder: string): boolean {
   const native = path.replaceAll('/', sep)
   return native === folder || native.toLowerCase().startsWith(`${folder}${sep}`.toLowerCase())
 }
 
-/** Node's file functions, each given the real path of the app path it is asked about. */
-function filesThrough(real: (path: string) => string): HostFiles {
+/** Node's file functions, each given the real path of the path it is asked about. */
+export function filesThrough(real: (path: string) => string): HostFiles {
   return {
     readFile: (path) => NODE_FILES.readFile(real(path)),
     readText: (path) => NODE_FILES.readText(real(path)),
