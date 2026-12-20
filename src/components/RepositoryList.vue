@@ -190,7 +190,7 @@ const LINE_ABOVE =
   "mt-3 before:absolute before:inset-x-2.5 before:-top-[6px] before:h-px before:bg-gm-line-strong before:content-['']"
 
 const headerButton =
-  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover'
+  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 text-gm-soft hover:bg-gm-hover'
 </script>
 
 <template>
@@ -211,7 +211,7 @@ const headerButton =
           aria-keyshortcuts="Control+K"
           :aria-expanded="findShown"
           title="Find or filter repositories (Ctrl+K)"
-          :class="[headerButton, findShown && 'bg-gm-hover']"
+          :class="[headerButton, findShown ? 'bg-gm-hover' : 'bg-transparent']"
           @click="toggleFind"
         >
           <GmIcon name="find" />
@@ -222,12 +222,12 @@ const headerButton =
           type="button"
           aria-label="Clone repository"
           title="Clone a repository"
-          :class="headerButton"
+          :class="[headerButton, 'bg-transparent']"
           @click="$emit('clone')"
         >
           <GmIcon name="clone" />
         </button>
-        <button type="button" aria-label="Add repository" title="Add a repository, or a folder of them" :class="headerButton" @click="$emit('add')">
+        <button type="button" aria-label="Add repository" title="Add a repository, or a folder of them" :class="[headerButton, 'bg-transparent']" @click="$emit('add')">
           <GmIcon name="plus" />
         </button>
       </div>

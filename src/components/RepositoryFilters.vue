@@ -25,8 +25,11 @@ function toggle(filter: RepositoryFilter): void {
   emit('choose', filter === props.filter ? null : filter)
 }
 
+/** On, a button has the accent for its colour, which is the focus ring's: there the ring is dark, with the accent around it. */
+const ON = 'border-gm-accent bg-gm-accent font-semibold text-gm-on-accent focus-visible:-outline-offset-3 focus-visible:outline-gm-on-accent'
+
 function look(filter: RepositoryFilter): string {
-  if (filter === props.filter) return 'border-gm-accent bg-gm-accent font-semibold text-gm-on-accent'
+  if (filter === props.filter) return ON
   if (props.counts[filter] === 0) return 'border-gm-line bg-transparent text-gm-faint hover:bg-gm-hover'
   return 'border-gm-chip-line bg-gm-chip text-gm-chip-text hover:bg-gm-hover'
 }
