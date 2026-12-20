@@ -327,6 +327,19 @@ describe('FetchAll', () => {
       expect(await running).toEqual({ cancelled: true, total: 1, ended: [], partlyFetched: [] })
     })
 
+    // Closing the app cancels a run and quits again once cancelling is over, which must then find nothing running.
+    it('is over once cancelling is, whatever was running', async () => {
+      remotes.add('tools')
+      remotes.answers.set('tools/origin', () => new Promise((resolve) => stops.push(() => resolve(failed('Git was stopped')))))
+      const stops: (() => void)[] = []
+      const running = run()
+      await expect.poll(() => stops).toHaveLength(1)
+      const cancelled = all.cancel().then(() => all.isRunning)
+      stops[0]!()
+      expect(await cancelled).toBe(false)
+      await running
+    })
+
     it('does nothing when nothing runs', async () => {
       await all.cancel()
       remotes.add('tools')

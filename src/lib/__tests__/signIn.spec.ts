@@ -17,6 +17,16 @@ Host key for [127.0.0.1]:58480 has changed and you have requested strict checkin
 Host key verification failed.
 ${AFTER_SSH}`
 
+/** GitLab's answer over ssh for a project that isn't there, or that the user can't see: a frame of lines round it. */
+const GITLAB_NOT_FOUND = `remote:
+remote: ========================================================================
+remote:
+remote: The project you were looking for could not be found or you don't have permission to view it.
+remote:
+remote: ========================================================================
+remote:
+${AFTER_SSH}`
+
 // What git 2.46, Git Credential Manager 2.5 and OpenSSH 9.8 really wrote, when they might not ask.
 describe('needsSignIn', () => {
   it.each([
@@ -96,6 +106,10 @@ describe('fetchFailureReason', () => {
     [`** WARNING: connection is not using a post-quantum key exchange algorithm.\nwarning: no\nhint: try\n\nssh: connect to host example.com port 22: Connection refused\r\n${AFTER_SSH}`, 'ssh: connect to host example.com port 22: Connection refused'],
     [CHANGED_HOST, 'host key for [127.0.0.1]:58480 has changed, so it may not be the same computer: check it in a terminal'],
     ['', 'git gave no reason'],
+    // Servers frame what they say with lines of their own: GitLab, for a project that isn't there or can't be seen.
+    [GITLAB_NOT_FOUND, "The project you were looking for could not be found or you don't have permission to view it"],
+    ['remote:\nfatal: Could not read from remote repository.\n', 'Could not read from remote repository'],
+    ['remote: \nremote: ----\nfatal: Could not read from remote repository.\n', 'Could not read from remote repository'],
   ])('finds it in %j', (stderr, reason) => {
     expect(fetchFailureReason(stderr)).toBe(reason)
   })
