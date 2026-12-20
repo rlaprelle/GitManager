@@ -235,6 +235,37 @@ test.describe('resizing the panes', () => {
     }
   })
 
+  test('at the sidebar’s narrowest, the five filters stay on one line, whole, with counts of two digits and of three', async ({ page }) => {
+    await drag(page, 'Resize the sidebar', -600, 0)
+    await sidebar(page).getByRole('button', { name: 'Find or filter repositories' }).click()
+    const group = sidebar(page).getByRole('group', { name: 'Filter repositories' })
+    // The one that is on is bolder, so wider.
+    await group.getByRole('button').first().click()
+    for (const count of ['88', '888']) {
+      // No sample list is so long, so the counts are put there.
+      await group.getByRole('button').evaluateAll((buttons, digits) => {
+        for (const button of buttons) button.lastChild!.textContent = ` ${digits} `
+      }, count)
+      await expect(group.getByRole('button')).toHaveText([`Any ${count}`, count, count, count, count])
+      const { left, right } = await group.evaluate((element) => {
+        const pane = element.closest('section')!.getBoundingClientRect()
+        return { left: pane.left, right: pane.right }
+      })
+      const boxes = await group.getByRole('button').evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { x, y, width } = button.getBoundingClientRect()
+          return { x, y, right: x + width, whole: button.scrollWidth <= button.clientWidth }
+        }),
+      )
+      expect(new Set(boxes.map(({ y }) => y)).size, count).toBe(1)
+      for (const box of boxes) {
+        expect(box.whole, count).toBe(true)
+        expect(box.x).toBeGreaterThanOrEqual(left + 8)
+        expect(box.right, count).toBeLessThanOrEqual(right - 8)
+      }
+    }
+  })
+
   test('at the smallest desktop size, dragging every divider to its limit still fits the window', async ({ page }) => {
     await page.setViewportSize(SMALLEST_DESKTOP)
     await drag(page, 'Resize the sidebar', 600, 0)
@@ -257,10 +288,10 @@ test.describe('resizing the panes', () => {
   })
 
   test.describe('the three lists of the sidebar', () => {
-    /** A heading and one whole row, with all its lines; Repositories' and Branches' have room for their find boxes too. */
-    const MINIMUM = { repositories: 156, branches: 156, stashes: 120 }
+    /** A heading and one whole row, with all its lines; Repositories' and Branches' have room for their find boxes too, and Repositories' for its filters. */
+    const MINIMUM = { repositories: 188, branches: 156, stashes: 120 }
     const showFindBoxes = async (page: Page) => {
-      for (const name of ['Find a repository', 'Find a branch']) await sidebar(page).getByRole('button', { name, exact: true }).click()
+      for (const name of ['Find or filter repositories', 'Find a branch']) await sidebar(page).getByRole('button', { name, exact: true }).click()
       await expect(sidebar(page).getByRole('textbox')).toHaveCount(2)
     }
     const pane = (page: Page, name: 'Repositories' | 'Branches' | 'Stashes') =>

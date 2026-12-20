@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { attentionOf } from '@/lib/repositoryFilter'
 import type { RepositoryView } from '@/lib/repositoryList'
-import type { BranchSync, Repository } from '@/types/git'
+import type { BranchSync, Repository, Tracking } from '@/types/git'
 import RepositoryRow from '../RepositoryRow.vue'
 
 const WEB: Repository = {
@@ -108,5 +109,20 @@ describe('RepositoryRow', () => {
     await remove(row).trigger('click')
     expect(row.emitted('remove')).toHaveLength(1)
     expect(row.emitted('select')).toHaveLength(1)
+  })
+
+  it('has something in amber exactly when the filters count it as needing attention', () => {
+    const quiet = { ...WEB, changedFileCount: 0, sync: null }
+    const stands = (tracking: Tracking, ahead = 0, behind = 0) => ({ ...quiet, sync: { tracking, ahead, behind } })
+    const usual: Tracking = { kind: 'usual', upstream: 'origin/develop' }
+    const deleted: Tracking = { kind: 'deleted', upstream: 'origin/develop', onRemote: true }
+    const wanting = [{ ...quiet, changedFileCount: 1 }, stands(usual, 1), stands(usual, 0, 1), stands(deleted), GONE]
+    const content = [quiet, stands(usual), stands({ kind: 'local-only' }), stands({ kind: 'no-remote' })]
+    expect([...wanting, ...content].map((repo) => attentionOf(repo).length > 0)).toEqual([...wanting.map(() => true), ...content.map(() => false)])
+    for (const view of ['compact', 'detailed'] as const) {
+      for (const repo of [...wanting, ...content]) {
+        expect(own(mountRow(repo, view)).find('.text-gm-warn').exists(), JSON.stringify(repo.sync)).toBe(attentionOf(repo).length > 0)
+      }
+    }
   })
 })

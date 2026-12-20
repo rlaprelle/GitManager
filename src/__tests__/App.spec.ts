@@ -891,6 +891,29 @@ describe('App', () => {
     expect(ctrlK()).toBe(false)
   })
 
+  it('shows only the repositories a filter matches, keeping the open one’s row and the box, and all of them once it is off', async () => {
+    const wrapper = await mountApp()
+    const shown = () => wrapper.findAll('[role="grid"][aria-label="Repositories"] button[aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
+    const filter = (name: string) => wrapper.find(`[role="group"][aria-label="Filter repositories"] button[aria-label^="${name}"]`)
+    await wrapper.get('button[aria-label="Find or filter repositories"]').trigger('click')
+    expect(filter('Anything').attributes('aria-label')).toBe('Anything that needs attention: 4 repositories')
+    await filter('Commits to push').trigger('click')
+    expect(filter('Commits to push').attributes('aria-pressed')).toBe('true')
+    expect(shown()).toEqual(['inventory-service', 'storefront-web', 'warehouse-sync'])
+
+    await buttonByText(wrapper, 'Push').trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toContain('Pushed 2 commits')
+    expect(filter('Commits to push').text()).toBe('2')
+    expect(shown()).toEqual(['inventory-service', 'storefront-web', 'warehouse-sync'])
+    await wrapper.get('[role="grid"] button[aria-label^="warehouse-sync on"]').trigger('click')
+    await flushPromises()
+    expect(shown()).toEqual(['storefront-web', 'warehouse-sync'])
+
+    await filter('Commits to push').trigger('click')
+    expect(shown()).toHaveLength(sampleRepositories.length)
+  })
+
   it('shows the box that finds a branch with Ctrl+B, but not from a dialog, and selects what it finds without checking it out', async () => {
     const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS }, attachTo: document.body })
     const ctrlB = (init: KeyboardEventInit = {}) => {

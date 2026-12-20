@@ -203,6 +203,40 @@ describe('finding a repository', () => {
     expect(found(gm)).toEqual(['pricing'])
   })
 
+  it('goes by a filter too, which is kept through a refresh and while others are opened, and not at the next start', async () => {
+    const { gm, storage } = await start()
+    expect(gm.filterCounts.value).toEqual({ any: 4, changes: 1, push: 3, pull: 1, problem: 1 })
+    gm.repositoryFilter.value = 'push'
+    const toPush = ['inventory', 'storefront', 'warehouse']
+    expect(found(gm)).toEqual(toPush)
+    await gm.refresh()
+    await gm.selectRepository('storefront')
+    await gm.moveToRepository('warehouse')
+    expect(found(gm)).toEqual(toPush)
+    const { gm: restarted } = await start(storage)
+    expect(restarted.repositoryFilter.value).toBeNull()
+  })
+
+  it('keeps the open repository’s row when a push leaves it nothing to push, until another is opened', async () => {
+    const { gm } = await start()
+    gm.repositoryFilter.value = 'push'
+    await gm.push()
+    expect(gm.filterCounts.value.push).toBe(2)
+    expect(found(gm)).toEqual(['inventory', 'storefront', 'warehouse'])
+    await gm.refresh()
+    expect(found(gm)).toEqual(['inventory', 'storefront', 'warehouse'])
+    await gm.selectRepository('warehouse')
+    expect(found(gm)).toEqual(['storefront', 'warehouse'])
+  })
+
+  it('leaves the filter on when the open repository is removed, and opens what it would open without one', async () => {
+    const { gm } = await start()
+    gm.repositoryFilter.value = 'push'
+    await gm.removeRepository('inventory')
+    expect(gm.repository.value?.id).toBe('buildtools')
+    expect(found(gm)).toEqual(['storefront', 'warehouse'])
+  })
+
   it('is cleared by adding a repository, so that it can be seen, and not by adding one listed already', async () => {
     const { gm } = await start(memoryStorage(), (source) => {
       const list = source.listRepositories.bind(source)
@@ -214,10 +248,11 @@ describe('finding a repository', () => {
       }
     })
     gm.findText.value = 'web'
+    gm.repositoryFilter.value = 'push'
     await gm.addRepository()
-    expect(gm.findText.value).toBe('web')
+    expect([gm.findText.value, gm.repositoryFilter.value]).toEqual(['web', 'push'])
     await gm.addRepository()
-    expect(gm.findText.value).toBe('')
+    expect([gm.findText.value, gm.repositoryFilter.value]).toEqual(['', null])
   })
 })
 
