@@ -4,7 +4,7 @@ import type { GitDataSource } from '../../../src/services/GitDataSource'
 import { sampleRepositories } from '../../../src/data/sampleRepositories'
 import { CART_DRAWER_ON_REDESIGN } from '../../../src/data/sampleWorkingTree'
 import { MockGitDataSource } from '../../../src/services/MockGitDataSource'
-import type { ConflictFile, FoundRepository, MergePreview, OperationResult } from '../../../src/types/git'
+import type { ConflictFile, FetchAllResult, FetchAllStep, FoundRepository, MergePreview, OperationResult } from '../../../src/types/git'
 import { IpcChannel, IpcEvent } from '../../shared/channels'
 import { type IpcRegistrar, registerIpcHandlers } from '../ipc'
 
@@ -139,6 +139,25 @@ describe('registerIpcHandlers', () => {
     expect(result.value.message).toBe('Cloned tools, in C:\\dev\\tools')
     expect(sent[0]).toEqual([IpcEvent.CloneProgress, { phase: 'Receiving objects', percent: 0 }])
     expect(await handlers.get(IpcChannel.CancelClone)!(window)).toEqual({ ok: true, value: undefined })
+  })
+
+  it('fetches every repository, sending the steps to the window that asked', async () => {
+    const handlers = new Map<string, Handler>()
+    registerIpcHandlers({ handle: (channel, listener) => handlers.set(channel, listener as Handler) }, {
+      source: new MockGitDataSource(undefined, 0),
+      appVersion: '1.2.3',
+      checkGit: async () => ({ state: 'missing', minimum: '2.38' }),
+    })
+    const sent: unknown[][] = []
+    const window = { sender: { send: (...args: unknown[]) => sent.push(args) } }
+    const answer = (await handlers.get(IpcChannel.FetchAll)!(window)) as { ok: true; value: FetchAllResult }
+    expect(answer).toMatchObject({ ok: true, value: { cancelled: false } })
+    expect(answer.value.ended).toHaveLength(answer.value.total)
+    expect(new Set(sent.map(([channel]) => channel))).toEqual(new Set([IpcEvent.FetchAllStep]))
+    expect(sent.filter(([, step]) => (step as FetchAllStep).kind === 'ended')).toHaveLength(answer.value.total)
+    expect(await handlers.get(IpcChannel.CancelFetchAll)!(window)).toEqual({ ok: true, value: undefined })
+    // A caller with no window to hear it is answered all the same.
+    expect(await handlers.get(IpcChannel.FetchAll)!(null)).toMatchObject({ ok: true, value: { total: answer.value.total } })
   })
 
   it('still clones for a caller that has no window to hear the progress', async () => {

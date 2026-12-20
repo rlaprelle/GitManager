@@ -1,4 +1,9 @@
 import { basename } from 'node:path'
+import { errorMessage } from '../../../src/lib/errorMessage'
+import { FetchAll, type FetchAllWork, type RepositoryToFetch } from '../../../src/lib/fetchAll'
+import { FetchProblems } from '../../../src/lib/fetchProblems'
+import { NetworkTurns } from '../../../src/lib/networkTurns'
+import { BEING_FETCHED } from '../../../src/lib/remoteButtons'
 import { repositoryMessage } from '../../../src/lib/repositoryList'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type {
@@ -19,6 +24,8 @@ import type {
   CreateBranchRequest,
   DeleteBranchRequest,
   DeletePreview,
+  FetchAllResult,
+  FetchAllStep,
   FileChange,
   FileDiff,
   FolderSearchResult,
@@ -44,10 +51,11 @@ import type {
   UnfinishedOperation,
   WorkingTreeChange,
 } from '../../../src/types/git'
-import { mapAtMost } from '../atMost'
+import { mapAtMost } from '../../../src/lib/atMost'
 import type { RepositoryLibrary, StoredRepository } from '../library/RepositoryLibrary'
 import type { GitParts } from './gitParts'
 import type { GitFolder } from './host/GitHost'
+import { GitError } from './host/runGit'
 
 /**
  * How many repositories the list reads at a time, each with several git processes. Windows starts a process on the main
@@ -63,6 +71,13 @@ const READ_AT_ONCE = 8
  * together here.
  */
 export class GitCliDataSource implements GitDataSource {
+  /** Every call that talks to a remote takes its turn here, but a clone: nothing else can be under way in its repository. */
+  private readonly turns = new NetworkTurns()
+
+  private readonly all = new FetchAll(this.turns)
+
+  private readonly fetchProblems = new FetchProblems()
+
   constructor(
     private readonly library: RepositoryLibrary,
     private readonly parts: GitParts,
@@ -256,19 +271,32 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   async deleteBranch(repoId: string, request: DeleteBranchRequest): Promise<OperationResult> {
-    return this.parts.branches.deleteBranch(await this.folderOf(repoId), request)
+    const folder = await this.folderOf(repoId)
+    const work = () => this.parts.branches.deleteBranch(folder, request)
+    return request.branch.kind === 'remote' ? this.inItsTurn(folder, work) : work()
   }
 
   async fetch(repoId: string): Promise<OperationResult> {
-    return this.parts.remotes.fetch(await this.folderOf(repoId))
+    const folder = await this.folderOf(repoId)
+    return this.inItsTurn(folder, () => this.parts.remotes.fetch(folder))
+  }
+
+  fetchAll(onStep: (step: FetchAllStep) => void): Promise<FetchAllResult> {
+    return this.all.run(this.fetchAllWork, onStep)
+  }
+
+  cancelFetchAll(): Promise<void> {
+    return this.all.cancel()
   }
 
   async pull(repoId: string, branch: string, options?: PullOptions): Promise<OperationResult> {
-    return this.parts.remotes.pull(await this.folderOf(repoId), branch, options)
+    const folder = await this.folderOf(repoId)
+    return this.inItsTurn(folder, () => this.parts.remotes.pull(folder, branch, options))
   }
 
   async push(repoId: string, branch: string): Promise<OperationResult> {
-    return this.parts.remotes.push(await this.folderOf(repoId), branch)
+    const folder = await this.folderOf(repoId)
+    return this.inItsTurn(folder, () => this.parts.remotes.push(folder, branch))
   }
 
   async getUnfinishedOperation(repoId: string): Promise<UnfinishedOperation | null> {
@@ -287,6 +315,49 @@ export class GitCliDataSource implements GitDataSource {
     return this.parts.merging.merge(await this.folderOf(repoId), request, resolutions)
   }
 
+  /** How every repository is fetched; `FetchAll` says which when. */
+  private readonly fetchAllWork: FetchAllWork = {
+    repositories: async () => {
+      const toFetch = await mapAtMost(READ_AT_ONCE, await this.library.list(), (stored) => this.whatToFetchIn(stored))
+      return toFetch.filter((repo) => repo !== null)
+    },
+    fetch: async (repoId, remote, how) => {
+      // Taken off the list, or its folder gone, since the run began: it can't be fetched, and that is the answer.
+      const folder = await this.folderOf(repoId).catch((error: unknown) => errorMessage(error))
+      if (typeof folder === 'string') return { ok: false, needsSignIn: false, reason: folder }
+      return this.parts.remotes.fetchRemote(folder, remote.name, how)
+    },
+    ended: async (repoId, problem) => {
+      const stored = await this.library.stored(repoId).catch(() => null)
+      if (stored === null) return null
+      const repository = await this.summarize(stored)
+      this.fetchProblems.note(repository, problem)
+      return { ...repository, fetchProblem: problem }
+    },
+  }
+
+  /** Null for a repository with no remote to fetch, and for one that can't be read: its row already says why. */
+  private async whatToFetchIn({ id, path }: StoredRepository): Promise<RepositoryToFetch | null> {
+    const folder = this.library.at(path)
+    try {
+      const [turn, remotes] = await Promise.all([this.parts.remotes.turnOf(folder), this.parts.remotes.remotesToFetch(folder)])
+      return remotes.length > 0 ? { id, turn, remotes } : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Runs work that talks to a remote, unless the repository is being fetched with all the others just then. */
+  private async inItsTurn<T>(folder: GitFolder, work: () => Promise<T>): Promise<T> {
+    const endTurn = this.turns.take(await this.parts.remotes.turnOf(folder))
+    if (endTurn === null) throw new GitError(BEING_FETCHED)
+    try {
+      return await work()
+    } finally {
+      endTurn()
+    }
+  }
+
   private folderOf(repoId: string): Promise<GitFolder> {
     return this.library.folderOf(repoId)
   }
@@ -296,6 +367,7 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   private async summarize({ id, path }: StoredRepository): Promise<Repository> {
-    return { id, ...(await this.parts.repositories.summarize(this.library.at(path))) }
+    const summary = { id, ...(await this.parts.repositories.summarize(this.library.at(path))) }
+    return { ...summary, fetchProblem: this.fetchProblems.of(summary) }
   }
 }

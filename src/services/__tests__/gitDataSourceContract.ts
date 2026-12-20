@@ -11,7 +11,8 @@ import {
   identitySavedMessage,
   lastCommitMoved,
 } from '@/lib/commit'
-import { divergedPushRefusal } from '@/lib/remoteButtons'
+import { ALREADY_FETCHING_ALL } from '@/lib/fetchAll'
+import { BEING_FETCHED, divergedPushRefusal } from '@/lib/remoteButtons'
 import { syncOf } from '@/lib/tracking'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
@@ -37,6 +38,7 @@ import {
   stashWouldConflict,
 } from '@/lib/stash'
 import type {
+  FetchAllStep,
   CloneProgress,
   Commit,
   CompareSide,
@@ -185,11 +187,27 @@ const COMMITS_CHECKED_PER_REPOSITORY = 25
 const WHOLE_HISTORY = 10_000
 
 /** The subjects every group of rules is run on, each made fresh per call. */
+/** A source for the rules of fetching every repository: a fresh one per call, whose list has at least these. */
+export interface FetchAllSubject {
+  source: GitDataSource
+  /** Can be fetched, and has a branch checked out. */
+  working: string
+  /** A remote branch of `working` ('origin/…'). */
+  remoteBranch: string
+  /** Can't be fetched, though no sign-in would help; `mend` makes it possible again. */
+  failing: string
+  mend: () => Promise<void>
+  withoutRemote: string
+  /** Makes fetching `working` take until the function it answers is called. */
+  hold: () => Promise<() => Promise<void>>
+}
+
 export interface ContractSubjects {
   repositories: () => Promise<ContractSubject>
   checkout: () => Promise<CheckoutSubject>
   clone: () => Promise<CloneSubject>
   folderSearch: () => Promise<FolderSearchSubject>
+  fetchAll: () => Promise<FetchAllSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
   inTheWay: (what: InTheWay) => Promise<InTheWaySubject>
@@ -1588,6 +1606,113 @@ function describeDeletingBranchRules(name: string, createCheckoutSubject: () => 
   })
 }
 
+function describeFetchingAllRules(name: string, createSubject: () => Promise<FetchAllSubject>): void {
+  describe(`${name} follows the GitDataSource contract for fetching every repository`, () => {
+    const repositoryOf = async ({ source }: FetchAllSubject, repoId: string) => (await source.listRepositories()).find((repo) => repo.id === repoId)!
+
+    /** Runs it with `working` held while `meanwhile` does its part, and answers once it has ended. */
+    const whileWorkingIsFetched = async (subject: FetchAllSubject, meanwhile: () => Promise<unknown>) => {
+      const release = await subject.hold()
+      const steps: FetchAllStep[] = []
+      let underWay = () => {}
+      const reached = new Promise<void>((resolve) => (underWay = resolve))
+      const run = subject.source.fetchAll((step) => {
+        steps.push(step)
+        if (step.kind === 'fetching' && step.repoId === subject.working) underWay()
+      })
+      try {
+        // A run that ends, or fails, without getting there must not leave the test waiting.
+        await Promise.race([reached, run])
+        await meanwhile()
+      } finally {
+        await release()
+      }
+      return { steps, result: await run }
+    }
+
+    it('fetches each that has a remote, telling where it is; one that fails stops no other, and says why', async () => {
+      const subject = await createSubject()
+      const { source, working, failing, withoutRemote } = subject
+      const started = Date.now() - 2000
+      const steps: FetchAllStep[] = []
+      const result = await source.fetchAll((step) => steps.push(step))
+
+      const kindsOf = (repoId: string) => steps.filter((step) => (step.kind === 'ended' ? step.repository.id : step.repoId) === repoId).map((step) => step.kind)
+      expect(kindsOf(working)).toEqual(['waiting', 'fetching', 'ended'])
+      expect(kindsOf(failing)).toEqual(['waiting', 'fetching', 'ended'])
+      expect(kindsOf(withoutRemote)).toEqual([])
+      expect(result).toMatchObject({ cancelled: false, total: result.ended.length })
+      expect(steps.flatMap((step) => (step.kind === 'ended' ? [step.repository] : []))).toEqual(result.ended)
+
+      const fetched = await repositoryOf(subject, working)
+      expect(Date.parse(fetched.lastFetch!)).toBeGreaterThanOrEqual(started)
+      expect(fetched.fetchProblem).toBeNull()
+      expect(result.ended.find(({ id }) => id === working)).toEqual(fetched)
+      const failed = await repositoryOf(subject, failing)
+      expect(failed.fetchProblem).toMatch(/\w/)
+      expect(result.ended.find(({ id }) => id === failing)).toEqual(failed)
+      expect((await repositoryOf(subject, withoutRemote)).fetchProblem).toBeNull()
+    })
+
+    it('forgets why one couldn’t be fetched once it has been, by itself or with the others', async () => {
+      const subject = await createSubject()
+      await subject.source.fetchAll(() => {})
+      expect((await repositoryOf(subject, subject.failing)).fetchProblem).not.toBeNull()
+      await subject.mend()
+      await subject.source.fetch(subject.failing)
+      expect((await repositoryOf(subject, subject.failing)).fetchProblem).toBeNull()
+    })
+
+    it('refuses everything else that uses the network in a repository while it is being fetched, and nothing more', async () => {
+      const subject = await createSubject()
+      const { source, working, remoteBranch } = subject
+      const { currentBranch } = await repositoryOf(subject, working)
+      const { branch, tipHash } = await source.previewDelete(working, { kind: 'remote', name: remoteBranch })
+      await whileWorkingIsFetched(subject, async () => {
+        await expect(source.fetch(working)).rejects.toThrow(BEING_FETCHED)
+        await expect(source.pull(working, currentBranch!)).rejects.toThrow(BEING_FETCHED)
+        await expect(source.push(working, currentBranch!)).rejects.toThrow(BEING_FETCHED)
+        await expect(source.deleteBranch(working, { branch, tipHash })).rejects.toThrow(BEING_FETCHED)
+        const start = { kind: 'local', name: currentBranch! } as const
+        await source.createBranch(working, { name: 'meanwhile', start, checkout: false })
+        const meanwhile = await source.previewDelete(working, { kind: 'local', name: 'meanwhile' })
+        await source.deleteBranch(working, { branch: meanwhile.branch, tipHash: meanwhile.tipHash })
+      })
+      expect((await source.fetch(working)).message).toMatch(/^Fetched: /)
+    })
+
+    it('runs once at a time', async () => {
+      const subject = await createSubject()
+      await whileWorkingIsFetched(subject, async () => {
+        await expect(subject.source.fetchAll(() => {})).rejects.toThrow(ALREADY_FETCHING_ALL)
+      })
+    })
+
+    it('stops when cancelled, keeping what had ended, and can be run again', async () => {
+      const subject = await createSubject()
+      const { source, working } = subject
+      const { lastFetch } = await repositoryOf(subject, working)
+      const { result } = await whileWorkingIsFetched(subject, () => source.cancelFetchAll())
+      expect(result.cancelled).toBe(true)
+      expect(result.ended.map(({ id }) => id)).not.toContain(working)
+      expect(result.total).toBeGreaterThan(result.ended.length)
+      expect(await repositoryOf(subject, working)).toMatchObject({ lastFetch, fetchProblem: null })
+      // Nothing runs any more, so there is nothing to cancel.
+      await source.cancelFetchAll()
+      expect((await source.fetchAll(() => {})).ended.map(({ id }) => id)).toContain(working)
+    })
+
+    it('says nothing of a repository taken off the list meanwhile', async () => {
+      const subject = await createSubject()
+      const { source, working } = subject
+      const { steps, result } = await whileWorkingIsFetched(subject, () => source.removeRepository(working))
+      expect(result.ended.map(({ id }) => id)).not.toContain(working)
+      expect(result).toMatchObject({ cancelled: false, total: result.ended.length })
+      expect(steps.filter((step) => step.kind === 'ended' && step.repository.id === working)).toEqual([])
+    })
+  })
+}
+
 function describeRemotesRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for fetch, pull and push`, () => {
     const repositoryOf = async ({ source, repoId }: CheckoutSubject) =>
@@ -2045,6 +2170,7 @@ export const CONTRACT_GROUPS = {
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
   changesInTheWay: (name: string, subjects: ContractSubjects) => describeChangesInTheWayRules(name, subjects.inTheWay),
   remotes: (name: string, subjects: ContractSubjects) => describeRemotesRules(name, subjects.checkout),
+  fetchingAll: (name: string, subjects: ContractSubjects) => describeFetchingAllRules(name, subjects.fetchAll),
   readingLibrary: (name: string, subjects: ContractSubjects) => describeReadingLibraryRules(name, subjects.repositories),
   readingBranches: (name: string, subjects: ContractSubjects) => describeReadingBranchesRules(name, subjects.repositories),
   readingHistory: (name: string, subjects: ContractSubjects) => describeReadingHistoryRules(name, subjects.repositories),
@@ -2070,7 +2196,7 @@ export const CONTRACT_PARTS = {
   workingTree: ['readingWorkingTree', 'staging', 'discarding'],
   stashes: ['stashing', 'resolvingStashes'],
   merging: ['merging'],
-  remotes: ['remotes'],
+  remotes: ['remotes', 'fetchingAll'],
   compare: ['readingCompare'],
 } as const satisfies Record<string, readonly ContractGroup[]>
 

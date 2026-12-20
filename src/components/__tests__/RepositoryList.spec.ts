@@ -14,6 +14,7 @@ const listed: Repository[] = sampleRepositories.slice(0, 5).map((repo) => ({
   latestCommit: null,
   sync: null,
   problem: null,
+  fetchProblem: null,
 }))
 
 function mountList(selectedId = 'inventory', repositories = listed, view: RepositoryView = 'detailed') {

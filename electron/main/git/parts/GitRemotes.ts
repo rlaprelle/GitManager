@@ -1,7 +1,10 @@
 import { autoStashMessage } from '../../../../src/lib/checkout'
+import { errorMessage } from '../../../../src/lib/errorMessage'
+import type { RemoteFetched, RemoteToFetch } from '../../../../src/lib/fetchAll'
 import { divergedMessage } from '../../../../src/lib/merge'
 import { NO_BRANCH_CHECKED_OUT, NO_USUAL_REMOTE, nothingToPull, upstreamDeletedReason, whyNoFetch } from '../../../../src/lib/remoteButtons'
 import { fetchedMessage, firstPushMessage, nowTrackingMessage, pulledMessage, pushedMessage, recreatedMessage, remoteChanges } from '../../../../src/lib/remoteOperations'
+import { fetchFailureReason, needsSignIn, signInPlace, withoutCredentials } from '../../../../src/lib/signIn'
 import { keptStashResult, withStashedChanges } from '../../../../src/lib/stash'
 import { NO_REMOTE, untrackedOn, usualRemoteOf } from '../../../../src/lib/tracking'
 import type { BlockedChanges, LocalBranch, OperationResult, PullOptions } from '../../../../src/types/git'
@@ -14,8 +17,53 @@ import { branchesAt, checkedOutBranch, commitCount, git, hasBranchNamed, remotes
 import { explainRefusal, whenGitFails } from '../checks'
 import { type GitFolder, runGitIn } from '../host/GitHost'
 
+/** How one remote is fetched while every repository is. */
+export interface FetchRemoteOptions {
+  /** False: nothing may open a window, so a remote that wants a sign-in fails (`quietNetworkAccess`). */
+  maySignIn: boolean
+  /** Aborting it stops git, and what git started. */
+  signal: AbortSignal
+}
+
 /** The Remotes part on real git: fetch, pull and push. */
 export class GitRemotes {
+  /**
+   * What tells two repositories apart for the network: the folder that holds the remote branches, which a repository
+   * shares with its worktrees.
+   */
+  async turnOf(folder: GitFolder): Promise<string> {
+    return (await runGitIn(folder, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim()
+  }
+
+  /** The remotes `git fetch --all` would fetch, and the host each one's user signs in to. */
+  async remotesToFetch(folder: GitFolder): Promise<RemoteToFetch[]> {
+    const [listed, skipped] = await Promise.all([
+      runGitIn(folder, ['remote', '--verbose']),
+      // Exit code 1: none is.
+      git(folder, ['config', '--type=bool', '--get-regexp', String.raw`^remote\..*\.(skipfetchall|skipdefaultupdate)$`], [1]),
+    ])
+    const leftOut = new Set([...skipped.matchAll(/^remote\.(.*)\.\w+ true$/gm)].map(([, name]) => name!))
+    const remotes = [...listed.matchAll(/^(\S+)\t(.*) \(fetch\)/gm)].map(([, name, url]) => ({ name: name!, signInAt: signInPlace(url!) }))
+    return remotes.filter(({ name }) => !leftOut.has(name))
+  }
+
+  /**
+   * Fetches one remote as `fetch` does, for fetching every repository. One at a time rather than `--all`, so that a
+   * failure says which remote it was and whether it only wanted a sign-in, and where. Never rejects.
+   */
+  async fetchRemote(folder: GitFolder, remote: string, { maySignIn, signal }: FetchRemoteOptions): Promise<RemoteFetched> {
+    try {
+      const network = await folder.host.networkAccess(folder.path, { quietly: !maySignIn })
+      const args = ['fetch', '--prune', '--quiet', '--', remote]
+      // In English, whatever git's language is: a remote that wants a sign-in is recognised by git's words.
+      await preservingFetchHead(folder, () => runGitIn(folder, args, { network, signal, env: { LC_ALL: 'C' } }))
+      return { ok: true }
+    } catch (error) {
+      const stderr = error instanceof GitError ? error.stderr : ''
+      return { ok: false, needsSignIn: needsSignIn(stderr), reason: stderr ? fetchFailureReason(stderr) : withoutCredentials(errorMessage(error)) }
+    }
+  }
+
   /**
    * `git fetch --all --prune`: every remote, dropping branches deleted there. The message comes
    * from comparing the remote branches before and after, not from git's (translated) output.

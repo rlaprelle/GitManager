@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { reactive } from 'vue'
 import type { GitBridge } from '@/types/bridge'
-import type { CloneProgress, FoundRepository, StagingGroup, StashRef } from '@/types/git'
+import type { CloneProgress, FetchAllStep, FoundRepository, StagingGroup, StashRef } from '@/types/git'
 import type { GitDataSource } from '../GitDataSource'
 import { IpcGitDataSource } from '../IpcGitDataSource'
 import { MockGitDataSource } from '../MockGitDataSource'
@@ -22,6 +22,7 @@ function recordingBridge() {
   const mock = new MockGitDataSource(undefined, 0)
   const progressListeners = new Set<(progress: CloneProgress) => void>()
   const foundListeners = new Set<(found: FoundRepository[]) => void>()
+  const stepListeners = new Set<(step: FetchAllStep) => void>()
   const bridge: GitBridge = {
     listRepositories: (...args) => (calls.push(['listRepositories', ...args]), mock.listRepositories()),
     getBranches: (...args) => (calls.push(['getBranches', ...args]), mock.getBranches(...args)),
@@ -83,6 +84,12 @@ function recordingBridge() {
     previewDelete: (...args) => (calls.push(['previewDelete', ...args]), mock.previewDelete(...args)),
     deleteBranch: (...args) => (calls.push(['deleteBranch', ...args]), mock.deleteBranch(...args)),
     fetch: (...args) => (calls.push(['fetch', ...args]), mock.fetch(...args)),
+    fetchAll: (...args) => (calls.push(['fetchAll', ...args]), mock.fetchAll((step) => stepListeners.forEach((listener) => listener(step)))),
+    onFetchAllStep: (listener) => {
+      stepListeners.add(listener)
+      return () => stepListeners.delete(listener)
+    },
+    cancelFetchAll: (...args) => (calls.push(['cancelFetchAll', ...args]), mock.cancelFetchAll()),
     pull: (...args) => (calls.push(['pull', ...args]), mock.pull(...args)),
     push: (...args) => (calls.push(['push', ...args]), mock.push(...args)),
     getUnfinishedOperation: (...args) => (calls.push(['getUnfinishedOperation', ...args]), mock.getUnfinishedOperation(...args)),
@@ -90,7 +97,7 @@ function recordingBridge() {
     getMergeConflicts: (...args) => (calls.push(['getMergeConflicts', ...args]), mock.getMergeConflicts(...args)),
     merge: (...args) => (calls.push(['merge', ...args]), mock.merge(...args)),
   }
-  return { bridge, calls, progressListeners, foundListeners }
+  return { bridge, calls, progressListeners, foundListeners, stepListeners }
 }
 
 describe('IpcGitDataSource merging', () => {
@@ -359,6 +366,31 @@ describe('IpcGitDataSource', () => {
       'already exists',
     )
     expect(progressListeners.size).toBe(0)
+  })
+
+  it('tells its caller each step of fetching every repository, and stops listening when it ends', async () => {
+    const { bridge, calls, stepListeners } = recordingBridge()
+    const source = new IpcGitDataSource(bridge)
+    const steps: FetchAllStep[] = []
+    const { ended } = await source.fetchAll((step) => steps.push(step))
+    expect(steps.flatMap((step) => (step.kind === 'ended' ? [step.repository] : []))).toEqual(ended)
+    expect(steps[0]!.kind).toBe('waiting')
+    expect(stepListeners.size).toBe(0)
+
+    await source.cancelFetchAll()
+    expect(calls).toEqual([['fetchAll'], ['cancelFetchAll']])
+  })
+
+  it('tells of a repository whose last step didn’t arrive before the answer', async () => {
+    const { bridge, stepListeners } = recordingBridge()
+    const [first, second] = await new MockGitDataSource(undefined, 0).listRepositories()
+    bridge.fetchAll = async () => {
+      stepListeners.forEach((listener) => listener({ kind: 'ended', repository: first! }))
+      return { cancelled: false, total: 2, ended: [first!, second!] }
+    }
+    const steps: FetchAllStep[] = []
+    await new IpcGitDataSource(bridge).fetchAll((step) => steps.push(step))
+    expect(steps).toEqual([first, second].map((repository) => ({ kind: 'ended', repository })))
   })
 
   it('hands what a search finds to its caller, stops listening when the search ends, and adds by plain ids', async () => {

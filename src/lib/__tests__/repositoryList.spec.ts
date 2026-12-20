@@ -17,7 +17,7 @@ import {
 } from '../repositoryList'
 
 function repository(id: string, more: Partial<Repository> = {}): Repository {
-  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, ...more }
+  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
 }
 
 describe('parseListRecord', () => {
@@ -130,6 +130,13 @@ describe('a repository in words', () => {
     expect(repositoryRowName({ ...changed, sync: AHEAD_AND_BEHIND })).toBe('web on develop, 2 ahead, 1 behind, 7 changed')
     expect(repositoryRowName(repository('api', { sync: { tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 } }))).toBe('api on main, no remote')
     expect(repositoryRowName(repository('api', { sync: LEVEL }))).toBe('api on main')
+  })
+
+  it('names a failed fetch before the counts, and what is happening to it in their place while it is fetched', () => {
+    const notFetched = { ...changed, sync: AHEAD_AND_BEHIND, fetchProblem: 'no such host' }
+    expect(repositoryRowName(notFetched)).toBe('web on develop, couldn’t be fetched, 2 ahead, 1 behind, 7 changed')
+    expect(repositoryRowName(notFetched, 'waiting')).toBe('web on develop, waiting, 7 changed')
+    expect(repositoryDetails(notFetched)).toContain('\nCouldn’t be fetched: no such host\n')
   })
 
   it('describes a row by its folder, its branch, and its changes, stashes and latest commit when it has any', () => {

@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { type Server, createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -11,8 +13,10 @@ import {
   hasOwnSshCommand,
   networkAccess,
   networkAccessOf,
+  quietNetworkAccess,
 } from '../network'
-import { gitMessage, runGit } from '../runGit'
+import { type GitError, type NetworkAccess, gitMessage, runGit } from '../runGit'
+import { needsSignIn } from '../../../../../src/lib/signIn'
 import { type Fixtures, createFixtures, createScratchRepository, gitInFixture, removeFixtures } from '../../__tests__/fixtures'
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
@@ -48,6 +52,26 @@ describe('networkAccess', () => {
     const access = networkAccess('askpass.exe', true)
     expect(access.env).not.toHaveProperty('GIT_SSH_COMMAND')
     expect(access.settings).toEqual(STALL_SETTINGS)
+  })
+})
+
+describe('quietNetworkAccess', () => {
+  it('lets nothing ask, and keeps the limits', () => {
+    const access = quietNetworkAccess(false)
+    expect(access.env).toEqual({
+      GCM_INTERACTIVE: 'never',
+      GIT_ASKPASS: '',
+      SSH_ASKPASS: 'false',
+      SSH_ASKPASS_REQUIRE: 'force',
+      GIT_SSH_COMMAND: `${SSH_WITH_TIMEOUTS} -o BatchMode=yes`,
+    })
+    expect(access.settings).toEqual(STALL_SETTINGS)
+  })
+
+  it('leaves the user’s own ssh command alone, still giving it nothing to ask with', () => {
+    const { env } = quietNetworkAccess(true)
+    expect(env).not.toHaveProperty('GIT_SSH_COMMAND')
+    expect(env).toMatchObject({ SSH_ASKPASS: 'false', SSH_ASKPASS_REQUIRE: 'force' })
   })
 })
 
@@ -153,6 +177,12 @@ describe('gitMessage', () => {
       'Not possible to fast-forward, aborting.',
     )
   })
+
+  it('leaves out what an address has to sign in with', () => {
+    expect(gitMessage("fatal: could not read Password for 'https://ghp_token@example.com': terminal prompts disabled\n")).toBe(
+      "could not read Password for 'https://example.com': terminal prompts disabled",
+    )
+  })
 })
 
 describe('running git for the network', () => {
@@ -210,6 +240,52 @@ describe('running git for the network', () => {
     expect(seen.GIT_TERMINAL_PROMPT).toBe('0')
     expect(seen).not.toHaveProperty('GCM_INTERACTIVE')
     expect((await runGit(repo, ['config', '--get', 'http.lowSpeedTime'], { network })).trim()).toBe('60')
+  })
+
+  describe('quietly', () => {
+    let server: Server
+    let url: string
+
+    // A server that answers as one that wants a password does.
+    beforeAll(async () => {
+      server = createServer((_request, response) => response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"' }).end())
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/private.git`
+    })
+
+    afterAll(async () => {
+      await new Promise((resolve) => server.close(resolve))
+    })
+
+    it('asks nobody, though the user’s settings and environment name programs to ask with', async () => {
+      const asked = join(fixtures.root, 'asked.txt').replaceAll('\\', '/')
+      const askpass = join(fixtures.root, 'askpass.sh').replaceAll('\\', '/')
+      await writeFile(askpass, `#!/bin/sh\necho "$1" >> '${asked}'\n`, { mode: 0o755 })
+      vi.stubEnv('SSH_ASKPASS', askpass)
+      vi.stubEnv('GIT_ASKPASS', askpass)
+      await gitInFixture(fixtures, repo, 'config', 'core.askPass', askpass)
+      const settings = ['-c', 'credential.helper=']
+      const fetching = (network: NetworkAccess) => runGit(repo, [...settings, 'fetch', url], { network, env: { LC_ALL: 'C' } }).catch((error: GitError) => error)
+      try {
+        const refused = (await fetching(await networkAccessFor(repo, { quietly: true }))) as GitError
+        expect(needsSignIn(refused.stderr)).toBe(true)
+        await expect(stat(asked)).rejects.toThrow()
+        // The same stand-in is asked when asking is allowed: it would have shown.
+        await fetching(networkAccess(askpass, false))
+        expect(await readFile(asked, 'utf8')).toContain('Username')
+      } finally {
+        vi.stubEnv('SSH_ASKPASS', undefined)
+        vi.stubEnv('GIT_ASKPASS', undefined)
+        await gitInFixture(fixtures, repo, 'config', '--unset', 'core.askPass')
+      }
+    })
+
+    it('hands git and what it starts nothing to ask with', async () => {
+      const network = await networkAccessFor(repo, { quietly: true })
+      const seen = await environmentSeenByGit({ network })
+      expect(seen).toMatchObject({ GCM_INTERACTIVE: 'never', GIT_TERMINAL_PROMPT: '0', SSH_ASKPASS: 'false', SSH_ASKPASS_REQUIRE: 'force' })
+      expect(seen.GIT_SSH_COMMAND).toContain('BatchMode=yes')
+    })
   })
 
   it('keeps every other command from signing in', async () => {

@@ -219,6 +219,27 @@ export interface Repository {
   latestCommit: string | null
   /** Why the repository can't be read ('Folder not found'), or null when it can. */
   problem: string | null
+  /**
+   * Why the repository wasn't fetched the last time every repository was; null when it was, and again once it has been
+   * fetched since, here or in a terminal. Kept only while the app runs.
+   */
+  fetchProblem: string | null
+}
+
+/** One step of fetching every repository: what is happening to one now, or the repository as its fetch left it. */
+export type FetchAllStep =
+  | { kind: 'waiting' | 'fetching' | 'signing-in'; repoId: string }
+  /** Fetched, or, with a `fetchProblem`, not. */
+  | { kind: 'ended'; repository: Repository }
+
+/** How fetching every repository ended. */
+export interface FetchAllResult {
+  /** The user stopped it: what had been fetched by then stays, and the rest wasn't. */
+  cancelled: boolean
+  /** The repositories there were to fetch: those in the list that can be read and have a remote. */
+  total: number
+  /** Those that were fetched or failed, as their steps said. */
+  ended: Repository[]
 }
 
 /** A repository's branches. */

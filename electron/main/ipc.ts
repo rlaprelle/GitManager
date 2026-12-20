@@ -103,7 +103,7 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
   handle(IpcChannel.AddFoundRepositories, (ids) => source.addFoundRepositories(texts(ids)))
   handle(IpcChannel.RemoveRepository, (repoId) => source.removeRepository(text(repoId)))
   handle(IpcChannel.ChooseCloneFolder, () => source.chooseCloneFolder())
-  // The two handlers that talk back while they run: what they have to say goes to the window that asked.
+  // The three handlers that talk back while they run: what they have to say goes to the window that asked.
   ipc.handle(IpcChannel.FindRepositories, (event) =>
     answered(async (): Promise<FolderSearchAnswer> => {
       const found: FoundRepository[] = []
@@ -120,6 +120,9 @@ export function registerIpcHandlers(ipc: IpcRegistrar, { source, appVersion, che
     ),
   )
   handle(IpcChannel.CancelClone, () => source.cancelClone())
+  // Its answer has every repository that ended, so a step that comes after it is no loss.
+  ipc.handle(IpcChannel.FetchAll, (event) => answered(() => source.fetchAll((step) => senderOf(event)?.send(IpcEvent.FetchAllStep, step))))
+  handle(IpcChannel.CancelFetchAll, () => source.cancelFetchAll())
   handle(IpcChannel.GetReadyUpdate, () => updates?.readyVersion() ?? null)
   handle(IpcChannel.InstallUpdate, () => {
     if (!updates) throw new Error('Only the installed app updates itself')

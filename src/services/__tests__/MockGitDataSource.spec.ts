@@ -54,6 +54,17 @@ describeGitDataSourceContract('MockGitDataSource', {
   // The samples live in the folder the mock "picks", so their names are taken.
   clone: async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
   folderSearch: async () => ({ source: new MockGitDataSource(undefined, 0) }),
+  // theme-tokens fails only when it is fetched with the others, so there is nothing to mend.
+  fetchAll: async () => ({
+    // Its fetches take some steps, long enough for what a test does meanwhile, which takes no time at all.
+    source: new MockGitDataSource(undefined, 5),
+    working: 'inventory',
+    remoteBranch: 'origin/release/2.4',
+    failing: 'tokens',
+    mend: async () => {},
+    withoutRemote: 'dotfiles',
+    hold: async () => async () => {},
+  }),
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
   merge: async () => {
     const source = new MockGitDataSource()
@@ -121,6 +132,30 @@ function sourceWithInventory(change: (inventory: SampleRepository) => void): Moc
   change(repositories[0]!)
   return new MockGitDataSource(repositories)
 }
+
+describe('MockGitDataSource fetching every repository', () => {
+  const signInsOf = async (source: MockGitDataSource) => {
+    const asked: string[] = []
+    const result = await source.fetchAll((step) => void (step.kind === 'signing-in' && asked.push(step.repoId)))
+    return { asked, result }
+  }
+
+  it('asks to sign in once for the samples’ private host, and no more once that was done', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    const { asked, result } = await signInsOf(source)
+    expect(asked).toEqual(['support'])
+    expect(result.ended.filter(({ fetchProblem }) => fetchProblem !== null).map(({ id }) => id)).toEqual(['tokens'])
+    expect((await signInsOf(source)).asked).toEqual([])
+  })
+
+  it('closes the pretend sign-in when cancelled, keeping what was fetched', async () => {
+    const source = new MockGitDataSource(undefined, 1)
+    const result = await source.fetchAll((step) => void (step.kind === 'signing-in' && source.cancelFetchAll()))
+    expect(result.cancelled).toBe(true)
+    expect(result.ended.map(({ id }) => id)).toContain('inventory')
+    expect(result.ended.map(({ id }) => id)).not.toContain('support')
+  })
+})
 
 describe('MockGitDataSource clone', () => {
   it('stops a running clone when cancelled, listing nothing', async () => {

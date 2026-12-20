@@ -4,7 +4,7 @@ import { FILTERS, attentionOf, filterCountsOf, filterName, matchesFilter, noMatc
 import { repositoryMark } from '../tracking'
 
 function repository(more: Partial<Repository> = {}): Repository {
-  return { id: 'a', name: 'a', path: 'C:\\dev\\a', currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, ...more }
+  return { id: 'a', name: 'a', path: 'C:\\dev\\a', currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
 }
 
 const usual: Tracking = { kind: 'usual', upstream: 'origin/main' }
@@ -18,6 +18,8 @@ describe('attentionOf', () => {
     ['commits to pull', { sync: sync(usual, 0, 1) }, ['pull']],
     ['a folder that can’t be read', { problem: 'Folder not found' }, ['problem']],
     ['a remote branch that was deleted', { sync: sync(deleted) }, ['problem']],
+    ['a fetch that failed', { fetchProblem: 'no such host', sync: sync(usual, 1) }, ['push', 'problem']],
+    ['two problems as one', { fetchProblem: 'no such host', sync: sync(deleted) }, ['problem']],
     ['several at once', { changedFileCount: 1, sync: sync(usual, 2, 1) }, ['changes', 'push', 'pull']],
     ['counts against an unusual upstream', { sync: sync({ kind: 'other', upstream: 'team/main' }, 1) }, ['push']],
   ])('finds %s', (_what, has, kinds) => {

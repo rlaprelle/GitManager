@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import type { GitDataSource } from '../../../src/services/GitDataSource'
 import type { GitBridge } from '../../../src/types/bridge'
-import type { CloneProgress, CloneRequest, CompareSide, FoundRepository, MergeRequest } from '../../../src/types/git'
+import type { CloneProgress, CloneRequest, CompareSide, FetchAllStep, FoundRepository, MergeRequest } from '../../../src/types/git'
 import { registerIpcHandlers } from '../../main/ipc'
 import type { UpdateChecks } from '../../main/updates'
 import { IpcEvent } from '../../shared/channels'
@@ -18,9 +18,9 @@ const MERGE: MergeRequest = { branch: 'feature', into: 'main', ours: HASH, their
 
 /**
  * Every call the bridge passes straight to the data source, with arguments of the kinds the app
- * sends. cloneRepository and findRepositories are not here: their callbacks can't cross IPC, so they have tests of their own.
+ * sends. cloneRepository, findRepositories and fetchAll are not here: their callbacks can't cross IPC, so they have tests of their own.
  */
-type CallsWithEvents = 'cloneRepository' | 'onCloneProgress' | 'findRepositories' | 'onRepositoriesFound'
+type CallsWithEvents = 'cloneRepository' | 'onCloneProgress' | 'findRepositories' | 'onRepositoriesFound' | 'fetchAll' | 'onFetchAllStep'
 const GIT_CALLS: { [Method in Exclude<keyof GitBridge, CallsWithEvents>]: Parameters<GitBridge[Method]> } = {
   listRepositories: [],
   getBranches: ['repo'],
@@ -64,6 +64,7 @@ const GIT_CALLS: { [Method in Exclude<keyof GitBridge, CallsWithEvents>]: Parame
   previewDelete: ['repo', { kind: 'remote', name: 'origin/feature' }],
   deleteBranch: ['repo', { branch: { kind: 'local', name: 'feature' }, tipHash: HASH }],
   fetch: ['repo'],
+  cancelFetchAll: [],
   pull: ['repo', 'main'],
   push: ['repo', 'main'],
   getUnfinishedOperation: ['repo'],
@@ -111,7 +112,7 @@ function connectedBridge(source: GitDataSource, updates: UpdateChecks | null = n
 describe('the bridge, joined to the main process’s handlers', () => {
   it('has a test for every git call it offers', () => {
     const { bridge } = connectedBridge(recordingSource().source)
-    expect(Object.keys(bridge.git).sort()).toEqual([...GIT_CALL_NAMES, 'cloneRepository', 'onCloneProgress', 'findRepositories', 'onRepositoriesFound'].sort())
+    expect(Object.keys(bridge.git).sort()).toEqual([...GIT_CALL_NAMES, 'cloneRepository', 'onCloneProgress', 'findRepositories', 'onRepositoriesFound', 'fetchAll', 'onFetchAllStep'].sort())
   })
 
   it.each(GIT_CALL_NAMES)('%s reaches the data source with the same arguments, and brings its answer back', async (name) => {
@@ -216,6 +217,30 @@ describe('the bridge searching a folder', () => {
     const { source } = recordingSource()
     source.findRepositories = async () => Promise.reject(new Error('C:\\locked can’t be read'))
     await expect(connectedBridge(source).bridge.git.findRepositories()).rejects.toThrow('C:\\locked can’t be read')
+  })
+})
+
+describe('fetching every repository over the bridge', () => {
+  it('hears each step while it listens, and nothing once it has stopped listening', async () => {
+    const { source } = recordingSource()
+    const steps: FetchAllStep[] = [
+      { kind: 'waiting', repoId: 'a' },
+      { kind: 'fetching', repoId: 'a' },
+    ]
+    source.fetchAll = async (onStep) => {
+      steps.forEach(onStep)
+      return { cancelled: false, total: 1, ended: [] }
+    }
+    const { bridge } = connectedBridge(source)
+    const heard: FetchAllStep[] = []
+    const stopListening = bridge.git.onFetchAllStep((step) => heard.push(step))
+
+    expect(await bridge.git.fetchAll()).toEqual({ cancelled: false, total: 1, ended: [] })
+    expect(heard).toEqual(steps)
+
+    stopListening()
+    await bridge.git.fetchAll()
+    expect(heard).toEqual(steps)
   })
 })
 

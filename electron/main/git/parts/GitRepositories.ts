@@ -37,8 +37,11 @@ export class GitRepositories {
   }
 }
 
-/** What a repository's list entry says, as git reads it; `GitCliDataSource` adds the id the renderer knows it by. */
-export type RepositorySummary = Omit<Repository, 'id'>
+/**
+ * What a repository's list entry says, as git reads it; `GitCliDataSource` adds the id the renderer knows it by, and
+ * why it wasn't fetched with the others, which git doesn't know.
+ */
+export type RepositorySummary = Omit<Repository, 'id' | 'fetchProblem'>
 
 /**
  * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository it

@@ -23,6 +23,9 @@ const AVAILABLE: ButtonState = { available: true, note: null }
 /** What the buttons are before the branches are known: as usable as they ever were, saying nothing. */
 export const REMOTE_BUTTONS_UNKNOWN: RemoteButtons = { fetch: AVAILABLE, pull: AVAILABLE, push: AVAILABLE }
 
+/** Two operations never use the network in one repository at once: while it is fetched with all the others, these wait. */
+export const BEING_FETCHED = 'This repository is being fetched with the others'
+
 export const NO_BRANCH_CHECKED_OUT = 'No branch is checked out'
 /** A branch that tracks nothing goes to origin, or to the only remote: with several and no origin, there is no telling which. */
 export const NO_USUAL_REMOTE = 'No remote is called origin, so there is nowhere to push it'
@@ -123,6 +126,12 @@ export function remoteButtonsFor(branches: Branches, currentBranch: string | nul
     pull: unless(whyNoPull(local.name, tracking)),
     push: pushButton(local, tracking, branches.remotes),
   }
+}
+
+/** The three buttons of a repository being fetched with all the others; one that can't work anyway keeps its own reason. */
+export function whileBeingFetched({ fetch, pull, push }: RemoteButtons): RemoteButtons {
+  const held = (button: ButtonState) => (button.available ? unavailable(BEING_FETCHED) : button)
+  return { fetch: held(fetch), pull: held(pull), push: held(push) }
 }
 
 /**

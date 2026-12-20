@@ -5,7 +5,7 @@ import type { Repository } from '@/types/git'
 import { useRepositoryFinder } from '../repositoryFinder'
 
 function repository(id: string, more: Partial<Repository> = {}): Repository {
-  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, ...more }
+  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
 }
 
 /** Four repositories, 'api' and 'web' with changes, 'web' pinned; 'web' open. */

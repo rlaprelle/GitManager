@@ -6,7 +6,10 @@ import { repositoryMark, trackingMark } from './tracking'
 // Which repositories need attention, and the filters that show only those. What needs attention is what a repository's
 // row says in amber, worked out from the row's own marks, so that a filter can't disagree with the rows it shows.
 
-/** What can need attention in a repository. A problem is a folder that can't be read, or a remote branch that was deleted. */
+/**
+ * What can need attention in a repository. A problem is a folder that can't be read, a fetch that failed, or a remote
+ * branch that was deleted.
+ */
 export type AttentionKind = 'changes' | 'push' | 'pull' | 'problem'
 
 /** What the list can be narrowed to: one kind, or any of them. */
@@ -16,8 +19,11 @@ export type RepositoryFilter = 'any' | AttentionKind
 export const FILTERS: readonly RepositoryFilter[] = ['any', 'changes', 'push', 'pull', 'problem']
 
 /** Everything in a repository that needs attention: what its row says in amber. A muted mark ('local only') doesn't count. */
-export function attentionOf({ changedFileCount, sync, problem }: Repository): AttentionKind[] {
-  return [...when(changedFileCount > 0, 'changes'), ...(sync === null ? [] : attentionInBranch(sync)), ...when(problem !== null, 'problem')]
+export function attentionOf({ changedFileCount, sync, problem, fetchProblem }: Repository): AttentionKind[] {
+  const inBranch = sync === null ? [] : attentionInBranch(sync)
+  const kinds = [...when(changedFileCount > 0, 'changes'), ...inBranch, ...when(problem !== null || fetchProblem !== null, 'problem')]
+  // A branch deleted on the remote and a failed fetch are one 'problem'.
+  return [...new Set(kinds)]
 }
 
 /** An amber mark is the counts, or words that say what is wrong ('remote deleted'). */

@@ -21,6 +21,8 @@ import type {
   FileChange,
   FileDiff,
   FolderSearchResult,
+  FetchAllResult,
+  FetchAllStep,
   FoundRepository,
   HistoryPage,
   Hunk,
@@ -263,6 +265,26 @@ export class IpcGitDataSource implements GitDataSource {
 
   fetch(repoId: string): Promise<OperationResult> {
     return this.git.fetch(repoId)
+  }
+
+  /** Listens for the steps while it runs; the answer has every repository that ended, for steps that come after it. */
+  async fetchAll(onStep: (step: FetchAllStep) => void): Promise<FetchAllResult> {
+    const heard = new Set<string>()
+    const stopListening = this.git.onFetchAllStep((step) => {
+      if (step.kind === 'ended') heard.add(step.repository.id)
+      onStep(step)
+    })
+    try {
+      const result = await this.git.fetchAll()
+      for (const repository of result.ended) if (!heard.has(repository.id)) onStep({ kind: 'ended', repository })
+      return result
+    } finally {
+      stopListening()
+    }
+  }
+
+  cancelFetchAll(): Promise<void> {
+    return this.git.cancelFetchAll()
   }
 
   pull(repoId: string, branch: string, options?: PullOptions): Promise<OperationResult> {

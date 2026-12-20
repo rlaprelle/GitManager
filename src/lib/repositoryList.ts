@@ -1,7 +1,7 @@
 import type { Repository } from '@/types/git'
 import { fullDateLabel, headLabel, pluralize } from './format'
 import { hasEveryWord } from './find'
-import { repositoryMarkSpoken, repositorySentences } from './tracking'
+import { NOT_FETCHED_SPOKEN, notFetchedSentence, repositoryMarkSpoken, repositorySentences } from './tracking'
 
 // What the app remembers of the repository list across restarts, and what follows from it. Pure: the record is kept by
 // repositoryListMemory.ts.
@@ -129,12 +129,16 @@ export function matching(repositories: readonly Repository[], text: string): Rep
   return [...named, ...repositories.filter((repo) => !has(repo.name) && has(`${repo.path}\n${repo.name}`))]
 }
 
-/** A row as a screen reader names it, in either view: 'storefront-web on develop, 1 ahead, 7 changed'. */
-export function repositoryRowName(repo: Repository): string {
+/**
+ * A row as a screen reader names it, in either view: 'storefront-web on develop, 1 ahead, 7 changed'. `fetching` is what
+ * it shows in place of the marks while every repository is fetched ('waiting').
+ */
+export function repositoryRowName(repo: Repository, fetching = ''): string {
   const head = `${repo.name} ${repo.problem ?? `on ${headLabel(repo.currentBranch)}`}`
-  const mark = repo.sync === null ? '' : repositoryMarkSpoken(repo.sync)
+  const counts = repo.sync === null ? '' : repositoryMarkSpoken(repo.sync)
+  const marks = fetching ? [fetching] : [repo.fetchProblem === null ? '' : NOT_FETCHED_SPOKEN, counts]
   const changed = repo.changedFileCount > 0 ? `${repo.changedFileCount} changed` : ''
-  return [head, mark, changed].filter(Boolean).join(', ')
+  return [head, ...marks, changed].filter(Boolean).join(', ')
 }
 
 /**
@@ -149,7 +153,8 @@ export function repositoryDetails(repo: Repository): string {
   ]
   const latest = repo.latestCommit === null ? '' : `Last commit ${fullDateLabel(repo.latestCommit)}`
   const sync = repo.sync === null ? [] : repositorySentences(repo.sync)
-  const lines = [repo.path, repo.problem ?? checkedOutLine(repo.currentBranch), ...sync, counts.join(', '), latest, fetchedLine(repo)]
+  const notFetched = repo.fetchProblem === null ? '' : notFetchedSentence(repo.fetchProblem)
+  const lines = [repo.path, repo.problem ?? checkedOutLine(repo.currentBranch), ...sync, counts.join(', '), latest, notFetched, fetchedLine(repo)]
   return lines.filter(Boolean).join('\n')
 }
 
