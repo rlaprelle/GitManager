@@ -271,16 +271,37 @@ describe('a clean merge', () => {
     const other = gm.selectRepository('pricing')
     await settle()
     await held.callsTo('getHistory')[0]!.release()
-    // The first repository's history is no answer for the one on screen, which is still opening.
+    // The first repository's history is no answer for the one on screen, which is still opening, after the merge:
+    // the merge is over without it.
+    await merging
+    expect(gm.runningOperation.value).toBeNull()
     expect(gm.historyMessage.value).toBe('Loading history…')
-    expect(gm.runningOperation.value).toBe('merge')
 
-    held.letThrough('getHistory')
     await held.callsTo('getHistory')[1]!.release()
-    await Promise.all([opening, merging, other])
+    await Promise.all([opening, other])
+    expect(held.callsTo('getHistory').map(({ args }) => args[0])).toEqual(['inventory', 'pricing'])
     expect(gm.repository.value?.id).toBe('pricing')
+    held.letThrough('getHistory')
     expect(gm.commits.value).toEqual((await held.source.getHistory('pricing', HISTORY_LIMIT)).commits)
     expect(gm.files.value).not.toEqual([])
+  })
+
+  it('reads the merged repository only once more when the user left it, still opening, and came back', async () => {
+    const held = heldSource()
+    const gm = await loaded(held.source)
+    held.hold('getHistory')
+    const opening = gm.selectRepository('inventory')
+    await settle()
+    await picked(gm, 'bugfix/sku-null-check')
+    const merging = gm.startMerge()
+    await vi.waitFor(() => expect(gm.status.value).toMatch(/^Merged/))
+    const away = gm.selectRepository('pricing')
+    const back = gm.selectRepository('inventory')
+    await settle()
+    for (const call of held.callsTo('getHistory')) await call.release()
+    await Promise.all([opening, merging, away, back])
+    expect(gm.commits.value[0]!.message).toBe(MERGE_OF_BUGFIX)
+    expect(held.callsTo('getHistory').map(({ args }) => args[0])).toEqual(['inventory', 'pricing', 'inventory'])
   })
 
   it('keeps the dialog open with the reason when it fails', async () => {

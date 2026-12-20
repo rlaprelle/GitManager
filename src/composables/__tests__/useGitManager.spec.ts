@@ -1109,6 +1109,8 @@ describe('useGitManager', () => {
       await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
       const getHistory = vi.spyOn(held.source, 'getHistory')
       await busy.refresh({ announce: true })
+      // The window gets the focus as well: the refresh asked for out loud still says that it ran.
+      await busy.refresh()
       expect(getHistory).not.toHaveBeenCalled()
 
       held.letThrough('listRepositories')
@@ -1116,6 +1118,22 @@ describe('useGitManager', () => {
       await checkingOut
       await vi.waitFor(() => expect(busy.status.value).toBe('Refreshed inventory-service'))
       expect(getHistory).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the commit picked in another repository alone when the one left before it had opened is read at last', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      held.hold('getBranches')
+      const left = gm.selectRepository('inventory')
+      await settle()
+      held.letThrough('getBranches')
+      await gm.selectRepository('pricing')
+      await gm.selectCommit(2)
+
+      await held.callsTo('getBranches')[0]!.release()
+      await left
+      expect(gm.repository.value!.id).toBe('pricing')
+      expect(gm.selectedCommitIndex.value).toBe(2)
     })
 
     it('waits for a refresh already running before checking out', async () => {
