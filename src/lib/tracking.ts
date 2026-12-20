@@ -121,23 +121,30 @@ export function trackingSentence(tracking: Tracking): string | null {
  * The mark in a repository's row: the checked-out branch's own in the branch list (its counts, or its mark), and that the
  * repository has no remote, which only this list says. Null when there is none.
  */
-export function repositoryMark({ tracking, ahead, behind }: BranchSync): TrackingNote | null {
-  if (tracking.kind === 'no-remote') return { text: 'no remote', tone: 'muted' }
-  const counts = syncLabel({ ahead, behind })
-  return trackingMark(tracking) ?? (counts ? { text: counts, tone: 'warning' } : null)
+export function repositoryMark(sync: BranchSync): TrackingNote | null {
+  if (sync.tracking.kind === 'no-remote') return { text: 'no remote', tone: 'muted' }
+  const compared = comparedUpstream(sync)
+  const counts = compared === null ? '' : syncLabel(sync)
+  return counts ? { text: counts, tone: 'warning' } : trackingMark(sync.tracking)
+}
+
+/** The branch the counts are against; null when there is none any more, or never was, and so no counts to say. */
+function comparedUpstream({ tracking }: BranchSync): string | null {
+  return tracking.kind === 'usual' || tracking.kind === 'other' ? tracking.upstream : null
 }
 
 /** The same mark as a screen reader hears it in the row's name: '2 ahead, 1 behind', since arrows aren't read out; '' when there is none. */
 export function repositoryMarkSpoken(sync: BranchSync): string {
-  const counts = [sync.ahead > 0 && `${sync.ahead} ahead`, sync.behind > 0 && `${sync.behind} behind`].filter(Boolean)
-  return counts.length > 0 ? counts.join(', ') : (repositoryMark(sync)?.text ?? '')
+  if (comparedUpstream(sync) === null) return repositoryMark(sync)?.text ?? ''
+  return [sync.ahead > 0 && `${sync.ahead} ahead`, sync.behind > 0 && `${sync.behind} behind`].filter(Boolean).join(', ')
 }
 
 /** What the row's tooltip says of the mark, and of what has none (an unusual upstream), as whole lines. */
 export function repositorySentences(sync: BranchSync): string[] {
   const { tracking } = sync
   if (tracking.kind === 'no-remote') return [NO_REMOTE]
-  const counts = 'upstream' in tracking ? countsSentence(sync, tracking.upstream) : null
+  const compared = comparedUpstream(sync)
+  const counts = compared === null ? null : countsSentence(sync, compared)
   return [trackingSentence(tracking), counts].filter((line) => line !== null)
 }
 

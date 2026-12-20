@@ -182,6 +182,19 @@ describe('parseSummaryStatus', () => {
     })
   })
 
+  it('takes no file’s name for a header, though a rename’s old path is a field of its own', () => {
+    const renamedFrom = (old: string) => [`2 R. N... ${FILE} ${FILE} ${FILE} ${HASH} ${HASH} R100 moved ${old.length}.txt`, old]
+    const names = ['# stash 3', '# branch.upstream origin/main', '# branch.ab +4 -5']
+    expect(parseSummaryStatus(output('# branch.oid 1a2b', '# branch.head main', ...names.flatMap(renamedFrom)))).toEqual({
+      branch: 'main',
+      hasCommit: true,
+      upstream: null,
+      counts: null,
+      changedFileCount: 3,
+      stashCount: 0,
+    })
+  })
+
   it('has no upstream, counts or stashes when git gives none, and no counts for an upstream that has gone', () => {
     expect(parseSummaryStatus(output('# branch.oid 1a2b', '# branch.head main'))).toEqual({
       branch: 'main',

@@ -136,7 +136,7 @@ test.describe('how each repository stands with its remote', () => {
     await expect(own(page, 'warehouse-sync')).toHaveAccessibleDescription(/2 commits ahead of origin\/feature\/bin-locations, 1 behind .*Last fetched \w{3} \d{1,2}, \d{4}, 09:25$/)
     await expect(own(page, 'theme-tokens')).toHaveAccessibleName('theme-tokens on spike/contrast, local only')
     await expect(own(page, 'theme-tokens')).toHaveAccessibleDescription(/Not fetched since it was cloned or added$/)
-    await expect(own(page, 'dotfiles')).toHaveAccessibleDescription(/On main This repository has no remote Last commit/)
+    await expect(own(page, 'dotfiles')).toHaveAccessibleDescription(/^C:\\dev\\dotfiles On main This repository has no remote Last commit \w{3} \d{1,2}, \d{4}, 20:11$/)
 
     await showDetailedRepositories(page)
     await expectMarks()
