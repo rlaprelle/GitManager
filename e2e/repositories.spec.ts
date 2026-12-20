@@ -359,6 +359,55 @@ test.describe('showing only the repositories that need attention', () => {
     await expect(filters(page)).toHaveCount(5)
   })
 
+  test('the search button is lit while the box is open, and only then', async ({ page }) => {
+    const background = () => search(page).evaluate((button) => getComputedStyle(button).backgroundColor)
+    const lit = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('div'))
+      probe.style.backgroundColor = 'var(--color-gm-hover)'
+      const colour = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      return colour
+    })
+    expect(await background()).toBe('rgba(0, 0, 0, 0)')
+    // With the keys, so that the mouse over the button isn't what lights it.
+    await page.keyboard.press('Control+k')
+    await expect(box(page)).toBeFocused()
+    expect(await background()).toBe(lit)
+    await page.keyboard.press('Escape')
+    expect(await background()).toBe('rgba(0, 0, 0, 0)')
+  })
+
+  test('the focus ring shows on a filter that is on, which has the ring’s usual colour for its own', async ({ page }) => {
+    await page.keyboard.press('Control+k')
+    await page.keyboard.press('Tab')
+    const any = filter(page, 'Anything')
+    await expect(any).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(any).toHaveAttribute('aria-pressed', 'true')
+    const ring = await any.evaluate((button) => {
+      const { outlineStyle, outlineWidth, outlineOffset, outlineColor, backgroundColor } = getComputedStyle(button)
+      /** The contrast of two colours, as WCAG reckons it. */
+      const light = (colour: string) => {
+        const [red, green, blue] = colour.match(/[\d.]+/g)!.map((part) => {
+          const value = Number(part) / 255
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * red! + 0.7152 * green! + 0.0722 * blue! + 0.05
+      }
+      const [dark, bright] = [light(outlineColor), light(backgroundColor)].sort((a, b) => a - b)
+      return { style: outlineStyle, width: parseFloat(outlineWidth), offset: parseFloat(outlineOffset), contrast: bright! / dark! }
+    })
+    expect(ring.style).toBe('solid')
+    expect(ring.width).toBe(2)
+    expect(ring.contrast).toBeGreaterThan(3)
+    // Inside the button, so that no neighbour covers it, with some of the button's colour around it to show against.
+    expect(ring.offset).toBeLessThan(-ring.width)
+
+    const { width } = (await any.boundingBox())!
+    await page.keyboard.press('Tab')
+    expect((await any.boundingBox())!.width).toBe(width)
+  })
+
   test('a filter stays on while repositories are opened, and the one worked in keeps its row until another is', async ({ page }) => {
     await search(page).click()
     await filter(page, 'Commits to push').click()

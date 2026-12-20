@@ -1583,6 +1583,15 @@ describe('useGitManager cloning', () => {
     expect(gm.runningOperation.value).toBeNull()
   })
 
+  it('takes the text and the filter off the repository list, so that the clone can be seen', async () => {
+    const { gm } = await cloningManager()
+    gm.findText.value = 'pricing'
+    gm.repositoryFilter.value = 'problem'
+    await gm.cloneRepository(request)
+    expect([gm.findText.value, gm.repositoryFilter.value]).toEqual(['', null])
+    expect(gm.foundRepositories.value.map((repo) => repo.name)).toContain('tools')
+  })
+
   it('keeps the dialog open with the reason when the clone fails, so it can be corrected', async () => {
     const { gm } = await cloningManager()
     await gm.cloneRepository({ url: 'https://example.com/pricing-api.git', name: 'pricing-api' })
