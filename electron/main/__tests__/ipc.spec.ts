@@ -157,7 +157,10 @@ describe('registerIpcHandlers', () => {
     expect(sent.filter(([, step]) => (step as FetchAllStep).kind === 'ended')).toHaveLength(answer.value.total)
     expect(await handlers.get(IpcChannel.CancelFetchAll)!(window)).toEqual({ ok: true, value: undefined })
     // A window that closes meanwhile hears nothing more, which stops nothing.
-    const closed = { sender: { send: () => Promise.reject(new Error('closed')), isDestroyed: () => true } }
+    const send = () => {
+      throw new Error('Object has been destroyed')
+    }
+    const closed = { sender: { send, isDestroyed: () => true } }
     expect(await handlers.get(IpcChannel.FetchAll)!(closed)).toMatchObject({ ok: true, value: { total: answer.value.total } })
     // A caller with no window to hear it is answered all the same.
     expect(await handlers.get(IpcChannel.FetchAll)!(null)).toMatchObject({ ok: true, value: { total: answer.value.total } })

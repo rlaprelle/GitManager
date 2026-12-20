@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process'
 import { rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { promisify } from 'node:util'
 import { expect, test } from '@playwright/test'
 import {
   cloneOriginInFixture,
@@ -29,14 +31,24 @@ async function repositoryBehind(): Promise<string> {
   return repo
 }
 
-/** Makes the remote's side of git wait while a file exists, so that a fetch takes until `release`. */
-async function holdFetching(repo: string): Promise<{ release: () => Promise<void> }> {
+/** Makes the remote's side of git wait while a file exists, so that a fetch takes until `release`. `uploadPack` is the script that waits. */
+async function holdFetching(repo: string): Promise<{ release: () => Promise<void>; uploadPack: string }> {
   const held = `${repo}-held`.replaceAll('\\', '/')
   const uploadPack = `${repo}-upload-pack.sh`.replaceAll('\\', '/')
   await writeFile(held, '')
   await writeFile(uploadPack, `#!/bin/sh\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
   await gitInFixture(fixtures, repo, 'config', 'remote.origin.uploadpack', `sh '${uploadPack}'`)
-  return { release: () => rm(held, { force: true }) }
+  return { release: () => rm(held, { force: true }), uploadPack }
+}
+
+/** The command lines of this machine's processes that name a file. */
+async function runningWith(file: string): Promise<string[]> {
+  const [program, ...args] =
+    process.platform === 'win32'
+      ? ['powershell', '-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object CommandLine']
+      : ['ps', '-eo', 'args']
+  const { stdout } = await promisify(execFile)(program!, args, { maxBuffer: 64 * 1024 * 1024 })
+  return stdout.split('\n').filter((line) => line.includes(file))
 }
 
 test('fetches every repository: each row and the open one’s header show what came, and a failure names its reason', async () => {
@@ -92,18 +104,21 @@ test('a repository being fetched holds back its Fetch, Pull and Push; cancelling
   }
 })
 
-test('closing the app while it fetches stops git before the app ends', async () => {
+test('closing the app while it fetches leaves nothing that git started running', async () => {
   const held = await repositoryBehind()
-  const { release } = await holdFetching(held)
+  const { release, uploadPack } = await holdFetching(held)
   try {
     await launch([{ id: 'held', path: held }])
     await expect(status()).toHaveText('Ready')
     await button('Fetch every repository').click()
     await expect(row(held)).toHaveAccessibleName(/, fetching/)
+    await expect.poll(async () => (await runningWith(uploadPack)).length).toBeGreaterThan(0)
     const ended = new Promise<void>((resolve) => app!.process().once('exit', () => resolve()))
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close())
-    // Git is still held: only stopping it lets the app end.
     await ended
+    // Windows ends git with the app by itself, but not what git started: an ssh, or a sign-in window.
+    // The stand-in is one of those, and is still held, so it wouldn't end of itself.
+    await expect.poll(() => runningWith(uploadPack)).toEqual([])
   } finally {
     await release()
   }

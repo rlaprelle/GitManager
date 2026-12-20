@@ -84,7 +84,7 @@ export function startApp<Window extends WindowLike>(electron: ElectronLike<Windo
     const thisMachine = thisComputer({ trashItem })
     const source = new GitCliDataSource(new RepositoryLibrary(repositories, pickers, () => thisMachine), gitParts())
     app.on('will-quit', (event) => {
-      // Git would go on without the app, a sign-in window with it: the app ends once nothing runs any more.
+      // What git has started (ssh, a sign-in window) would outlive the app: it ends once nothing runs any more.
       if (!source.isFetchingAll) return
       event.preventDefault()
       void source.cancelFetchAll().then(() => app.quit())
