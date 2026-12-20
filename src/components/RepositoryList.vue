@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUpdate, onMounted, onUpdated, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Repository } from '@/types/git'
+import { useAnnouncement } from '@/composables/useAnnouncement'
 import { useFindBox } from '@/composables/useFindBox'
 import { useListKeys } from '@/composables/useListKeys'
+import { CANCEL_FETCH_ALL, FETCH_ALL, type FetchAllProgress, type FetchStep, fetchAllHeading, fetchAllSpoken } from '@/lib/fetchAllWords'
 import { isFinding } from '@/lib/find'
 import { type FilterCounts, type RepositoryFilter, filterCountsOf, matchesFilter, noMatchMessage } from '@/lib/repositoryFilter'
 import type { RepositoryOrder, RepositoryView } from '@/lib/repositoryList'
@@ -29,8 +31,16 @@ const props = withDefaults(
     filter?: RepositoryFilter | null
     /** How many repositories each filter shows. */
     filterCounts?: FilterCounts
+    /** False hides the button that fetches every repository (a host that can't fetch). */
+    canFetch?: boolean
+    /** Every repository is being fetched: the button cancels it. */
+    fetchingAll?: boolean
+    /** How far that has come, once there is something to count. */
+    fetchAllProgress?: FetchAllProgress | null
+    /** Where each repository is meanwhile, by id; one that is done, or has nothing to fetch, isn't there. */
+    fetchSteps?: Readonly<Record<string, FetchStep>>
   }>(),
-  { canClone: true, view: 'compact', order: 'name', pinned: () => [], findText: '', filter: null, filterCounts: () => filterCountsOf([]) },
+  { canClone: true, view: 'compact', order: 'name', pinned: () => [], findText: '', filter: null, filterCounts: () => filterCountsOf([]), canFetch: true, fetchingAll: false, fetchAllProgress: null, fetchSteps: () => ({}) },
 )
 
 const emit = defineEmits<{
@@ -40,6 +50,8 @@ const emit = defineEmits<{
   move: [id: string]
   add: []
   clone: []
+  fetchAll: []
+  cancelFetchAll: []
   remove: [id: string]
   view: [view: RepositoryView]
   order: [order: RepositoryOrder]
@@ -72,6 +84,10 @@ async function show(id: string | undefined): Promise<void> {
   await nextTick()
   rowOf(id)?.scrollIntoView?.({ block: 'nearest' })
 }
+
+/** The heading counts while every repository is fetched; heard, not more often than can be followed. */
+const fetchAllLabel = computed(() => (props.fetchingAll ? CANCEL_FETCH_ALL : FETCH_ALL))
+const announced = useAnnouncement(() => (props.fetchAllProgress ? fetchAllSpoken(props.fetchAllProgress) : ''))
 
 const finding = computed(() => isFinding(props.findText))
 /** The list is narrowed, by the text or by a filter. */
@@ -203,8 +219,22 @@ const headerButton =
   >
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->
     <div class="flex flex-none items-center justify-between px-4 pb-2">
-      <h2 :id="headingId" class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
+      <h2 :id="headingId" aria-label="Repositories" class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">
+        {{ fetchAllProgress ? fetchAllHeading(fetchAllProgress) : 'Repositories' }}
+      </h2>
+      <span class="sr-only" role="status" data-testid="fetch-all-announced">{{ announced }}</span>
       <div class="flex items-center gap-0.5">
+        <!-- One button, so the keyboard stays on it: what it does is in its name. -->
+        <button
+          v-if="canFetch"
+          type="button"
+          :aria-label="fetchAllLabel"
+          :title="fetchAllLabel"
+          :class="[headerButton, fetchingAll ? 'bg-gm-hover' : 'bg-transparent']"
+          @click="fetchingAll ? $emit('cancelFetchAll') : $emit('fetchAll')"
+        >
+          <GmIcon :name="fetchingAll ? 'remove' : 'fetch'" />
+        </button>
         <button
           type="button"
           aria-label="Find or filter repositories"
@@ -270,6 +300,7 @@ const headerButton =
           :selected="repo.id === selectedId"
           :pinned="pinned.includes(repo.id)"
           :view="view"
+          :fetch-step="fetchSteps[repo.id]"
           :class="startsUnpinned(index) && LINE_ABOVE"
           :tabindex="tabindexOf(index)"
           @select="$emit('select', repo.id)"

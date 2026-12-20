@@ -285,6 +285,10 @@ export class GitCliDataSource implements GitDataSource {
     return this.all.run(this.fetchAllWork, onStep)
   }
 
+  get isFetchingAll(): boolean {
+    return this.all.isRunning
+  }
+
   cancelFetchAll(): Promise<void> {
     return this.all.cancel()
   }

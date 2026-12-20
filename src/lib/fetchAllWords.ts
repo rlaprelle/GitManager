@@ -5,14 +5,14 @@ import { pluralWord, pluralize } from './format'
 
 export const FETCH_ALL = 'Fetch every repository'
 export const CANCEL_FETCH_ALL = 'Cancel fetching every repository'
+export const FETCHING_ALL = 'Fetching every repository…'
 export const NOTHING_TO_FETCH = 'No repository here has a remote to fetch from'
 
-const STEP_WORDS = { waiting: 'waiting', fetching: 'fetching', 'signing-in': 'signing in' } as const
+/** Where a repository is that is still to be fetched, or being fetched. */
+export type FetchStep = Exclude<FetchAllStep['kind'], 'ended'>
 
-/** What a row says where its marks are while it is waiting, fetched or signed in to; null once its fetch is over. */
-export function fetchStepLabel(step: FetchAllStep | undefined): string | null {
-  return step === undefined || step.kind === 'ended' ? null : STEP_WORDS[step.kind]
-}
+/** What a row says of it, where its marks are. */
+export const FETCH_STEP_LABELS: Readonly<Record<FetchStep, string>> = { waiting: 'waiting', fetching: 'fetching', 'signing-in': 'signing in' }
 
 /** How far it has come: the repositories that are done, fetched or not, of those there are to fetch. */
 export interface FetchAllProgress {

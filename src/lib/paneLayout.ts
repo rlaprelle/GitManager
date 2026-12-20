@@ -29,8 +29,8 @@ const REPOSITORIES_MIN = 188
  * side (720), the diff column beside the file list (480), History's own minimum (220), Branches' own.
  */
 export const PANE_LIMITS: Readonly<Record<Pane, { min: number; reserve: number }>> = {
-  // The sidebar's least width keeps Repositories' heading whole: its name and four buttons.
-  sidebar: { min: 250, reserve: 720 },
+  // The sidebar's least width keeps Repositories' heading whole: its name and five buttons.
+  sidebar: { min: 272, reserve: 720 },
   repositories: { min: REPOSITORIES_MIN, reserve: BRANCHES_MIN },
   stashes: { min: STASHES_MIN, reserve: BRANCHES_MIN },
   diff: { min: 240, reserve: 220 },
@@ -76,7 +76,7 @@ export function parsePaneSizes(text: string | null): PaneSizes {
   const sizes: PaneSizes = { ...NO_PANE_SIZES }
   for (const pane of PANES) {
     const value = saved[pane]
-    // A minimum may have been raised since the size was saved (the sidebar's was, to fit four buttons in a heading).
+    // A minimum may have been raised since the size was saved (the sidebar's was, to fit the buttons in a heading).
     if (typeof value === 'number' && Number.isFinite(value) && value > 0) sizes[pane] = Math.max(PANE_LIMITS[pane].min, Math.round(value))
   }
   return sizes

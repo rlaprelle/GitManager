@@ -18,6 +18,10 @@ describe('clampPaneSize', () => {
 })
 
 describe('PANE_LIMITS', () => {
+  it('keeps the sidebar wide enough for Repositories’ heading and its five buttons', () => {
+    expect(PANE_LIMITS.sidebar.min).toBe(272)
+  })
+
   it('keeps Branches’ one minimum beside each of the others, and gives Repositories and Branches more than Stashes for their find boxes', () => {
     const { repositories, stashes } = PANE_LIMITS
     expect(repositories.reserve).toBe(stashes.reserve)

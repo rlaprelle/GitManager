@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { GitDataSource, RepositoryOperation, RunningOperation } from '@/services/GitDataSource'
 import type {
   BlockedChanges,
@@ -31,7 +31,7 @@ import { DIFF_TOO_LARGE, type DiffSize, diffSize, isDiffTooLarge, isLargeDiff } 
 import { divergedElsewhereMessage } from '@/lib/merge'
 import { headLabel as describeHead, pluralize, shortHash, splitPath } from '@/lib/format'
 import { lastOpenedId, repositoryMessage, repositoryToOpen } from '@/lib/repositoryList'
-import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor } from '@/lib/remoteButtons'
+import { NO_BRANCH_CHECKED_OUT, REMOTE_BUTTONS_UNKNOWN, type RemoteButtons, remoteButtonsFor, whileBeingFetched } from '@/lib/remoteButtons'
 import { type HeaderNote, headerTracking, syncOf, trackingOf } from '@/lib/tracking'
 import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
 import { stashRefName } from '@/lib/stash'
@@ -40,6 +40,7 @@ import { isWorkingTreeChange } from '@/lib/workingTree'
 import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
 import { type DiffModeMemory, diffModeMemory } from './diffModeMemory'
+import { useFetchAllFlow } from './fetchAllFlow'
 import { type LatestLoad, latestLoad } from './latestLoad'
 import { useFolderSearchFlow } from './folderSearchFlow'
 import { type MergeDrafts, mergeDrafts } from './mergeDrafts'
@@ -311,11 +312,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   /**
    * Whether Fetch, Pull and Push can work in the open repository, and what each button says of itself.
    * Until its branches are known (they are loading, or couldn't be read) nothing is held back, and
-   * the data source has the last word.
+   * the data source has the last word. While it is being fetched with the others, none of the three can.
    */
   const remoteButtons = computed<RemoteButtons>(() => {
     const repo = repository.value
-    return repo && branchesKnown.value ? remoteButtonsFor(branches.value, repo.currentBranch) : REMOTE_BUTTONS_UNKNOWN
+    const buttons = repo && branchesKnown.value ? remoteButtonsFor(branches.value, repo.currentBranch) : REMOTE_BUTTONS_UNKNOWN
+    return fetching.openIsFetched.value ? whileBeingFetched(buttons) : buttons
   })
 
   /** What the history pane says instead of rows: loading, couldn't load, or no commits; null when it has rows. */
@@ -1197,6 +1199,53 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     return found.left
   }
 
+  // ---- fetching every repository (see fetchAllFlow.ts) ----
+
+  const fetching = useFetchAllFlow({ source, report, repositories, repository, showFetched })
+
+  /** Those whose fetch ended since the list began to be read, which may have read them before. */
+  const fetchedMeanwhile = new Map<string, Repository>()
+
+  /** A repository has been fetched with the others, or couldn't be: its row says so, and the open one is read again. */
+  function showFetched(fetched: Repository): void {
+    fetchedMeanwhile.set(fetched.id, fetched)
+    repositories.value = repositories.value.map((listed) => afterFetch(listed, fetched))
+    if (repository.value?.id !== fetched.id) return
+    // The branch list on screen is still the one read before: the row says the same until both are read again.
+    agreeOnSync()
+    void rereadFetched(fetched.id)
+  }
+
+  /**
+   * Reads the open repository again after its fetch, as a refresh does: nothing on screen goes blank, and the selection
+   * stays. An operation, a refresh or an opening under way comes first: each reads for itself, and would be in its way.
+   */
+  async function rereadFetched(repoId: string): Promise<void> {
+    await quiet()
+    const open = repository.value
+    if (open?.id !== repoId) return
+    refreshInFlight = reread(() => rereadOpenRepository(open))
+    await refreshInFlight
+    refreshInFlight = null
+  }
+
+  /** An operation is changing the open repository. A clone, which may take minutes, has nothing to do with it. */
+  const openChanging = computed(() => operationRunning.value && runningOperation.value !== 'clone')
+
+  /** Waits until nothing is read or changed in the open repository. */
+  async function quiet(): Promise<void> {
+    while (refreshInFlight || openingRepository() || openChanging.value) {
+      if (openChanging.value) await operationOver()
+      else await (refreshInFlight ?? openingReads)
+    }
+  }
+
+  function operationOver(): Promise<void> {
+    return new Promise((resolve) => {
+      const stop = watch(openChanging, () => (stop(), resolve()), { flush: 'sync' })
+    })
+  }
+
   /** Runs one repository operation, unless one is running already; `runningOperation` names it until `work` ends. */
   async function runOperation(
     name: RepositoryOperation,
@@ -1479,8 +1528,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   async function listedNow(): Promise<Repository[]> {
     for (;;) {
       const before = listChanges
+      fetchedMeanwhile.clear()
       const listed = await source.listRepositories()
-      if (listChanges === before) return listed
+      if (listChanges === before) return listed.map((repo) => afterFetch(repo, fetchedMeanwhile.get(repo.id)))
     }
   }
 
@@ -1789,6 +1839,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     ...resolving.screen,
     completeMerge,
     ...deleting,
+    ...fetching.screen,
     ...staging,
     ...stashing,
     ...returning.screen,
@@ -1930,6 +1981,17 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 function checkedOutBranch(repo: Repository): string {
   if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
   return repo.currentBranch
+}
+
+/**
+ * A row once its repository's fetch is over: only what a fetch changes, since the rest may have been changed here
+ * meanwhile. The counts are about the branch that was checked out when they were read.
+ */
+function afterFetch(listed: Repository, fetched: Repository | undefined): Repository {
+  if (fetched?.id !== listed.id) return listed
+  const { lastFetch, fetchProblem } = fetched
+  const sync = fetched.currentBranch === listed.currentBranch ? fetched.sync : listed.sync
+  return { ...listed, lastFetch, fetchProblem, sync }
 }
 
 const COMPARE_FAILED = 'Couldn’t compare files'

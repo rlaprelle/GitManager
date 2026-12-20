@@ -155,10 +155,10 @@ async function answered<T>(work: () => Promise<T> | T): Promise<IpcResult<T>> {
   }
 }
 
-/** The window an IPC call came from, to send it events. */
+/** The window an IPC call came from, to send it events; null once it has closed, though the call may still run. */
 function senderOf(event: unknown): { send(channel: string, ...args: unknown[]): void } | null {
-  const sender = (event as { sender?: { send?: unknown } } | null)?.sender
-  return typeof sender?.send === 'function' ? (sender as { send(channel: string, ...args: unknown[]): void }) : null
+  const sender = (event as { sender?: { send?: unknown; isDestroyed?: () => boolean } } | null)?.sender
+  return typeof sender?.send === 'function' && !sender.isDestroyed?.() ? (sender as { send(channel: string, ...args: unknown[]): void }) : null
 }
 
 const NOT_A_COMPARE_SIDE = 'Expected a file to compare: { kind: "repository", repoId, branch, path } or { kind: "file", fileId }'

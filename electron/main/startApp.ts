@@ -30,6 +30,7 @@ export interface AppLike {
   /** True for the first copy running on this data folder; every later one gets false, and the first hears 'second-instance'. */
   requestSingleInstanceLock(): boolean
   on(event: 'window-all-closed' | 'second-instance', listener: () => void): unknown
+  on(event: 'will-quit', listener: (event: { preventDefault(): void }) => void): unknown
   quit(): void
 }
 
@@ -82,6 +83,12 @@ export function startApp<Window extends WindowLike>(electron: ElectronLike<Windo
     const trashItem = (path: string) => shell.trashItem(path)
     const thisMachine = thisComputer({ trashItem })
     const source = new GitCliDataSource(new RepositoryLibrary(repositories, pickers, () => thisMachine), gitParts())
+    app.on('will-quit', (event) => {
+      // Git would go on without the app, a sign-in window with it: the app ends once nothing runs any more.
+      if (!source.isFetchingAll) return
+      event.preventDefault()
+      void source.cancelFetchAll().then(() => app.quit())
+    })
     const tellWindowsUpdateIsReady = (version: string) => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IpcEvent.UpdateReady, version)
     }

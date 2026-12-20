@@ -71,6 +71,11 @@ export class FetchAll {
     }
   }
 
+  /** A run has begun that hasn't ended, or been stopped to the end. */
+  get isRunning(): boolean {
+    return this.stopRunning !== null
+  }
+
   /** Stops the run, if there is one, and resolves once nothing of it is left running. */
   async cancel(): Promise<void> {
     this.stopRunning?.abort()

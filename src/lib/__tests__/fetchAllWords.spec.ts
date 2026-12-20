@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Repository } from '@/types/git'
-import { fetchAllHeading, fetchAllOutcome, fetchAllSpoken, fetchStepLabel } from '../fetchAllWords'
+import { fetchAllHeading, fetchAllOutcome, fetchAllSpoken } from '../fetchAllWords'
 
 const ended = (problems: Record<string, string | null>) =>
   Object.entries(problems).map(([name, fetchProblem]) => ({ id: name, name, fetchProblem }) as Repository)
@@ -36,14 +36,6 @@ describe('fetchAllOutcome', () => {
 })
 
 describe('the words while it runs', () => {
-  it('says where a row is until its fetch is over', () => {
-    expect(fetchStepLabel(undefined)).toBeNull()
-    expect(fetchStepLabel({ kind: 'waiting', repoId: 'a' })).toBe('waiting')
-    expect(fetchStepLabel({ kind: 'fetching', repoId: 'a' })).toBe('fetching')
-    expect(fetchStepLabel({ kind: 'signing-in', repoId: 'a' })).toBe('signing in')
-    expect(fetchStepLabel({ kind: 'ended', repository: ended({ a: null })[0]! })).toBeNull()
-  })
-
   it('counts in the heading, and says what it counts to a screen reader', () => {
     expect(fetchAllHeading({ done: 2, total: 7 })).toBe('2 of 7')
     expect(fetchAllSpoken({ done: 2, total: 7 })).toBe('Fetching every repository: 2 of 7 done')
