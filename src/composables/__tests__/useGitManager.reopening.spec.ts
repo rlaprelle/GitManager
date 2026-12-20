@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
+import type { RepositoryFilter } from '@/lib/repositoryFilter'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { diffModeMemory } from '../diffModeMemory'
 import { repositoryListMemory } from '../repositoryListMemory'
 import { REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
+import { heldSource, settle } from './heldSource'
 import { memoryStorage } from './storages'
 
 // The app closed and opened again: what comes back, and what opens when that can't.
@@ -227,6 +229,78 @@ describe('finding a repository', () => {
     expect(found(gm)).toEqual(['inventory', 'storefront', 'warehouse'])
     await gm.selectRepository('warehouse')
     expect(found(gm)).toEqual(['storefront', 'warehouse'])
+  })
+
+  describe('while an operation reads again what it changed', () => {
+    /** The app with a repository open and a filter on that it matches; then the answers named are held back. */
+    async function filtering(id: string, filter: RepositoryFilter) {
+      // Without the submodule with changes of its own inside, which no commit takes.
+      const samples = structuredClone(sampleRepositories).map((repo) => ({ ...repo, workingTree: repo.workingTree.filter((change) => !change.path.endsWith('design-tokens')) }))
+      const mock = new MockGitDataSource(samples)
+      await mock.setCommitIdentity(id, { name: 'Sam Rivera', email: 'sam@example.com' })
+      const held = heldSource(mock)
+      const gm = useGitManager(held.source, { comparePaths: { ...SAMPLE_COMPARE_PATHS }, repositoryListMemory: repositoryListMemory(memoryStorage()) })
+      await gm.load()
+      await gm.selectRepository(id)
+      gm.repositoryFilter.value = filter
+      return { gm, held }
+    }
+
+    it('counts a push once the branches say so, before the list is read, and keeps the row throughout', async () => {
+      const { gm, held } = await filtering('inventory', 'push')
+      held.hold('getBranches', 'listRepositories')
+      const pushing = gm.push()
+      const states: unknown[] = []
+      const look = () => states.push([gm.filterCounts.value.push, found(gm).includes('inventory')])
+      await settle()
+      look()
+      await held.callsTo('getBranches')[0]!.release()
+      await settle()
+      look()
+      await held.callsTo('listRepositories')[0]!.release()
+      await pushing
+      look()
+      expect(states).toEqual([[3, true], [2, true], [2, true]])
+      held.letThrough('getBranches', 'listRepositories')
+      await gm.selectRepository('storefront')
+      expect(found(gm)).toEqual(['storefront', 'warehouse'])
+    })
+
+    it('counts a commit of everything once the changes are read, before the list is, and keeps the row throughout', async () => {
+      const { gm, held } = await filtering('storefront', 'changes')
+      await gm.stageAll()
+      gm.setCommitDraft({ summary: 'Show the empty cart', description: '' })
+      held.hold('getWorkingTreeFiles', 'listRepositories')
+      const committing = gm.commitStaged()
+      await settle()
+      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([1, ['storefront']])
+      await held.callsTo('getWorkingTreeFiles')[0]!.release()
+      await settle()
+      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([0, ['storefront']])
+      held.letThrough('getWorkingTreeFiles')
+      await held.callsTo('listRepositories')[0]!.release()
+      await committing
+      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([0, ['storefront']])
+    })
+
+    it('keeps the row through a checkout of a branch with nothing to push, and while the branches are not known', async () => {
+      const { gm, held } = await filtering('inventory', 'push')
+      held.hold('getBranches', 'listRepositories')
+      // Opened again, so its branches are being read: a checkout leaves nothing to say of the new branch until they are.
+      const opening = gm.selectRepository('inventory')
+      const switching = gm.checkoutBranch('main')
+      await settle()
+      expect(gm.repository.value).toMatchObject({ currentBranch: 'main', sync: null })
+      expect([gm.filterCounts.value.push, found(gm).includes('inventory')]).toEqual([2, true])
+      held.letThrough('getBranches', 'listRepositories')
+      for (const call of [...held.callsTo('getBranches'), ...held.callsTo('listRepositories')]) await call.release()
+      await Promise.all([opening, switching])
+      expect(gm.repository.value!.sync).not.toBeNull()
+      expect([gm.filterCounts.value.push, found(gm).includes('inventory')]).toEqual([2, true])
+      // Back on the branch with commits to push, it counts again.
+      await gm.checkoutBranch('feature/stock-reservations')
+      expect([gm.filterCounts.value.push, found(gm)]).toEqual([3, ['inventory', 'storefront', 'warehouse']])
+    })
   })
 
   it('leaves the filter on when the open repository is removed, and opens what it would open without one', async () => {
