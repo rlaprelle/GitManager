@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { rm, writeFile } from 'node:fs/promises'
+import { access, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, test } from '@playwright/test'
@@ -31,14 +31,20 @@ async function repositoryBehind(): Promise<string> {
   return repo
 }
 
-/** Makes the remote's side of git wait while a file exists, so that a fetch takes until `release`. `uploadPack` is the script that waits. */
-async function holdFetching(repo: string): Promise<{ release: () => Promise<void>; uploadPack: string }> {
+/**
+ * Makes the remote's side of git wait while a file exists, so that a fetch takes until `release`. `uploadPack` is the
+ * script that waits, and `waiting` says it has begun to. Git starts it through `sh -c`, whose command line names the
+ * script too, a moment before the script's own process exists: only the script can say that it does.
+ */
+async function holdFetching(repo: string): Promise<{ release: () => Promise<void>; uploadPack: string; waiting: () => Promise<boolean> }> {
   const held = `${repo}-held`.replaceAll('\\', '/')
+  const began = `${repo}-waiting`.replaceAll('\\', '/')
   const uploadPack = `${repo}-upload-pack.sh`.replaceAll('\\', '/')
   await writeFile(held, '')
-  await writeFile(uploadPack, `#!/bin/sh\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
+  await writeFile(uploadPack, `#!/bin/sh\n: > '${began}'\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
   await gitInFixture(fixtures, repo, 'config', 'remote.origin.uploadpack', `sh '${uploadPack}'`)
-  return { release: () => rm(held, { force: true }), uploadPack }
+  const waiting = () => access(began).then(() => true, () => false)
+  return { release: () => rm(held, { force: true }), uploadPack, waiting }
 }
 
 /** The command lines of this machine's processes that name a file. */
@@ -106,13 +112,13 @@ test('a repository being fetched holds back its Fetch, Pull and Push; cancelling
 
 test('closing the app while it fetches leaves nothing that git started running', async () => {
   const held = await repositoryBehind()
-  const { release, uploadPack } = await holdFetching(held)
+  const { release, uploadPack, waiting } = await holdFetching(held)
   try {
     await launch([{ id: 'held', path: held }])
     await expect(status()).toHaveText('Ready')
     await button('Fetch every repository').click()
     await expect(row(held)).toHaveAccessibleName(/, fetching/)
-    await expect.poll(async () => (await runningWith(uploadPack)).length).toBeGreaterThan(0)
+    await expect.poll(waiting).toBe(true)
     const ended = new Promise<void>((resolve) => app!.process().once('exit', () => resolve()))
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close())
     await ended

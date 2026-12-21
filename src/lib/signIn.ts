@@ -61,13 +61,20 @@ export function withoutCredentials(text: string): string {
 const NOT_THE_REASON = /^(?:hint:|warning:|\*\*|@)/i
 /** Ssh says this last, under ten lines of warning. */
 const CHANGED_HOST = /^Host key for \S+ has changed/m
+/** Who is speaking: git, or the server through it. */
+const SPEAKER = /^(?:fatal|error|remote):\s*/
+/**
+ * A line with words in it. Servers frame what they say with lines that have none: an empty `remote:` line, or a rule
+ * of `=` (GitLab, for a project that isn't there).
+ */
+const HAS_WORDS = /[\p{L}\p{N}]/u
 
 /** Why a fetch failed, as one line that follows "Couldn’t fetch tools: ", from all git wrote to stderr. */
 export function fetchFailureReason(stderr: string): string {
   const changed = CHANGED_HOST.exec(stderr)
   if (changed) return `${lowerFirst(changed[0])}, so it may not be the same computer: check it in a terminal`
-  const line = stderr.split(/\r?\n/).find((candidate) => candidate.trim() && !NOT_THE_REASON.test(candidate)) ?? ''
-  const reason = line.replace(/^(?:fatal|error|remote): /, '').trim()
+  const said = stderr.split(/\r?\n/).filter((line) => !NOT_THE_REASON.test(line))
+  const reason = said.map((line) => line.replace(SPEAKER, '').trim()).find((line) => HAS_WORDS.test(line)) ?? ''
   return withoutCredentials(reason.replace(/\.$/, '')) || 'git gave no reason'
 }
 

@@ -65,13 +65,12 @@ export class FetchAll {
     if (this.stopRunning) throw new Error(ALREADY_FETCHING_ALL)
     const stop = new AbortController()
     this.stopRunning = stop
-    const run = new FetchAllRun(work, this.turns, stop, onStep).toTheEnd()
-    this.running = run.catch(() => {})
-    try {
-      return await run
-    } finally {
+    // Over before `running` resolves, so that whoever waits for a cancel finds nothing running.
+    const run = new FetchAllRun(work, this.turns, stop, onStep).toTheEnd().finally(() => {
       this.stopRunning = null
-    }
+    })
+    this.running = run.catch(() => {})
+    return run
   }
 
   /** A run has begun that hasn't ended, or been stopped to the end. */
