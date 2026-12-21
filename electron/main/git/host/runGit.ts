@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile } from 'node:child_process'
-import { MAX_GIT_OUTPUT_BYTES } from '../../../src/lib/largeDiff'
+import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
+import { withoutCredentials } from '../../../../src/lib/signIn'
 import { type StoppableProcess, stopProcessTree } from './processTree'
 
 /** A git command failed; the message is git's own explanation, without its "fatal:" prefix. */
@@ -73,6 +74,8 @@ export interface RunGitOptions {
    * `--pathspec-from-file=-`, which no command line could be too long for, or a patch, as bytes.
    */
   input?: string | Buffer
+  /** How an abort stops git, when a caller (a test) wants other than the host's way. */
+  stopping?: Stopping
 }
 
 /** How a command that talks to a remote runs: where git and ssh ask for sign-in, and when a stalled transfer fails. */
@@ -123,7 +126,8 @@ const STOPPED = 'Git was stopped'
  * Runs the installed git with an argument list (no shell) in `cwd`, resolving with its stdout.
  * `stopping` is a parameter so tests can stop git alone, or not at all, and wait less.
  */
-export function runGit(cwd: string, args: string[], options: RunGitOptions = {}, stopping: Stopping = STOPPING): Promise<string> {
+export function runGit(cwd: string, args: string[], options: RunGitOptions = {}, hostStopping: Stopping = STOPPING): Promise<string> {
+  const stopping = options.stopping ?? hostStopping
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
@@ -226,9 +230,10 @@ function environmentFor(network: NetworkAccess | undefined): NodeJS.ProcessEnv {
 
 /**
  * The first line git wrote to stderr, without its 'fatal: ' / 'error: ' prefix. Advice lines
- * ('hint: ...') are skipped: git prints them before the error they explain.
+ * ('hint: ...') are skipped: git prints them before the error they explain. Git leaves a password out of an address it
+ * names, but not a token given as the user name.
  */
 export function gitMessage(stderr: string): string {
   const line = stderr.split(/\r?\n/).find((candidate) => candidate.trim() && !candidate.startsWith('hint:')) ?? ''
-  return line.replace(/^(fatal|error): /, '').trim()
+  return withoutCredentials(line.replace(/^(fatal|error): /, '').trim())
 }

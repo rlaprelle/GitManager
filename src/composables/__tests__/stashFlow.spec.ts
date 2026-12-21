@@ -33,6 +33,49 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('going to another repository while one with a stash is being read', () => {
+  const countOf = (gm: Manager, id: string) => gm.repositories.value.find((repo) => repo.id === id)!.stashCount
+
+  it.each([
+    ['opened', (gm: Manager) => gm.selectRepository('storefront')],
+    ['refreshed', (gm: Manager) => gm.refresh()],
+  ])('keeps the number of its stashes when it was being %s, its stashes read before its history', async (_, read) => {
+    const held = heldSource(samples().source)
+    const gm = await onStorefront(held.source)
+    held.hold('getHistory')
+    const reading = read(gm)
+    await vi.waitFor(() => expect(held.callsTo('getHistory')).toHaveLength(1))
+    await settle()
+    held.letThrough('getHistory')
+    await gm.selectRepository('inventory')
+
+    await held.callsTo('getHistory')[0]!.release()
+    await reading
+    expect(gm.stashes.value).toEqual([])
+    expect(countOf(gm, 'storefront')).toBe(1)
+    expect(countOf(gm, 'inventory')).toBe(0)
+  })
+
+  it('doesn’t read the files of a stash picked there again', async () => {
+    const held = heldSource(samples().source)
+    const gm = useGitManager(held.source, { comparePaths: { ...SAMPLE_COMPARE_PATHS } })
+    await gm.load()
+    held.hold('getHistory')
+    const refreshing = gm.refresh()
+    await vi.waitFor(() => expect(held.callsTo('getHistory')).toHaveLength(1))
+    await settle()
+    held.letThrough('getHistory')
+    await gm.selectRepository('storefront')
+    // Files that couldn't be read are what a refresh of this repository would read again.
+    const getStashFiles = vi.spyOn(held.source, 'getStashFiles').mockRejectedValue(new Error('disk asleep'))
+    await gm.selectStash(0)
+
+    await held.callsTo('getHistory')[0]!.release()
+    await refreshing
+    expect(getStashFiles).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('making a stash', () => {
   it('takes the changes off the working tree into a new stash, which the repository list counts', async () => {
     const gm = await onStorefront()

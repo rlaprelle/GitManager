@@ -1,6 +1,7 @@
 import type { Repository } from '@/types/git'
 import { fullDateLabel, headLabel, pluralize } from './format'
 import { hasEveryWord } from './find'
+import { NOT_FETCHED_SPOKEN, notFetchedSentence, repositoryMarkSpoken, repositorySentences } from './tracking'
 
 // What the app remembers of the repository list across restarts, and what follows from it. Pure: the record is kept by
 // repositoryListMemory.ts.
@@ -128,15 +129,22 @@ export function matching(repositories: readonly Repository[], text: string): Rep
   return [...named, ...repositories.filter((repo) => !has(repo.name) && has(`${repo.path}\n${repo.name}`))]
 }
 
-/** A row as a screen reader names it, in either view: 'storefront-web on develop, 7 changed'. */
-export function repositoryRowName(repo: Repository): string {
-  const changed = repo.changedFileCount > 0 ? `, ${repo.changedFileCount} changed` : ''
-  return `${repo.name} ${repo.problem ?? `on ${headLabel(repo.currentBranch)}`}${changed}`
+/**
+ * A row as a screen reader names it, in either view: 'storefront-web on develop, 1 ahead, 7 changed'. `fetching` is what
+ * it shows in place of the marks while every repository is fetched ('waiting').
+ */
+export function repositoryRowName(repo: Repository, fetching = ''): string {
+  const head = `${repo.name} ${repo.problem ?? `on ${headLabel(repo.currentBranch)}`}`
+  const counts = repo.sync === null ? '' : repositoryMarkSpoken(repo.sync)
+  const marks = fetching ? [fetching] : [repo.fetchProblem === null ? '' : NOT_FETCHED_SPOKEN, counts]
+  const changed = repo.changedFileCount > 0 ? `${repo.changedFileCount} changed` : ''
+  return [head, ...marks, changed].filter(Boolean).join(', ')
 }
 
 /**
- * What a compact row leaves out or cuts short, in words: the folder, the branch, the changes and stashes, and the latest
- * commit, which says why a row is where it is in that order.
+ * What a row leaves out or cuts short, in words: the folder, the branch and how it stands with its remote, the changes and
+ * stashes, the latest commit, which says why a row is where it is in that order, and the last fetch, which says how old
+ * the counts against the remote are. Dates in full: nothing redraws a tooltip as the clock moves on.
  */
 export function repositoryDetails(repo: Repository): string {
   const counts = [
@@ -144,8 +152,20 @@ export function repositoryDetails(repo: Repository): string {
     ...(repo.stashCount > 0 ? [pluralize(repo.stashCount, 'stash', 'stashes')] : []),
   ]
   const latest = repo.latestCommit === null ? '' : `Last commit ${fullDateLabel(repo.latestCommit)}`
-  const lines = [repo.path, repo.problem ?? `On ${headLabel(repo.currentBranch)}`, counts.join(', '), latest]
+  const sync = repo.sync === null ? [] : repositorySentences(repo.sync)
+  const notFetched = repo.fetchProblem === null ? '' : notFetchedSentence(repo.fetchProblem)
+  const lines = [repo.path, repo.problem ?? checkedOutLine(repo.currentBranch), ...sync, counts.join(', '), latest, notFetched, fetchedLine(repo)]
   return lines.filter(Boolean).join('\n')
+}
+
+function checkedOutLine(branch: string | null): string {
+  return branch === null ? 'Detached HEAD: a commit is checked out, not a branch' : `On ${branch}`
+}
+
+/** When it was last fetched; '' where that says nothing: it can't be read, or never was and has no remote to fetch from. */
+function fetchedLine({ lastFetch, sync, problem }: Repository): string {
+  if (lastFetch !== null) return `Last fetched ${fullDateLabel(lastFetch)}`
+  return problem !== null || sync?.tracking.kind === 'no-remote' ? '' : 'Not fetched since it was cloned or added'
 }
 
 /** What the status bar says of a repository, with its folder, which a compact row doesn't show. */

@@ -1,16 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
+import { type RepositoryFilter, filterCountsOf, matchesFilter } from '@/lib/repositoryFilter'
 import { type RepositoryView, matching } from '@/lib/repositoryList'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
-const listed: Repository[] = sampleRepositories.map((repo) => ({
+/** Five are enough to move through. */
+const listed: Repository[] = sampleRepositories.slice(0, 5).map((repo) => ({
   ...repo,
   changedFileCount: repo.workingTree.length,
   stashCount: repo.stashes?.length ?? 0,
   latestCommit: null,
+  sync: null,
   problem: null,
+  fetchProblem: null,
 }))
 
 function mountList(selectedId = 'inventory', repositories = listed, view: RepositoryView = 'detailed') {
@@ -18,7 +22,7 @@ function mountList(selectedId = 'inventory', repositories = listed, view: Reposi
 }
 
 function rows(wrapper: ReturnType<typeof mountList>) {
-  return wrapper.findAll<HTMLButtonElement>('button[aria-pressed]')
+  return wrapper.findAll<HTMLButtonElement>('[role="grid"] button[aria-pressed]')
 }
 
 describe('RepositoryList', () => {
@@ -29,6 +33,36 @@ describe('RepositoryList', () => {
     for (const fixed of ['h2', 'button[aria-label="Add repository"]', 'button[aria-label="Clone repository"]']) {
       expect(scroller!.contains(wrapper.get(fixed).element), fixed).toBe(false)
     }
+  })
+
+  it('has one button that fetches every repository and, while that runs, cancels it', async () => {
+    const wrapper = mountList()
+    const button = wrapper.get('button[aria-label="Fetch every repository"]')
+    await button.trigger('click')
+    expect(wrapper.emitted('fetchAll')).toHaveLength(1)
+    await wrapper.setProps({ fetchingAll: true })
+    // The same button, so the keyboard that was on it still is.
+    expect(wrapper.get('button[aria-label="Cancel fetching every repository"]').element).toBe(button.element)
+    expect(button.attributes('title')).toBe('Cancel fetching every repository')
+    await button.trigger('click')
+    expect(wrapper.emitted('cancelFetchAll')).toHaveLength(1)
+    expect(wrapper.emitted('fetchAll')).toHaveLength(1)
+    await wrapper.setProps({ canFetch: false })
+    expect(button.element.isConnected).toBe(false)
+  })
+
+  it('counts in its heading, and aloud, while every repository is fetched, and says on each row where it is', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountList()
+    expect(wrapper.get('h2').text()).toBe('Repositories')
+    await wrapper.setProps({ fetchingAll: true, fetchAllProgress: { done: 2, total: 7 }, fetchSteps: { pricing: 'waiting' } })
+    expect(wrapper.get('h2').text()).toBe('2 of 7')
+    // The pane keeps its name.
+    expect(wrapper.get('h2').attributes('aria-label')).toBe('Repositories')
+    expect(wrapper.get('button[aria-label^="pricing-api on"]').attributes('aria-label')).toContain('waiting')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('[data-testid="fetch-all-announced"]').text()).toBe('Fetching every repository: 2 of 7 done')
+    vi.useRealTimers()
   })
 
   it('lists every repository with its path and current branch', () => {
@@ -291,18 +325,39 @@ describe('RepositoryList with the keyboard', () => {
 })
 
 describe('RepositoryList finding a repository', () => {
+  /** One with changes and commits to push, another with changes, and one that can't be read; the first and the fifth want nothing. */
+  const wanting: Repository[] = listed.map((repo) => ({
+    ...repo,
+    changedFileCount: ['pricing', 'storefront'].includes(repo.id) ? 2 : 0,
+    sync: repo.id === 'storefront' ? { tracking: { kind: 'usual', upstream: 'origin/develop' }, ahead: 1, behind: 0 } : null,
+    problem: repo.id === 'buildtools' ? 'Folder not found' : null,
+  }))
+
   afterEach(() => {
     document.body.innerHTML = ''
   })
 
-  /** The list as App has it: what it emits about the text comes back as the rows and the text it shows. */
-  function mountFinding(selectedId = 'inventory') {
+  /**
+   * The list as App has it: what it emits about the text and the filter comes back as them and the rows they find. `kept`
+   * is the open repository's, whose row stays though it doesn't match the filter.
+   */
+  function mountFinding(selectedId = 'inventory', all = listed, { kept, filter = null }: { kept?: string; filter?: RepositoryFilter | null } = {}) {
+    // Kept here, as App keeps them: hiding the box changes both before the list is given either.
+    const looked = { text: '', on: filter }
+    const found = () => matching(all, looked.text).filter((repo) => repo.id === kept || matchesFilter(repo, looked.on))
+    const look = (change: Partial<typeof looked>): void => {
+      Object.assign(looked, change)
+      void wrapper.setProps({ findText: looked.text, filter: looked.on, repositories: found() })
+    }
     const wrapper = mount(RepositoryList, {
       props: {
-        repositories: listed,
+        repositories: found(),
         selectedId,
         pinned: ['inventory'],
-        onFind: (text: string) => wrapper.setProps({ findText: text, repositories: matching(listed, text) }),
+        filter,
+        filterCounts: filterCountsOf(all),
+        onFind: (text: string) => look({ text }),
+        onFilter: (on: RepositoryFilter | null) => look({ on }),
         onSelect: (id: string) => wrapper.setProps({ selectedId: id }),
         onMove: (id: string) => wrapper.setProps({ selectedId: id }),
       },
@@ -314,7 +369,7 @@ describe('RepositoryList finding a repository', () => {
 
   const box = (wrapper: Finding) => wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]')
   const hasBox = (wrapper: Finding) => wrapper.find('input[aria-label="Find a repository"]').exists()
-  const searchButton = (wrapper: Finding) => wrapper.get('button[aria-label="Find a repository"]')
+  const searchButton = (wrapper: Finding) => wrapper.get('button[aria-label="Find or filter repositories"]')
   async function openBox(wrapper: Finding) {
     if (!hasBox(wrapper)) await searchButton(wrapper).trigger('click')
     await settled(wrapper)
@@ -363,7 +418,7 @@ describe('RepositoryList finding a repository', () => {
     expect(searchButton(wrapper).attributes()).toMatchObject({
       'aria-expanded': 'false',
       'aria-keyshortcuts': 'Control+K',
-      title: 'Find a repository (Ctrl+K)',
+      title: 'Find or filter repositories (Ctrl+K)',
     })
     await find(wrapper, 'front')
     expect(searchButton(wrapper).attributes('aria-expanded')).toBe('true')
@@ -519,5 +574,162 @@ describe('RepositoryList finding a repository', () => {
     expect((wrapper.element as HTMLElement).style.flexBasis).toBe('240px')
     await find(wrapper, '')
     expect((wrapper.element as HTMLElement).style.flexBasis).toBe('')
+  })
+
+  const filterButton = (wrapper: Finding, name: string) => wrapper.findAll<HTMLElement>('[role="group"] button').find((button) => button.attributes('aria-label')!.startsWith(name))!
+  async function choose(wrapper: Finding, name: string) {
+    await openBox(wrapper)
+    filterButton(wrapper, name).element.focus()
+    await filterButton(wrapper, name).trigger('click')
+    await settled(wrapper)
+  }
+  const said = (wrapper: Finding) => wrapper.get('[data-testid="find-result"]').text()
+
+  it('shows the filters with the box, with no filter on and nothing counted until told', async () => {
+    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory' } })
+    expect(wrapper.find('[role="group"]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="Find or filter repositories"]').trigger('click')
+    const filters = wrapper.get('[role="group"]')
+    expect(filters.findAll('button').map((button) => button.text())).toEqual(['Any 0', '0', '0', '0', '0'])
+    expect(filters.findAll('[aria-pressed="true"]')).toHaveLength(0)
+    // Under the box, and over what is said when nothing matches.
+    const after = (one: Element, other: Element) => Boolean(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(after(wrapper.get('input').element, filters.element)).toBe(true)
+    expect(after(filters.element, wrapper.get('[data-testid="find-result"]').element)).toBe(true)
+  })
+
+  it('narrows the list by a filter, by the text too, and by neither once the filter is chosen again', async () => {
+    const wrapper = mountFinding('inventory', wanting)
+    await choose(wrapper, 'Uncommitted changes')
+    expect(names(wrapper)).toEqual(['pricing-api', 'storefront-web'])
+    expect(document.activeElement).toBe(filterButton(wrapper, 'Uncommitted changes').element)
+    await find(wrapper, 'web')
+    expect(names(wrapper)).toEqual(['storefront-web'])
+    await find(wrapper, '')
+    await choose(wrapper, 'Uncommitted changes')
+    expect(names(wrapper)).toHaveLength(5)
+    expect(hasBox(wrapper)).toBe(true)
+  })
+
+  it('says in words when a filter, or a filter and the text, find nothing', async () => {
+    const wrapper = mountFinding('inventory', wanting)
+    await choose(wrapper, 'Commits to pull')
+    expect(wrapper.find('[role="grid"]').exists()).toBe(false)
+    expect(said(wrapper)).toBe('No repositories with commits to pull')
+    await choose(wrapper, 'Commits to push')
+    expect(said(wrapper)).toBe('')
+    await find(wrapper, 'pricing')
+    expect(said(wrapper)).toBe('No repositories with commits to push match “pricing”')
+  })
+
+  it('says so too when only the open repository’s row is left, which no longer matches, and Enter opens nothing then', async () => {
+    const wrapper = mountFinding('inventory', wanting, { kept: 'inventory', filter: 'pull' })
+    await openBox(wrapper)
+    box(wrapper).element.focus()
+    expect(names(wrapper)).toEqual(['inventory-service'])
+    expect(said(wrapper)).toBe('No repositories with commits to pull')
+    await press(wrapper, 'Enter')
+    expect(wrapper.emitted('select')).toBeUndefined()
+    await press(wrapper, 'ArrowDown')
+    expect(wrapper.emitted('move')).toBeUndefined()
+    expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+  })
+
+  it('opens the first match with Enter while a filter is on, clearing the text, and keeps the box and the filter', async () => {
+    const wrapper = mountFinding('inventory', wanting)
+    await choose(wrapper, 'Uncommitted changes')
+    await find(wrapper, 'front')
+    await press(wrapper, 'Enter')
+    expect(wrapper.emitted('select')).toEqual([['storefront']])
+    expect(box(wrapper).element.value).toBe('')
+    expect(names(wrapper)).toEqual(['pricing-api', 'storefront-web'])
+    expect(wrapper.props('filter')).toBe('changes')
+    expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
+  })
+
+  it('opens the first that matches with Enter, or goes to it with Down, when nothing is typed, past a row only kept', async () => {
+    for (const [key, event] of [['Enter', 'select'], ['ArrowDown', 'move']] as const) {
+      const wrapper = mountFinding('inventory', wanting, { kept: 'inventory', filter: 'changes' })
+      expect(names(wrapper)[0]).toBe('inventory-service')
+      box(wrapper).element.focus()
+      await press(wrapper, key)
+      expect(wrapper.emitted(event)).toEqual([['pricing']])
+      expect(hasBox(wrapper)).toBe(true)
+      expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
+      wrapper.unmount()
+    }
+  })
+
+  it('takes away the text, then the filter, then the box, with Esc in the box or on a filter', async () => {
+    for (const where of ['box', 'filter']) {
+      const wrapper = mountFinding('storefront', wanting)
+      await choose(wrapper, 'Uncommitted changes')
+      await find(wrapper, 'front')
+      if (where === 'filter') filterButton(wrapper, 'Problems').element.focus()
+      const focused = document.activeElement
+      await press(wrapper, 'Escape')
+      expect([box(wrapper).element.value, wrapper.props('filter')]).toEqual(['', 'changes'])
+      await press(wrapper, 'Escape')
+      expect(wrapper.props('filter')).toBeNull()
+      expect(hasBox(wrapper)).toBe(true)
+      expect(document.activeElement).toBe(focused)
+      await press(wrapper, 'Escape')
+      expect(hasBox(wrapper)).toBe(false)
+      expect(document.activeElement).toBe(rows(wrapper)[2]!.element)
+      wrapper.unmount()
+    }
+  })
+
+  it('takes away the text, then the filter, with Esc on a row, which keeps the keyboard and the box', async () => {
+    const wrapper = mountFinding('storefront', wanting)
+    await choose(wrapper, 'Uncommitted changes')
+    await find(wrapper, 'front')
+    const row = rows(wrapper)[0]!.element
+    row.focus()
+    await press(wrapper, 'Escape')
+    expect(names(wrapper)).toEqual(['pricing-api', 'storefront-web'])
+    await press(wrapper, 'Escape')
+    expect(names(wrapper)).toHaveLength(5)
+    await press(wrapper, 'Escape')
+    expect(hasBox(wrapper)).toBe(true)
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('takes the filter off as the button hides the box, and shows the box when drawn again with a filter on', async () => {
+    const wrapper = mountFinding('inventory', wanting, { filter: 'changes' })
+    expect(hasBox(wrapper)).toBe(true)
+    await searchButton(wrapper).trigger('click')
+    await settled(wrapper)
+    expect(hasBox(wrapper)).toBe(false)
+    expect(wrapper.props('filter')).toBeNull()
+    expect(names(wrapper)).toHaveLength(5)
+  })
+
+  it('keeps the pane as tall as it was while a filter is on, typing or not', async () => {
+    const wrapper = mountFinding('inventory', wanting)
+    const height = () => (wrapper.element as HTMLElement).style.flexBasis
+    Object.defineProperty(wrapper.element, 'offsetHeight', { value: 240, configurable: true })
+    await choose(wrapper, 'Problems')
+    Object.defineProperty(wrapper.element, 'offsetHeight', { value: 100 })
+    await find(wrapper, 'tools')
+    await find(wrapper, '')
+    expect(height()).toBe('240px')
+    await choose(wrapper, 'Problems')
+    expect(height()).toBe('')
+  })
+
+  it('starts at the top when a filter is chosen, and shows the open repository when it goes', async () => {
+    const wrapper = mountFinding('storefront', wanting)
+    await openBox(wrapper)
+    const scroller = wrapper.get('.overflow-auto').element
+    const shown = vi.fn()
+    Element.prototype.scrollIntoView = shown
+    scroller.scrollTop = 40
+    await choose(wrapper, 'Uncommitted changes')
+    expect(scroller.scrollTop).toBe(0)
+    expect(shown).not.toHaveBeenCalled()
+    await choose(wrapper, 'Uncommitted changes')
+    expect(shown).toHaveBeenCalled()
+    delete (Element.prototype as Partial<Element>).scrollIntoView
   })
 })

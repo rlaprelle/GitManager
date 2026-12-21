@@ -21,8 +21,14 @@ describe('switchedMessage', () => {
   })
 
   it('names the remote branch a new branch tracks', () => {
-    expect(switchedMessage('feature/x', 2, 'origin/feature/x')).toBe(
+    expect(switchedMessage('feature/x', 2, { remoteBranch: 'origin/feature/x', addedToFetch: false })).toBe(
       'Switched to a new branch feature/x, tracking origin/feature/x; 2 uncommitted changes came along',
+    )
+  })
+
+  it('says when the remote branch was added to what Fetch updates, in brackets so what follows still reads', () => {
+    expect(switchedMessage('feature/x', 2, { remoteBranch: 'origin/feature/x', addedToFetch: true })).toBe(
+      'Switched to a new branch feature/x, tracking origin/feature/x (now added to what Fetch updates, so it may be out of date until you fetch); 2 uncommitted changes came along',
     )
   })
 })

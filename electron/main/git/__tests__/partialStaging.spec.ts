@@ -6,7 +6,7 @@ import type { Hunk, StagingGroup } from '../../../../src/types/git'
 import { changeRuns, hunkText, notARun, noRunsIn, partialHunk, patchHeader, runChanged } from '../../../../src/lib/partialStaging'
 import { nothingToStage } from '../../../../src/lib/staging'
 import { noUncommittedChanges } from '../../../../src/lib/workingTree'
-import { runGit, runGitBytes } from '../runGit'
+import { runGit, runGitBytes } from '../host/runGit'
 import { createScratchRepository, createWorkingTreeRepository, gitInFixture } from './fixtures'
 import { fixtures, sourceFor, useRealGit } from './realGit'
 

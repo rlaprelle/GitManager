@@ -10,6 +10,7 @@ import PaneDivider from '@/components/PaneDivider.vue'
 import { PANE_SIZES_KEY } from '@/composables/usePaneSizes'
 import { KEYS_REST_MS, REPOSITORY_KEYS_REST_MS } from '@/composables/useGitManager'
 import { LARGE_DIFF_LINES } from '@/lib/largeDiff'
+import type { FetchAllResult } from '@/types/git'
 import App from '../App.vue'
 
 // An app left mounted would go on answering the window's keys and focus, in the tests after it.
@@ -58,6 +59,55 @@ describe('App', () => {
     await buttonByText(wrapper, 'pricing-api').trigger('click')
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('pricing-api')
     expect(wrapper.text()).toContain('5 commits · all branches')
+  })
+
+  it('marks in the sidebar how each repository stands with its remote, following the open one’s branches', async () => {
+    const source = new MockGitDataSource()
+    const wrapper = await mountApp(source)
+    const mark = (name: string) => wrapper.find(`[role="grid"][aria-label="Repositories"] button[aria-label^="${name} on"] [data-testid="sync-mark"]`)
+    expect(mark('warehouse-sync').text()).toBe('↑2 ↓1')
+    expect(mark('inventory-service').text()).toBe('↑2')
+
+    // Level now, which the list itself hasn't been read again to say.
+    const getBranches = source.getBranches.bind(source)
+    source.getBranches = async (repoId) => {
+      const branches = await getBranches(repoId)
+      return { ...branches, local: branches.local.map((branch) => ({ ...branch, ahead: 0 })) }
+    }
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5' }))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="header-sync"]').exists()).toBe(false)
+    expect(mark('inventory-service').exists()).toBe(false)
+  })
+
+  it('fetches every repository from the list’s heading: the rows, the header and the end all follow it, and it can be cancelled', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    let step: Parameters<GitDataSource['fetchAll']>[0] = () => {}
+    let end: (result: FetchAllResult) => void = () => {}
+    source.fetchAll = (onStep) => ((step = onStep), new Promise((resolve) => (end = resolve)))
+    source.cancelFetchAll = vi.fn(async () => {})
+    const wrapper = await mountApp(source)
+    const list = wrapper.get('section')
+    const header = wrapper.get('header')
+    await list.get('button[aria-label="Fetch every repository"]').trigger('click')
+    step({ kind: 'fetching', repoId: 'inventory' })
+    step({ kind: 'waiting', repoId: 'pricing' })
+    await flushPromises()
+    expect(list.get('h2').text()).toBe('0 of 2')
+    expect(list.findAll('[data-testid="fetch-step"]').map((mark) => mark.attributes('data-kind')).sort()).toEqual(['fetching', 'waiting'])
+    expect(buttonByText({ findAll: header.findAll.bind(header) } as typeof wrapper, 'Fetch').attributes('aria-disabled')).toBe('true')
+
+    const [inventory, pricing] = await source.listRepositories()
+    step({ kind: 'ended', repository: { ...pricing!, fetchProblem: 'no such host' } })
+    await flushPromises()
+    expect(list.get('h2').text()).toBe('1 of 2')
+    expect(list.findAll('[data-testid="not-fetched"]')).toHaveLength(1)
+    await list.get('button[aria-label="Cancel fetching every repository"]').trigger('click')
+    expect(source.cancelFetchAll).toHaveBeenCalledTimes(1)
+    end({ cancelled: true, total: 2, ended: [{ ...pricing!, fetchProblem: 'no such host' }, inventory!], partlyFetched: [] })
+    await flushPromises()
+    expect(list.get('h2').text()).toBe('Repositories')
+    expect(wrapper.get('[data-testid="toasts"]').text()).toContain('pricing-api: no such host')
   })
 
   it('tells the history which branches are remote, from the branch list', async () => {
@@ -626,7 +676,7 @@ describe('App', () => {
     expect(dialog.text()).toContain('Stopped before the end')
     await buttonByText(dialog, 'Cancel').trigger('click')
     expect(dialog.props('search')).toBeNull()
-    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(5)
+    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(sampleRepositories.length)
   })
 
   it('reports a failed add on the first-run screen', async () => {
@@ -814,14 +864,14 @@ describe('App', () => {
     const names = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
       wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
     const wrapper = await mountApp()
-    const byName = ['build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web']
+    const byName = ['build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
     expect(names(wrapper)).toEqual(byName)
     await wrapper.get('button[aria-label="List options"]').trigger('click')
     await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
-    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles']
+    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync']
     expect(names(wrapper)).toEqual(sorted)
 
-    await wrapper.get('[aria-label="dotfiles on main"]').trigger('click')
+    await wrapper.get('[aria-label="dotfiles on main, no remote"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('dotfiles')
     window.dispatchEvent(new Event('blur'))
@@ -867,9 +917,32 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('storefront-web')
     expect(findBox().exists()).toBe(false)
-    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(5)
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(sampleRepositories.length)
     wrapper.unmount()
     expect(ctrlK()).toBe(false)
+  })
+
+  it('shows only the repositories a filter matches, keeping the open one’s row and the box, and all of them once it is off', async () => {
+    const wrapper = await mountApp()
+    const shown = () => wrapper.findAll('[role="grid"][aria-label="Repositories"] button[aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
+    const filter = (name: string) => wrapper.find(`[role="group"][aria-label="Filter repositories"] button[aria-label^="${name}"]`)
+    await wrapper.get('button[aria-label="Find or filter repositories"]').trigger('click')
+    expect(filter('Anything').attributes('aria-label')).toBe('Anything that needs attention: 4 repositories')
+    await filter('Commits to push').trigger('click')
+    expect(filter('Commits to push').attributes('aria-pressed')).toBe('true')
+    expect(shown()).toEqual(['inventory-service', 'storefront-web', 'warehouse-sync'])
+
+    await buttonByText(wrapper, 'Push').trigger('click')
+    await flushPromises()
+    expect(statusText(wrapper)).toContain('Pushed 2 commits')
+    expect(filter('Commits to push').text()).toBe('2')
+    expect(shown()).toEqual(['inventory-service', 'storefront-web', 'warehouse-sync'])
+    await wrapper.get('[role="grid"] button[aria-label^="warehouse-sync on"]').trigger('click')
+    await flushPromises()
+    expect(shown()).toEqual(['storefront-web', 'warehouse-sync'])
+
+    await filter('Commits to push').trigger('click')
+    expect(shown()).toHaveLength(sampleRepositories.length)
   })
 
   it('shows the box that finds a branch with Ctrl+B, but not from a dialog, and selects what it finds without checking it out', async () => {

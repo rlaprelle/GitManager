@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, normalize } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { folderKey, withoutTrailingSlash } from './folders'
-import type { AddedRepository, RepositoryCatalog, StoredRepository } from './git/GitCliDataSource'
+import type { AddedRepository, RepositoryCatalog, StoredRepository } from './library/RepositoryLibrary'
 
 /**
  * How long a save keeps trying to rename its temporary file over the list while another program

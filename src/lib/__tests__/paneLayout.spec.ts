@@ -18,6 +18,10 @@ describe('clampPaneSize', () => {
 })
 
 describe('PANE_LIMITS', () => {
+  it('keeps the sidebar wide enough for Repositories’ heading and its five buttons', () => {
+    expect(PANE_LIMITS.sidebar.min).toBe(272)
+  })
+
   it('keeps Branches’ one minimum beside each of the others, and gives Repositories and Branches more than Stashes for their find boxes', () => {
     const { repositories, stashes } = PANE_LIMITS
     expect(repositories.reserve).toBe(stashes.reserve)
@@ -78,8 +82,8 @@ describe('parsePaneSizes', () => {
   })
 
   it('round-trips through serializePaneSizes, which leaves out unsized panes', () => {
-    const sizes = { ...NO_PANE_SIZES, repositories: 160, stashes: 180, fileList: 260 }
-    expect(serializePaneSizes(sizes)).toBe('{"repositories":160,"stashes":180,"fileList":260}')
+    const sizes = { ...NO_PANE_SIZES, repositories: 200, stashes: 180, fileList: 260 }
+    expect(serializePaneSizes(sizes)).toBe('{"repositories":200,"stashes":180,"fileList":260}')
     expect(parsePaneSizes(serializePaneSizes(sizes))).toEqual(sizes)
   })
 })

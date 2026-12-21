@@ -171,6 +171,29 @@ export interface RemoteBranch {
   isDefault?: true
 }
 
+/** How a local branch stands with the remotes. Worked out, and worded, by `lib/tracking.ts`. */
+export type Tracking =
+  /** It tracks nothing, and the repository has no remote it could be on. */
+  | { kind: 'no-remote' }
+  /** It tracks the branch of its own name on the usual remote, as a branch normally does. */
+  | { kind: 'usual'; upstream: string }
+  /** It tracks some other branch: another name, another remote, or a local branch. */
+  | { kind: 'other'; upstream: string }
+  /** It tracks nothing, and the usual remote has no branch of its name. */
+  | { kind: 'local-only' }
+  /** It tracks nothing, though the usual remote has a branch of its name (`candidate`). */
+  | { kind: 'not-tracking'; candidate: string }
+  /** The branch it tracks no longer exists. `onRemote`: it was a remote's branch, not a local one. */
+  | { kind: 'deleted'; upstream: string; onRemote: boolean }
+
+/** How a repository's checked-out branch stands with the branch it tracks, as of the last fetch. */
+export interface BranchSync {
+  tracking: Tracking
+  /** Commits it has that its upstream doesn't, and the other way round; both 0 when it tracks nothing. */
+  ahead: number
+  behind: number
+}
+
 /** What the repository list shows. Branches and history are loaded when the repository is opened. */
 export interface Repository {
   id: string
@@ -181,7 +204,13 @@ export interface Repository {
   changedFileCount: number
   /** How many stashes the repository holds; 0 when none or unreadable. */
   stashCount: number
-  /** When the repository was last fetched, ISO 8601, or null if never. */
+  /**
+   * How the checked-out branch stands with its remote branch; what `syncOf` makes of the repository's branches. Null when
+   * there is nothing to say of it: a detached HEAD, a branch with no commit yet, or a repository that can't be read. In a
+   * repository with no remote, a detached HEAD and a branch with no commit have `no-remote` too.
+   */
+  sync: BranchSync | null
+  /** When the repository was last fetched, ISO 8601, or null if never: a clone doesn't count, as git records none. */
   lastFetch: string | null
   /**
    * When the newest commit on any local branch, or on a detached HEAD, was committed (ISO 8601); null when there is none.
@@ -190,6 +219,29 @@ export interface Repository {
   latestCommit: string | null
   /** Why the repository can't be read ('Folder not found'), or null when it can. */
   problem: string | null
+  /**
+   * Why the repository wasn't fetched the last time every repository was; null when it was, and again once it has been
+   * fetched since, here or in a terminal. Kept only while the app runs.
+   */
+  fetchProblem: string | null
+}
+
+/** One step of fetching every repository: what is happening to one now, or the repository as its fetch left it. */
+export type FetchAllStep =
+  | { kind: 'waiting' | 'fetching' | 'signing-in'; repoId: string }
+  /** Fetched, or, with a `fetchProblem`, not. */
+  | { kind: 'ended'; repository: Repository }
+
+/** How fetching every repository ended. */
+export interface FetchAllResult {
+  /** The user stopped it: what had been fetched by then stays, and the rest wasn't. */
+  cancelled: boolean
+  /** The repositories there were to fetch: those in the list that can be read and have a remote. 0 when it was stopped before it knew them. */
+  total: number
+  /** Those that were fetched or failed, as their steps said. */
+  ended: Repository[]
+  /** Stopped when only some of their remotes had been fetched: as they are now, with what those brought. */
+  partlyFetched: Repository[]
 }
 
 /** A repository's branches. */

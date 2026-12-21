@@ -1,8 +1,9 @@
-import { rm } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import type { ElectronApplication, Page, TestInfo } from '@playwright/test'
+import { whatMainDid } from './mainProcess'
 
-// What a failed desktop test leaves to be read afterwards: a trace of each launch of the app, and a
-// picture of each window as it closed.
+// What a failed desktop test leaves to be read afterwards: a trace of each launch of the app, a
+// picture of each window as it closed, and what the main process had done.
 //
 // Playwright's own `trace` and `screenshot` settings reach only the browsers it launches itself, and
 // an Electron app is not one of them, so this suite records its own. Whether a test failed is known
@@ -41,6 +42,8 @@ export function createFailureEvidence(): FailureEvidence {
       const path = testInfo.outputPath(`launch-${launch}-window-${index + 1}.png`)
       if (await pictured(window, path)) found.push({ name: 'screenshot', path, contentType: 'image/png' })
     }
+    const mainProcess = testInfo.outputPath(`launch-${launch}-main-process.txt`)
+    if (await succeeded(whatMainDid(app).then((text) => writeFile(mainProcess, text)))) found.push({ name: 'main process', path: mainProcess, contentType: 'text/plain' })
     const path = testInfo.outputPath(`launch-${launch}-trace.zip`)
     if (await succeeded(app.context().tracing.stop({ path }))) found.push({ name: 'trace', path, contentType: 'application/zip' })
   }

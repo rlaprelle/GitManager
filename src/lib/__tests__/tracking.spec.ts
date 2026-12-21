@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import type { LocalBranch, RemoteBranch, TrackedBranch } from '@/types/git'
-import { type Tracking, headerTracking, noteText, trackingLine, trackingMark, trackingOf, trackingSentence, usualRemoteOf } from '../tracking'
+import type { BranchSync, Branches, LocalBranch, RemoteBranch, TrackedBranch, Tracking } from '@/types/git'
+import {
+  NO_REMOTE,
+  headerTracking,
+  noteText,
+  repositoryMark,
+  repositoryMarkSpoken,
+  repositorySentences,
+  syncOf,
+  trackingLine,
+  trackingMark,
+  trackingOf,
+  trackingSentence,
+  usualRemoteOf,
+} from '../tracking'
 
 const remoteBranch = (name: string): RemoteBranch => ({ name, tipHash: 'b2' })
 const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
@@ -174,5 +187,96 @@ describe('headerTracking', () => {
       after: ' was deleted',
     })
     expect(headerTracking(local('topic', null), { kind: 'local-only' })).toMatchObject({ before: 'local only', branch: '', after: '' })
+  })
+})
+
+describe('syncOf', () => {
+  const branches: Branches = {
+    local: [local('main', onRemote('origin/main'), { ahead: 2, behind: 1 }), local('topic', null)],
+    remote: [remoteBranch('origin/main')],
+    remotes: ['origin'],
+  }
+
+  it('is how the checked-out branch stands, with its counts', () => {
+    expect(syncOf('main', branches)).toEqual({ tracking: { kind: 'usual', upstream: 'origin/main' }, ahead: 2, behind: 1 })
+    expect(syncOf('topic', branches)).toEqual({ tracking: { kind: 'local-only' }, ahead: 0, behind: 0 })
+  })
+
+  it('is nothing for a detached HEAD, or a branch with no commit yet, where there is a remote', () => {
+    expect(syncOf(null, branches)).toBeNull()
+    expect(syncOf('unborn', branches)).toBeNull()
+  })
+
+  it('says a repository has no remote whatever is checked out', () => {
+    const alone: Branches = { local: [local('main', null)], remote: [], remotes: [] }
+    for (const checkedOut of ['main', 'unborn', null]) {
+      expect(syncOf(checkedOut, alone), String(checkedOut)).toEqual({ tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 })
+    }
+  })
+})
+
+describe('what a repository’s row says of its checked-out branch', () => {
+  const sync = (tracking: Tracking, ahead = 0, behind = 0): BranchSync => ({ tracking, ahead, behind })
+  const usual: Tracking = { kind: 'usual', upstream: 'origin/main' }
+
+  it('marks the counts as the branch list does, speaks them in words, and says against what', () => {
+    const both = sync(usual, 2, 1)
+    expect(repositoryMark(both)).toEqual({ text: '↑2 ↓1', tone: 'warning' })
+    expect(repositoryMarkSpoken(both)).toBe('2 ahead, 1 behind')
+    expect(repositorySentences(both)).toEqual(['2 commits ahead of origin/main, 1 behind'])
+    expect(repositoryMarkSpoken(sync(usual, 1))).toBe('1 ahead')
+    expect(repositorySentences(sync(usual, 1))).toEqual(['1 commit ahead of origin/main'])
+    expect(repositoryMarkSpoken(sync(usual, 0, 4))).toBe('4 behind')
+    expect(repositorySentences(sync(usual, 0, 4))).toEqual(['4 commits behind origin/main'])
+  })
+
+  it('says nothing of a branch level with its remote branch', () => {
+    expect(repositoryMark(sync(usual))).toBeNull()
+    expect(repositoryMarkSpoken(sync(usual))).toBe('')
+    expect(repositorySentences(sync(usual))).toEqual([])
+  })
+
+  it('says quietly that the branch is local only, or that the repository has no remote', () => {
+    expect(repositoryMark(sync({ kind: 'local-only' }))).toEqual({ text: 'local only', tone: 'muted' })
+    expect(repositoryMarkSpoken(sync({ kind: 'local-only' }))).toBe('local only')
+    expect(repositorySentences(sync({ kind: 'local-only' }))).toEqual(['This branch is local only: it tracks no branch on a remote'])
+    expect(repositoryMark(sync({ kind: 'no-remote' }))).toEqual({ text: 'no remote', tone: 'muted' })
+    expect(repositoryMarkSpoken(sync({ kind: 'no-remote' }))).toBe('no remote')
+    expect(repositorySentences(sync({ kind: 'no-remote' }))).toEqual([NO_REMOTE])
+  })
+
+  it('warns of a deleted remote branch, naming it', () => {
+    const deleted = sync({ kind: 'deleted', upstream: 'origin/main', onRemote: true })
+    expect(repositoryMark(deleted)).toEqual({ text: 'remote deleted', tone: 'warning' })
+    expect(repositoryMarkSpoken(deleted)).toBe('remote deleted')
+    expect(repositorySentences(deleted)).toEqual(['origin/main, which this branch tracks, was deleted'])
+  })
+
+  it('says the same to the eye and the ear, whatever the counts: none for a branch with nothing to be compared with', () => {
+    const uncounted: Tracking[] = [
+      { kind: 'no-remote' },
+      { kind: 'local-only' },
+      { kind: 'not-tracking', candidate: 'origin/main' },
+      { kind: 'deleted', upstream: 'origin/main', onRemote: true },
+      { kind: 'deleted', upstream: 'base', onRemote: false },
+    ]
+    for (const tracking of uncounted) {
+      const counted = sync(tracking, 2, 1)
+      expect(repositoryMark(counted), tracking.kind).toEqual(repositoryMark(sync(tracking)))
+      expect(repositoryMarkSpoken(counted), tracking.kind).toBe(repositoryMark(counted)?.text ?? '')
+      expect(repositorySentences(counted), tracking.kind).toEqual(repositorySentences(sync(tracking)))
+    }
+  })
+
+  it('leaves an unusual upstream, and an untracked namesake, to the tooltip', () => {
+    const other: Tracking = { kind: 'other', upstream: 'team/main' }
+    expect(repositoryMark(sync(other))).toBeNull()
+    expect(repositorySentences(sync(other))).toEqual(['This branch tracks team/main'])
+    expect(repositoryMark(sync(other, 3))).toEqual({ text: '↑3', tone: 'warning' })
+    expect(repositorySentences(sync(other, 3))).toEqual(['This branch tracks team/main', '3 commits ahead of team/main'])
+    const namesake = sync({ kind: 'not-tracking', candidate: 'origin/main' })
+    expect(repositoryMark(namesake)).toBeNull()
+    expect(repositoryMarkSpoken(namesake)).toBe('')
+    expect(repositorySentences(namesake)).toEqual(['This branch isn’t tracking origin/main, though it has the same name'])
   })
 })

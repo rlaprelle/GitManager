@@ -1,5 +1,5 @@
 import type { GitStatus } from '../../../src/types/bridge'
-import { runGit } from './runGit'
+import type { GitHost } from './host/GitHost'
 
 /**
  * Oldest git the app supports: 2.38 (Oct 2022), the first with `merge-tree --write-tree`, which
@@ -22,8 +22,12 @@ export function gitStatusFrom(output: string | null): GitStatus {
   return { state: 'ready', version }
 }
 
-export async function checkGit(): Promise<GitStatus> {
-  const output = await runGit(process.cwd(), ['--version']).catch(() => null)
+/** Whether the host's git is one the app can use. Asked in a folder of the host's own, where no repository's config applies. */
+export async function checkGit(host: GitHost): Promise<GitStatus> {
+  const output = await host
+    .temporaryFolder('git-manager-version-')
+    .then((folder) => host.run(folder, ['--version']).finally(() => host.files.rm(folder, { recursive: true, force: true })))
+    .catch(() => null)
   return gitStatusFrom(output)
 }
 

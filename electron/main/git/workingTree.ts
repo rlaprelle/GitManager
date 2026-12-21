@@ -2,7 +2,8 @@ import type { ChangeHalf, FileDiff, FileStatus, StagingGroup, WorkingTreeChange 
 import { parseUnifiedDiff } from '../../../src/lib/parseDiff'
 import { halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '../../../src/lib/staging'
 import { noUncommittedChanges } from '../../../src/lib/workingTree'
-import { GitError, runGit, runGitBytes } from './runGit'
+import { GitError } from './host/runGit'
+import { type GitFolder, runGitIn, runGitBytesIn } from './host/GitHost'
 
 // The uncommitted changes: what `git status` lists, read as the history's "Uncommitted changes" row shows
 // them, each in its two halves (staged, and not), and each half's diff. Nothing here writes the index, a ref
@@ -29,7 +30,7 @@ const SUBMODULE = 'S'
  * `1 XY sub mH mI mW hH hI path`, a rename `2 XY sub mH mI mW hH hI Xscore path` followed by its old path
  * as a field of its own, a conflicted one `u XY sub m1 m2 m3 mW h1 h2 h3 path`, an untracked one `? path`.
  * X is the staged half (the last commit to the index) and Y the half that isn't (the index to the working tree).
- * Ignored ones (`!`) and headers (`#`) aren't asked for, and are skipped if they come anyway.
+ * Ignored ones (`!`) aren't asked for, and headers (`#`) are `parseSummaryStatus`'s; both are skipped.
  */
 export function parseWorkingTree(output: string): WorkingTreeChange[] {
   return listChanges(output).map(({ change }) => change)
@@ -181,12 +182,61 @@ function changesInsideSubmodule(sub: string): boolean {
 }
 
 /** The working tree's entries with their HEAD/index object info, read afresh. */
-export async function readWorkingTreeEntries(folder: string): Promise<ListedChange[]> {
-  return listChanges(await runGit(folder, WORKING_TREE_STATUS))
+export async function readWorkingTreeEntries(folder: GitFolder): Promise<ListedChange[]> {
+  return listChanges(await runGitIn(folder, WORKING_TREE_STATUS))
+}
+
+/** What the repository list shows of a repository, as far as one `git status` can say it. */
+export interface SummaryStatus {
+  /** The checked-out branch; null when HEAD is detached. */
+  branch: string | null
+  /** False on a branch with no commit yet. */
+  hasCommit: boolean
+  /**
+   * The upstream the branch is set to track, as git shortens it ('origin/main'); null when it tracks nothing. Not enough
+   * to say which branch it is: a local one may be called 'origin/main' too.
+   */
+  upstream: string | null
+  /** The commits it is ahead of and behind its upstream; null when it has none, or its upstream no longer exists. */
+  counts: { ahead: number; behind: number } | null
+  changedFileCount: number
+  stashCount: number
+}
+
+/**
+ * WORKING_TREE_STATUS with headers on the branch and the stashes, so that the repository list needs no process of its own
+ * for them. `--ahead-behind` is said because the user's `status.aheadBehind` may turn the counts off.
+ */
+const SUMMARY_STATUS = [...WORKING_TREE_STATUS, '--branch', '--ahead-behind', '--show-stash']
+
+export async function readSummaryStatus(folder: GitFolder): Promise<SummaryStatus> {
+  return parseSummaryStatus(await runGitIn(folder, SUMMARY_STATUS))
+}
+
+/**
+ * The headers come first, each a field of its own: `# branch.oid <hash>` (or `(initial)`), `# branch.head <branch>` (or
+ * `(detached)`), and, where there is something to say, `# branch.upstream <name>`, `# branch.ab +<ahead> -<behind>` and
+ * `# stash <count>`. The branch is its full ref less 'refs/heads/', so a tag of the same name doesn't change it. Only the
+ * fields before the first entry are headers: a renamed file's old path, a field of its own too, may be called '# stash 3'.
+ */
+export function parseSummaryStatus(output: string): SummaryStatus {
+  const fields = output.split(NUL)
+  const headers = fields.slice(0, fields.findIndex((field) => !field.startsWith('# ')))
+  const header = (name: string) => headers.find((field) => field.startsWith(`# ${name} `))?.slice(name.length + 3) ?? null
+  const head = header('branch.head')
+  const counts = /^\+(\d+) -(\d+)$/.exec(header('branch.ab') ?? '')
+  return {
+    branch: head === '(detached)' ? null : head,
+    hasCommit: header('branch.oid') !== '(initial)',
+    upstream: header('branch.upstream'),
+    counts: counts && { ahead: Number(counts[1]), behind: Number(counts[2]) },
+    changedFileCount: parseWorkingTree(output).length,
+    stashCount: Number(header('stash') ?? 0),
+  }
 }
 
 /** The working tree's changes, read afresh. */
-export async function readWorkingTree(folder: string): Promise<WorkingTreeChange[]> {
+export async function readWorkingTree(folder: GitFolder): Promise<WorkingTreeChange[]> {
   return (await readWorkingTreeEntries(folder)).map(({ change }) => change)
 }
 
@@ -196,8 +246,8 @@ export async function readWorkingTree(folder: string): Promise<WorkingTreeChange
  * has only the second, from the last commit. `path` must be one `readWorkingTree` lists with that half, so nothing
  * the renderer sends reaches git unless git listed it. Rejects with git's GitOutputTooLarge past `maxDiffBytes`.
  */
-export async function workingTreeDiff(folder: string, path: string, group: StagingGroup, maxDiffBytes: number): Promise<FileDiff> {
-  const listed = listChanges(await runGit(folder, WORKING_TREE_STATUS)).find(({ change }) => change.path === path)
+export async function workingTreeDiff(folder: GitFolder, path: string, group: StagingGroup, maxDiffBytes: number): Promise<FileDiff> {
+  const listed = listChanges(await runGitIn(folder, WORKING_TREE_STATUS)).find(({ change }) => change.path === path)
   if (!listed) throw new GitError(noUncommittedChanges(path))
   const half = halfIn(listed.change, group)
   if (!half) throw new GitError(group === 'staged' ? nothingToUnstage(path) : nothingToStage(path))
@@ -205,18 +255,18 @@ export async function workingTreeDiff(folder: string, path: string, group: Stagi
 }
 
 /** A submodule's staged half is the commit the index records instead of the last commit's: what is inside it is never staged. */
-async function stagedDiff(folder: string, { change, inHead, inIndex }: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
+async function stagedDiff(folder: GitFolder, { change, inHead, inIndex }: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
   if (change.kind === 'submodule') return { kind: 'submodule', from: inHead, to: inIndex, changesInside: false }
-  return hunksOf(await runGit(folder, await stagedDiffArgs(folder, change, half), { maxOutputBytes }))
+  return hunksOf(await runGitIn(folder, await stagedDiffArgs(folder, change, half), { maxOutputBytes }))
 }
 
 /** A renamed half needs both paths, or git sees a deletion and an addition. */
-async function stagedDiffArgs(folder: string, change: WorkingTreeChange, half: ChangeHalf): Promise<string[]> {
+async function stagedDiffArgs(folder: GitFolder, change: WorkingTreeChange, half: ChangeHalf): Promise<string[]> {
   const paths = half.oldPath === undefined ? [change.path] : [half.oldPath, change.path]
   return [...DIFF_INDEX, '--cached', await lastCommitOrEmptyTree(folder), '--', ...paths]
 }
 
-async function unstagedDiff(folder: string, listed: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
+async function unstagedDiff(folder: GitFolder, listed: ListedChange, half: ChangeHalf, maxOutputBytes: number): Promise<FileDiff> {
   const { change, sub, inHead, inIndex } = listed
   if (change.kind === 'folder') return untrackedFolder(folder, change.path)
   if (change.untracked) return hunksOf(await newFileDiff(folder, change.path, maxOutputBytes))
@@ -229,9 +279,9 @@ async function unstagedDiff(folder: string, listed: ListedChange, half: ChangeHa
  * A file's half as git wrote it, byte for byte, for a patch made from it to give git back exactly what it read:
  * a file's text may be in any encoding. The file must be tracked and have no conflicts, with a half in `group`.
  */
-export async function exactFileDiff(folder: string, change: WorkingTreeChange, group: StagingGroup, maxOutputBytes: number): Promise<Buffer> {
+export async function exactFileDiff(folder: GitFolder, change: WorkingTreeChange, group: StagingGroup, maxOutputBytes: number): Promise<Buffer> {
   const args = group === 'staged' ? await stagedDiffArgs(folder, change, halfIn(change, group)!) : sinceIndexArgs(change.path)
-  return runGitBytes(folder, args, { maxOutputBytes })
+  return runGitBytesIn(folder, args, { maxOutputBytes })
 }
 
 function diffOfKind(change: WorkingTreeChange, diff: string, submodule: SubmoduleStatus): FileDiff {
@@ -242,15 +292,15 @@ function hunksOf(diff: string): FileDiff {
   return { kind: 'hunks', hunks: parseUnifiedDiff(diff) }
 }
 
-async function untrackedFolder(folder: string, path: string): Promise<FileDiff> {
-  const listed = await runGit(folder, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', path])
+async function untrackedFolder(folder: GitFolder, path: string): Promise<FileDiff> {
+  const listed = await runGitIn(folder, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', path])
   const files = listed.split(NUL).filter(Boolean).sort()
   return { kind: 'folder', files: files.slice(0, FOLDER_FILES_SHOWN), more: Math.max(files.length - FOLDER_FILES_SHOWN, 0) }
 }
 
 /** A file git doesn't know yet, as a diff from nothing. `git diff --no-index` exits 1 when the files differ. */
-function newFileDiff(folder: string, path: string, maxOutputBytes: number): Promise<string> {
-  return runGit(folder, ['diff', '--no-index', '--no-ext-diff', '--no-color', '--', '/dev/null', path], {
+function newFileDiff(folder: GitFolder, path: string, maxOutputBytes: number): Promise<string> {
+  return runGitIn(folder, ['diff', '--no-index', '--no-ext-diff', '--no-color', '--', '/dev/null', path], {
     okExitCodes: [1],
     maxOutputBytes,
   })
@@ -269,14 +319,14 @@ const DIFF_INDEX = [...LITERAL_PATCH, 'diff-index', ...PATCH, '-M']
  * A conflicted path, from the last commit to the working tree: the index holds the conflict, with nothing in
  * between to compare with.
  */
-async function sinceLastCommit(folder: string, path: string, maxOutputBytes: number): Promise<string> {
+async function sinceLastCommit(folder: GitFolder, path: string, maxOutputBytes: number): Promise<string> {
   const base = await lastCommitOrEmptyTree(folder)
-  return runGit(folder, [...DIFF_INDEX, base, '--', path], { maxOutputBytes })
+  return runGitIn(folder, [...DIFF_INDEX, base, '--', path], { maxOutputBytes })
 }
 
 /** What isn't staged: `diff-files` compares the index with the working tree. */
-function sinceIndex(folder: string, path: string, maxOutputBytes: number): Promise<string> {
-  return runGit(folder, sinceIndexArgs(path), { maxOutputBytes })
+function sinceIndex(folder: GitFolder, path: string, maxOutputBytes: number): Promise<string> {
+  return runGitIn(folder, sinceIndexArgs(path), { maxOutputBytes })
 }
 
 function sinceIndexArgs(path: string): string[] {
@@ -284,9 +334,9 @@ function sinceIndexArgs(path: string): string[] {
 }
 
 /** The last commit, or before the first one git's empty tree (in the repository's hash format), to compare with. */
-async function lastCommitOrEmptyTree(folder: string): Promise<string> {
-  const head = (await runGit(folder, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { okExitCodes: [1] })).trim()
-  return head || (await runGit(folder, ['hash-object', '-t', 'tree', '/dev/null'])).trim()
+async function lastCommitOrEmptyTree(folder: GitFolder): Promise<string> {
+  const head = (await runGitIn(folder, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { okExitCodes: [1] })).trim()
+  return head || (await runGitIn(folder, ['hash-object', '-t', 'tree', '/dev/null'])).trim()
 }
 
 const CHECKED_OUT_LINE = /^\+Subproject commit ([0-9a-f]+)/

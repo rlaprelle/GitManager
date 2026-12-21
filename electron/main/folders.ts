@@ -1,5 +1,8 @@
 import { normalize } from 'node:path'
 
+/** What a repository whose folder has gone says, in its row and in the refusal of anything asked of it. */
+export const FOLDER_NOT_FOUND = 'Folder not found'
+
 /** The same text for every way of writing one folder on Windows (capitals, either slash, trailing ones), to look it up by. */
 export function folderKey(path: string): string {
   return withoutTrailingSlash(normalize(path)).toLowerCase()

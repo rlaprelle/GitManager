@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IpcChannel, IpcEvent } from '../../shared/channels'
+import { GitCliDataSource } from '../git/GitCliDataSource'
 import { type AppLike, startApp } from '../startApp'
 import { fakeUpdater, fakeWindowClass } from './fakeElectron'
 
@@ -48,7 +49,7 @@ function fakeElectron({ isPackaged = false, isFirstCopy = true } = {}) {
     setAppUserModelId: vi.fn<(id: string) => void>(),
     getVersion: () => '9.8.7',
     whenReady: () => ready,
-    on: (event: 'window-all-closed' | 'second-instance', listener: () => void) => appEvents.on(event, listener),
+    on: (event: string, listener: (event: { preventDefault(): void }) => void) => appEvents.on(event, listener),
     requestSingleInstanceLock: vi.fn(() => isFirstCopy),
     quit: vi.fn<() => void>(),
   } satisfies AppLike
@@ -75,6 +76,12 @@ function fakeElectron({ isPackaged = false, isFirstCopy = true } = {}) {
     /** The page calls main, as the preload script would. */
     invoke: (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args),
     closeLastWindow: () => appEvents.emit('window-all-closed'),
+    /** Electron is about to end the app; answers whether the app held it back. */
+    aboutToQuit: () => {
+      const event = { preventDefault: vi.fn() }
+      appEvents.emit('will-quit', event)
+      return event.preventDefault.mock.calls.length > 0
+    },
     /** Another copy of the app was started, and found this one running. */
     startAnotherCopy: () => appEvents.emit('second-instance'),
   }
@@ -153,6 +160,8 @@ describe('startApp, once Electron is ready', () => {
     expect([...fake.handlers.keys()].sort()).toEqual(Object.values(IpcChannel).sort())
     expect(fake.electron.BrowserWindow.getAllWindows()).toHaveLength(1)
     expect(await fake.invoke(IpcChannel.GetAppVersion)).toEqual({ ok: true, value: '9.8.7' })
+    // Asked of this computer's git, the only host there is.
+    expect(await fake.invoke(IpcChannel.GetGitStatus)).toMatchObject({ ok: true, value: { state: 'ready' } })
   })
 
   it('opens the window on the built page, with the preload script and the icon', async () => {
@@ -318,6 +327,32 @@ describe('startApp, when a copy of the app is already running', () => {
     const fake = fakeElectron()
     start(fake)
     expect(() => fake.startAnotherCopy()).not.toThrow()
+  })
+})
+
+describe('startApp, when the app is about to end', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('lets it, when every repository isn’t being fetched', async () => {
+    const fake = fakeElectron()
+    await startAndBecomeReady(fake)
+    expect(fake.aboutToQuit()).toBe(false)
+  })
+
+  it('first stops fetching every repository, so that git doesn’t go on without it', async () => {
+    const fetchingAll = vi.spyOn(GitCliDataSource.prototype, 'isFetchingAll', 'get').mockReturnValue(true)
+    let stopped = () => {}
+    const cancel = vi.spyOn(GitCliDataSource.prototype, 'cancelFetchAll').mockReturnValue(new Promise((resolve) => (stopped = resolve)))
+    const fake = fakeElectron()
+    await startAndBecomeReady(fake)
+    expect(fake.aboutToQuit()).toBe(true)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(fake.electron.app.quit).not.toHaveBeenCalled()
+
+    fetchingAll.mockReturnValue(false)
+    stopped()
+    await vi.waitFor(() => expect(fake.electron.app.quit).toHaveBeenCalledTimes(1))
+    expect(fake.aboutToQuit()).toBe(false)
   })
 })
 

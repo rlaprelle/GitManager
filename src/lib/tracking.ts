@@ -1,9 +1,12 @@
-import type { Branches, LocalBranch } from '@/types/git'
-import { syncLabel } from './format'
+import type { BranchSync, Branches, LocalBranch, Tracking } from '@/types/git'
+import { countLabel, pluralize, syncLabel } from './format'
 
 // What a local branch tracks, and how the app says so: the mark in its row of the branch list, the
-// sentence behind the mark, and the header's words for the checked-out branch. Written once, here,
-// so that the row, the header and the buttons that depend on it can't tell different stories.
+// sentence behind the mark, the header's words for the checked-out branch, and the mark in its repository's
+// row. Written once, here, so that the rows, the header and the buttons that depend on it can't tell different stories.
+
+/** Said of a repository with no remote: by its row, and by Fetch, Pull and Push (`remoteButtons.ts`). */
+export const NO_REMOTE = 'This repository has no remote'
 
 /** The remote every repository cloned the usual way has. */
 const DEFAULT_REMOTE = 'origin'
@@ -17,21 +20,6 @@ export function usualRemoteOf(remotes: string[]): string | null {
   if (remotes.includes(DEFAULT_REMOTE)) return DEFAULT_REMOTE
   return remotes.length === 1 ? remotes[0]! : null
 }
-
-/** How a local branch stands with the remotes. */
-export type Tracking =
-  /** Nothing to say: it tracks nothing, and the repository has no remote it could be on. */
-  | { kind: 'no-remote' }
-  /** It tracks the branch of its own name on the usual remote, as a branch normally does. */
-  | { kind: 'usual'; upstream: string }
-  /** It tracks some other branch: another name, another remote, or a local branch. */
-  | { kind: 'other'; upstream: string }
-  /** It tracks nothing, and the usual remote has no branch of its name. */
-  | { kind: 'local-only' }
-  /** It tracks nothing, though the usual remote has a branch of its name (`candidate`). */
-  | { kind: 'not-tracking'; candidate: string }
-  /** The branch it tracks no longer exists. `onRemote`: it was a remote's branch, not a local one. */
-  | { kind: 'deleted'; upstream: string; onRemote: boolean }
 
 /** How a branch that tracks nothing stands with the remotes. */
 export type Untracked = Extract<Tracking, { kind: 'no-remote' | 'local-only' | 'not-tracking' }>
@@ -59,9 +47,19 @@ export function untrackedOn(branchName: string, { remote, remotes }: RemoteLists
 }
 
 /** The branch's own name on the usual remote ('origin/feature'); null when there is no usual remote. */
-function ownNameOnUsualRemote(branchName: string, remotes: string[]): string | null {
+export function ownNameOnUsualRemote(branchName: string, remotes: string[]): string | null {
   const usualRemote = usualRemoteOf(remotes)
   return usualRemote === null ? null : `${usualRemote}/${branchName}`
+}
+
+/**
+ * How the checked-out branch stands, for its repository's row: null when there is nothing to say of it (a detached HEAD, or
+ * a branch the lists don't have, which has no commit yet). Having no remote is the repository's, whatever is checked out.
+ */
+export function syncOf(currentBranch: string | null, branches: Branches): BranchSync | null {
+  const local = branches.local.find((branch) => branch.name === currentBranch)
+  if (local) return { tracking: trackingOf(local, branches), ahead: local.ahead, behind: local.behind }
+  return branches.remotes.length === 0 ? { tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 } : null
 }
 
 /** How loudly something is said: `muted` is a fact, `warning` wants a look. */
@@ -117,6 +115,51 @@ export function trackingSentence(tracking: Tracking): string | null {
     default:
       return null
   }
+}
+
+/**
+ * The mark in a repository's row: the checked-out branch's own in the branch list (its counts, or its mark), and that the
+ * repository has no remote, which only this list says. Null when there is none.
+ */
+export function repositoryMark(sync: BranchSync): TrackingNote | null {
+  if (sync.tracking.kind === 'no-remote') return { text: 'no remote', tone: 'muted' }
+  const compared = comparedUpstream(sync)
+  const counts = compared === null ? '' : syncLabel(sync)
+  return counts ? { text: counts, tone: 'warning' } : trackingMark(sync.tracking)
+}
+
+/** The branch the counts are against; null when there is none any more, or never was, and so no counts to say. */
+function comparedUpstream({ tracking }: BranchSync): string | null {
+  return tracking.kind === 'usual' || tracking.kind === 'other' ? tracking.upstream : null
+}
+
+/** The same mark as a screen reader hears it in the row's name: '2 ahead, 1 behind', since arrows aren't read out; '' when there is none. */
+export function repositoryMarkSpoken(sync: BranchSync): string {
+  if (comparedUpstream(sync) === null) return repositoryMark(sync)?.text ?? ''
+  return [sync.ahead > 0 && `${sync.ahead} ahead`, sync.behind > 0 && `${sync.behind} behind`].filter(Boolean).join(', ')
+}
+
+/** What a screen reader hears of the mark a repository has while its last fetch, with all the others, stands as failed. */
+export const NOT_FETCHED_SPOKEN = 'couldn’t be fetched'
+
+/** The same mark's tooltip, and its line in the row's. */
+export function notFetchedSentence(reason: string): string {
+  return `Couldn’t be fetched: ${reason}`
+}
+
+/** What the row's tooltip says of the mark, and of what has none (an unusual upstream), as whole lines. */
+export function repositorySentences(sync: BranchSync): string[] {
+  const { tracking } = sync
+  if (tracking.kind === 'no-remote') return [NO_REMOTE]
+  const compared = comparedUpstream(sync)
+  const counts = compared === null ? null : countsSentence(sync, compared)
+  return [trackingSentence(tracking), counts].filter((line) => line !== null)
+}
+
+/** '2 commits ahead of origin/main, 1 behind'; null when the branch is level. */
+function countsSentence({ ahead, behind }: BranchSync, upstream: string): string | null {
+  if (ahead > 0) return `${pluralize(ahead, 'commit', 'commits')} ahead of ${upstream}${behind > 0 ? `, ${countLabel(behind)} behind` : ''}`
+  return behind > 0 ? `${pluralize(behind, 'commit', 'commits')} behind ${upstream}` : null
 }
 
 /**

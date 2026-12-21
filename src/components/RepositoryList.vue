@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUpdate, onMounted, onUpdated, ref, useId, useTemplateRef, watch } from 'vue'
 import type { Repository } from '@/types/git'
+import { useAnnouncement } from '@/composables/useAnnouncement'
 import { useFindBox } from '@/composables/useFindBox'
 import { useListKeys } from '@/composables/useListKeys'
+import { CANCEL_FETCH_ALL, FETCH_ALL, type FetchAllProgress, type FetchStep, fetchAllHeading, fetchAllSpoken } from '@/lib/fetchAllWords'
 import { isFinding } from '@/lib/find'
+import { type FilterCounts, type RepositoryFilter, filterCountsOf, matchesFilter, noMatchMessage } from '@/lib/repositoryFilter'
 import type { RepositoryOrder, RepositoryView } from '@/lib/repositoryList'
 import FindBox from './FindBox.vue'
 import GmIcon from './GmIcon.vue'
+import RepositoryFilters from './RepositoryFilters.vue'
 import RepositoryListMenu from './RepositoryListMenu.vue'
 import RepositoryRow from './RepositoryRow.vue'
 
 const props = withDefaults(
   defineProps<{
-    /** Those to show, in order: the pinned ones first, or what `findText` finds. */
+    /** Those to show, in order: the pinned ones first, or what `findText` and the filter find. */
     repositories: Repository[]
     selectedId: string | undefined
     /** False hides Clone (a host that can't clone). */
@@ -23,8 +27,20 @@ const props = withDefaults(
     pinned?: readonly string[]
     /** What is typed in the box. */
     findText?: string
+    /** The filter that is on, or null. The open repository keeps its row when it stops matching it. */
+    filter?: RepositoryFilter | null
+    /** How many repositories each filter shows. */
+    filterCounts?: FilterCounts
+    /** False hides the button that fetches every repository (a host that can't fetch). */
+    canFetch?: boolean
+    /** Every repository is being fetched: the button cancels it. */
+    fetchingAll?: boolean
+    /** How far that has come, once there is something to count. */
+    fetchAllProgress?: FetchAllProgress | null
+    /** Where each repository is meanwhile, by id; one that is done, or has nothing to fetch, isn't there. */
+    fetchSteps?: Readonly<Record<string, FetchStep>>
   }>(),
-  { canClone: true, view: 'compact', order: 'name', pinned: () => [], findText: '' },
+  { canClone: true, view: 'compact', order: 'name', pinned: () => [], findText: '', filter: null, filterCounts: () => filterCountsOf([]), canFetch: true, fetchingAll: false, fetchAllProgress: null, fetchSteps: () => ({}) },
 )
 
 const emit = defineEmits<{
@@ -34,11 +50,14 @@ const emit = defineEmits<{
   move: [id: string]
   add: []
   clone: []
+  fetchAll: []
+  cancelFetchAll: []
   remove: [id: string]
   view: [view: RepositoryView]
   order: [order: RepositoryOrder]
   togglePin: [id: string]
   find: [text: string]
+  filter: [filter: RepositoryFilter | null]
 }>()
 
 /** Names the pane by its heading, a region of its own. */
@@ -66,70 +85,94 @@ async function show(id: string | undefined): Promise<void> {
   rowOf(id)?.scrollIntoView?.({ block: 'nearest' })
 }
 
-const finding = computed(() => isFinding(props.findText))
-const noMatch = computed(() => (finding.value && props.repositories.length === 0 ? `No repositories match “${props.findText.trim()}”` : ''))
+/** The heading counts while every repository is fetched; heard, not more often than can be followed. */
+const fetchAllLabel = computed(() => (props.fetchingAll ? CANCEL_FETCH_ALL : FETCH_ALL))
+const announced = useAnnouncement(() => (props.fetchAllProgress ? fetchAllSpoken(props.fetchAllProgress) : ''))
 
-/** The box that finds a repository: on screen only when wanted, and gone again once it has found one. */
+const finding = computed(() => isFinding(props.findText))
+/** The list is narrowed, by the text or by a filter. */
+const narrowed = computed(() => finding.value || props.filter !== null)
+/** The first that matches both: the open repository's row may be there without matching the filter any more. */
+const firstMatch = computed(() => props.repositories.find((repo) => matchesFilter(repo, props.filter)))
+const noMatch = computed(() => (narrowed.value && !firstMatch.value ? noMatchMessage(props.findText, props.filter) : ''))
+
+/** The box that finds a repository, and the filters under it: on screen only when wanted. */
 const {
   shown: findShown,
   box: findBox,
   open: openFind,
   close: closeFind,
   toggle: toggleFind,
-} = useFindBox({ clear: () => emit('find', ''), startsShown: props.findText !== '' })
+} = useFindBox({ clear: showEverything, startsShown: props.findText !== '' || props.filter !== null })
 defineExpose({ openFind })
 
-/** Esc in the empty box: the box goes, and the keyboard to the open repository. */
-function closeToList(): void {
+function showEverything(): void {
+  emit('find', '')
+  emit('filter', null)
+}
+
+/** Takes away what narrows the list, the text first and then the filter. Answers whether there was anything to take. */
+function widened(): boolean {
+  if (props.findText !== '') emit('find', '')
+  else if (props.filter !== null) emit('filter', null)
+  else return false
+  return true
+}
+
+/** Esc in the box or on a filter: takes away the text, then the filter, then the box, the keyboard going to the open repository. */
+function stepBack(): void {
+  if (widened()) return
   closeFind()
   void focusRow(props.selectedId)
 }
 
 /**
- * The pane's height while something is being found: the one it had before, so that Branches doesn't move up and down as
+ * The pane's height while the list is narrowed: the one it had before, so that Branches doesn't move up and down as
  * the rows come and go. A flex basis, which still gives way where there is less room, and to a size the user dragged.
  */
 const heldHeight = ref<string>()
 const pane = useTemplateRef<HTMLElement>('pane')
-watch(finding, (now) => {
+watch(narrowed, (now) => {
   heldHeight.value = now ? `${pane.value!.offsetHeight}px` : undefined
 })
 
-// What is found starts at its first match, the one Enter opens; with the text gone, the open repository is shown again.
-watch(
-  () => props.findText,
-  async () => {
-    if (!finding.value) return show(props.selectedId)
-    await nextTick()
-    if (scroller.value) scroller.value.scrollTop = 0
-  },
-)
+// What is found starts at its first match, the one Enter opens; with the text or the filter gone, the open repository is shown again.
+watch(() => props.findText, () => (finding.value ? showTop() : show(props.selectedId)))
+watch(() => props.filter, () => (narrowed.value ? showTop() : show(props.selectedId)))
+
+async function showTop(): Promise<void> {
+  await nextTick()
+  if (scroller.value) scroller.value.scrollTop = 0
+}
 
 async function focusRow(id: string | undefined): Promise<void> {
   await show(id)
   rowOf(id)?.querySelector('button')?.focus({ preventScroll: true })
 }
 
-/** Enter in the box: opens the first match, and shows it among all the others again, the box gone. */
+/**
+ * Enter in the box: opens the first match. With a filter on, only the text goes, so that the user can work through what
+ * the filter shows, typing or not; without one the box goes too, and the match is among all the others again.
+ */
 function openFirstMatch(): void {
-  const [first] = props.repositories
-  if (!finding.value || !first) return
+  const first = firstMatch.value
+  if (!narrowed.value || !first) return
   emit('select', first.id)
-  closeFind()
+  if (props.filter === null) closeFind()
+  else emit('find', '')
   void focusRow(first.id)
 }
 
-/** Down in the box: to the first match, as if the keys had moved there. With nothing typed, to the open repository. */
+/** Down in the box: to the first match, as if the keys had moved there. With nothing to match, or no match, to the open repository. */
 function goToMatches(): void {
-  const [first] = props.repositories
-  if (finding.value && first && first.id !== props.selectedId) emit('move', first.id)
-  void focusRow(finding.value ? first?.id : props.selectedId)
+  const first = narrowed.value ? firstMatch.value : undefined
+  if (first && first.id !== props.selectedId) emit('move', first.id)
+  void focusRow(first?.id ?? props.selectedId)
 }
 
-/** Esc on a row clears the text, showing every repository again; in the box, the box has its own say. */
+/** Esc on a row shows more again, as it does in the box, but never puts the box away; the box and the filters have their own say. */
 function onEscape(event: KeyboardEvent): void {
-  if (event.isComposing) return
-  if (props.findText !== '') emit('find', '')
+  if (!event.isComposing) widened()
 }
 
 // Not for a refresh, which can move rows (a commit made elsewhere): the user may have scrolled away on purpose.
@@ -163,28 +206,42 @@ const LINE_ABOVE =
   "mt-3 before:absolute before:inset-x-2.5 before:-top-[6px] before:h-px before:bg-gm-line-strong before:content-['']"
 
 const headerButton =
-  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover'
+  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 text-gm-soft hover:bg-gm-hover'
 </script>
 
 <template>
   <section
     ref="pane"
     :aria-labelledby="headingId"
-    class="flex max-h-[46%] min-h-0 flex-[0_1_auto] flex-col pt-3 min-[860px]:min-h-[156px]"
+    class="flex max-h-[46%] min-h-0 flex-[0_1_auto] flex-col pt-3 min-[860px]:min-h-[188px]"
     :style="{ flexBasis: heldHeight }"
     @keydown.esc="onEscape"
   >
     <!-- Only the rows scroll: the heading and its buttons stay in sight however long the list is. -->
     <div class="flex flex-none items-center justify-between px-4 pb-2">
-      <h2 :id="headingId" class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">Repositories</h2>
+      <h2 :id="headingId" aria-label="Repositories" class="m-0 text-[11px] font-semibold tracking-[0.08em] text-gm-muted uppercase">
+        {{ fetchAllProgress ? fetchAllHeading(fetchAllProgress) : 'Repositories' }}
+      </h2>
+      <span class="sr-only" role="status" data-testid="fetch-all-announced">{{ announced }}</span>
       <div class="flex items-center gap-0.5">
+        <!-- One button, so the keyboard stays on it: what it does is in its name. -->
+        <button
+          v-if="canFetch"
+          type="button"
+          :aria-label="fetchAllLabel"
+          :title="fetchAllLabel"
+          :class="[headerButton, fetchingAll ? 'bg-gm-hover' : 'bg-transparent']"
+          @click="fetchingAll ? $emit('cancelFetchAll') : $emit('fetchAll')"
+        >
+          <GmIcon :name="fetchingAll ? 'remove' : 'fetch'" />
+        </button>
         <button
           type="button"
-          aria-label="Find a repository"
+          aria-label="Find or filter repositories"
           aria-keyshortcuts="Control+K"
           :aria-expanded="findShown"
-          title="Find a repository (Ctrl+K)"
-          :class="headerButton"
+          title="Find or filter repositories (Ctrl+K)"
+          :class="[headerButton, findShown ? 'bg-gm-hover' : 'bg-transparent']"
           @click="toggleFind"
         >
           <GmIcon name="find" />
@@ -195,12 +252,12 @@ const headerButton =
           type="button"
           aria-label="Clone repository"
           title="Clone a repository"
-          :class="headerButton"
+          :class="[headerButton, 'bg-transparent']"
           @click="$emit('clone')"
         >
           <GmIcon name="clone" />
         </button>
-        <button type="button" aria-label="Add repository" title="Add a repository, or a folder of them" :class="headerButton" @click="$emit('add')">
+        <button type="button" aria-label="Add repository" title="Add a repository, or a folder of them" :class="[headerButton, 'bg-transparent']" @click="$emit('add')">
           <GmIcon name="plus" />
         </button>
       </div>
@@ -216,8 +273,10 @@ const headerButton =
       @find="$emit('find', $event)"
       @enter="openFirstMatch"
       @down="goToMatches"
-      @close="closeToList"
-    />
+      @close="stepBack"
+    >
+      <RepositoryFilters :counts="filterCounts" :filter="filter" @choose="$emit('filter', $event)" @keydown.esc.stop="stepBack" />
+    </FindBox>
 
     <div ref="scroller" class="min-h-0 flex-auto overflow-auto px-2 pb-2">
       <!--
@@ -241,6 +300,7 @@ const headerButton =
           :selected="repo.id === selectedId"
           :pinned="pinned.includes(repo.id)"
           :view="view"
+          :fetch-step="fetchSteps[repo.id]"
           :class="startsUnpinned(index) && LINE_ABOVE"
           :tabindex="tabindexOf(index)"
           @select="$emit('select', repo.id)"

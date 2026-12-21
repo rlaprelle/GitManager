@@ -1,6 +1,4 @@
-import { readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
-import { runGit } from './runGit'
+import { type GitFolder, type HostFiles, appPathOf, runGitIn } from './host/GitHost'
 
 interface FileSnapshot {
   content: Buffer
@@ -9,8 +7,8 @@ interface FileSnapshot {
 }
 
 /** When FETCH_HEAD was last written, which git does on every fetch; null if never. */
-export async function lastFetchTime(folder: string): Promise<string | null> {
-  const found = await stat(await fetchHeadPath(folder)).catch(() => null)
+export async function lastFetchTime(folder: GitFolder): Promise<string | null> {
+  const found = await folder.host.files.stat(await fetchHeadPath(folder)).catch(() => null)
   return found ? found.mtime.toISOString() : null
 }
 
@@ -20,36 +18,37 @@ export async function lastFetchTime(folder: string): Promise<string | null> {
  * now (the last fetch time is FETCH_HEAD's), and lose what the last good fetch recorded. When
  * some remotes answered (`--all`), git keeps what they sent, and so does this.
  */
-export async function preservingFetchHead(folder: string, fetch: () => Promise<unknown>): Promise<void> {
+export async function preservingFetchHead(folder: GitFolder, fetch: () => Promise<unknown>): Promise<void> {
+  const { files } = folder.host
   const fetchHead = await fetchHeadPath(folder)
-  const before = await snapshotOf(fetchHead)
+  const before = await snapshotOf(files, fetchHead)
   await fetch().catch(async (error: unknown) => {
-    await restoreIfEmptied(fetchHead, before)
+    await restoreIfEmptied(files, fetchHead, before)
     throw error
   })
 }
 
-async function fetchHeadPath(folder: string): Promise<string> {
-  return resolve(folder, (await runGit(folder, ['rev-parse', '--git-path', 'FETCH_HEAD'])).trim())
+async function fetchHeadPath(folder: GitFolder): Promise<string> {
+  return appPathOf(folder, await runGitIn(folder, ['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD']))
 }
 
-async function snapshotOf(path: string): Promise<FileSnapshot | null> {
-  const found = await stat(path).catch(() => null)
+async function snapshotOf(files: HostFiles, path: string): Promise<FileSnapshot | null> {
+  const found = await files.stat(path).catch(() => null)
   if (!found) return null
-  return { content: await readFile(path), accessed: found.atime, modified: found.mtime }
+  return { content: await files.readFile(path), accessed: found.atime, modified: found.mtime }
 }
 
-async function restoreIfEmptied(path: string, snapshot: FileSnapshot | null): Promise<void> {
-  const after = await stat(path).catch(() => null)
-  if (after?.size === 0) await restore(path, snapshot)
+async function restoreIfEmptied(files: HostFiles, path: string, snapshot: FileSnapshot | null): Promise<void> {
+  const after = await files.stat(path).catch(() => null)
+  if (after?.size === 0) await restore(files, path, snapshot)
 }
 
 /** Puts a file back as `snapshot` recorded it, or removes it if there was none. */
-async function restore(path: string, snapshot: FileSnapshot | null): Promise<void> {
+async function restore(files: HostFiles, path: string, snapshot: FileSnapshot | null): Promise<void> {
   if (!snapshot) {
-    await rm(path, { force: true })
+    await files.rm(path, { force: true })
     return
   }
-  await writeFile(path, snapshot.content)
-  await utimes(path, snapshot.accessed, snapshot.modified)
+  await files.writeFile(path, snapshot.content)
+  await files.utimes(path, snapshot.accessed, snapshot.modified)
 }

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Branches, LocalBranch, TrackedBranch } from '@/types/git'
 import {
+  BEING_FETCHED,
   NO_BRANCH_CHECKED_OUT,
-  NO_REMOTE,
   NO_USUAL_REMOTE,
   REMOTE_BUTTONS_UNKNOWN,
   divergedPushNote,
@@ -10,8 +10,10 @@ import {
   remoteButtonsFor,
   upstreamDeletedReason,
   whyNoFetch,
+  whileBeingFetched,
   whyNoPull,
 } from '../remoteButtons'
+import { NO_REMOTE } from '../tracking'
 
 const onRemote = (name: string, gone = false): TrackedBranch => ({ name, kind: 'remote', gone })
 const local = (name: string, upstream: TrackedBranch | null): LocalBranch => ({ name, ahead: 0, behind: 0, tipHash: 'a1', upstream })
@@ -134,6 +136,15 @@ describe('remoteButtonsFor', () => {
 
   it('offers all three, saying nothing, while the branches aren’t known', () => {
     expect(REMOTE_BUTTONS_UNKNOWN).toEqual({ fetch: available, pull: available, push: available })
+  })
+})
+
+describe('while the repository is fetched with all the others', () => {
+  it('holds back every button that could be used, and leaves the others their own reasons', () => {
+    const held = { available: false, note: BEING_FETCHED }
+    expect(whileBeingFetched(REMOTE_BUTTONS_UNKNOWN)).toEqual({ fetch: held, pull: held, push: held })
+    const detached = remoteButtonsFor(repository(local('main', onRemote('origin/main')), ['origin/main'], ['origin']), null)
+    expect(whileBeingFetched(detached)).toEqual({ ...detached, fetch: held })
   })
 })
 

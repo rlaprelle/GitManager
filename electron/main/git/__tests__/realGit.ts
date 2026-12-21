@@ -1,9 +1,15 @@
 import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ContractGroup, ContractSubjects, InTheWay } from '../../../../src/services/__tests__/gitDataSourceContract'
-import { type AddedRepository, GitCliDataSource, type RepositoryCatalog, type StoredRepository } from '../GitCliDataSource'
+import type { AddedRepository, ChooseFile, ChooseFolder, RepositoryCatalog, StoredRepository } from '../../library/RepositoryLibrary'
+import { RepositoryLibrary } from '../../library/RepositoryLibrary'
+import { gitParts } from '../gitParts'
+import type { ChooseHost, GitFolder } from '../host/GitHost'
+import { madeUpHost } from './madeUpHost'
+import { type TrashItem, thisComputer } from '../host/thisComputer'
+import { GitCliDataSource } from '../GitCliDataSource'
 import {
   type Fixtures,
   commitInFixture,
@@ -106,7 +112,79 @@ export function sourceFor(...repositories: StoredRepository[]): GitCliDataSource
 }
 
 export function choosing(chosenFolder: string | null, ...repositories: StoredRepository[]): GitCliDataSource {
-  return new GitCliDataSource(memoryCatalog(repositories), async () => chosenFolder, trashItem)
+  return gitCliSource(repositories, { chooseFolder: async () => chosenFolder })
+}
+
+/** What a real-git source is built with, beyond its repositories; a test gives only what it looks at. */
+export interface SourceOptions {
+  chooseFolder?: ChooseFolder
+  chooseFile?: ChooseFile
+  /** The most a diff may be (`gitParts`' maxDiffBytes). */
+  maxDiffBytes?: number
+}
+
+/** A real-git source over these repositories, as the app builds one, with the fixtures' Recycle Bin. */
+export function gitCliSource(repositories: StoredRepository[], options: SourceOptions = {}): GitCliDataSource {
+  const { chooseFolder = async () => null, chooseFile, maxDiffBytes } = options
+  const { place, chooseHost } = placement()
+  const answeringPlaced = <Asked extends unknown[]>(ask: (...asked: Asked) => Promise<string | null>) =>
+    async (...asked: Asked) => {
+      const answer = await ask(...asked)
+      return answer === null ? null : place(answer)
+    }
+  const placed = repositories.map((repo) => ({ ...repo, path: place(repo.path) }))
+  const pickers = { chooseFolder: answeringPlaced(chooseFolder), chooseFile: chooseFile && answeringPlaced(chooseFile) }
+  return new GitCliDataSource(new RepositoryLibrary(memoryCatalog(placed), pickers, chooseHost), gitParts({ maxDiffBytes }))
+}
+
+/** Where the sources a file builds find its folders: the path the app is given for each real one, and its host. */
+interface Placement {
+  place(realPath: string): string
+  chooseHost: ChooseHost
+}
+
+let placing: (() => Placement) | null = null
+
+/** The path the sources of this file are given for a real folder: another host's, when useMadeUpHost put it there. */
+export function placed(realPath: string): string {
+  return placement().place(realPath)
+}
+
+/** A real folder as git code is handed it: on the host it is on, by the path the app knows it by. */
+export function folderAt(realPath: string): GitFolder {
+  const path = placed(realPath)
+  return { host: placement().chooseHost(path), path }
+}
+
+function placement(): Placement {
+  if (placing) return placing()
+  const host = thisComputer({ trashItem })
+  return { place: (path) => path, chooseHost: () => host }
+}
+
+/**
+ * Makes the sources this file builds serve the folders `elsewhere` picks from a made-up second host (`madeUpHost.ts`),
+ * and the rest from this computer, as one app would serve WSL's repositories beside Windows' own. Call once, after
+ * useRealGit().
+ */
+export function useMadeUpHost(elsewhere: (realPath: string) => boolean): void {
+  beforeAll(() => {
+    const local = thisComputer({ trashItem })
+    const other = madeUpHost(fixtures.root, trashItem)
+    const appRootOf = other.appPathOf(fixtures.root)
+    placing = () => ({
+      place: (path) => (elsewhere(path) ? other.appPathOf(path) : path),
+      chooseHost: (path) => (path === appRootOf || path.startsWith(`${appRootOf}${sep}`) ? other : local),
+    })
+  })
+  afterAll(() => {
+    placing = null
+  })
+}
+
+/** A folder of this computer's, as git code is handed one; `trash` is its Recycle Bin (the fixtures' unless given). */
+export function onThisComputer(path: string, trash: TrashItem = trashItem): GitFolder {
+  return { host: thisComputer({ trashItem: trash }), path }
 }
 
 /** The Recycle Bin of a source whose test doesn't look in it. */
@@ -179,6 +257,24 @@ export const realGitSubjects: ContractSubjects = {
     await gitInFixture(fixtures, api, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
     return { source: choosing(folder, { id: 'api', path: api }) }
   },
+  fetchAll: async () => {
+    const { folder: working, name } = await checkoutRepository()
+    const { folder: failing, name: failingName } = await checkoutRepository()
+    const withoutRemote = await createScratchRepository(fixtures, `${name}-without-remote`)
+    await gitInFixture(fixtures, failing, 'remote', 'set-url', 'origin', join(fixtures.root, 'no-such-origin.git'))
+    const repositories = { working, failing, withoutRemote }
+    return {
+      source: sourceFor(...Object.entries(repositories).map(([id, path]) => ({ id, path }))),
+      working: 'working',
+      remoteBranch: 'origin/feature/remote',
+      failing: 'failing',
+      mend: async () => {
+        await gitInFixture(fixtures, failing, 'remote', 'set-url', 'origin', originOf(fixtures, failingName))
+      },
+      withoutRemote: 'withoutRemote',
+      hold: () => holdFetching(working),
+    }
+  },
   merge: async () => {
     const folder = await createMergeRepository(fixtures, `merge-contract-${++mergeRepositories}`)
     return {
@@ -198,6 +294,11 @@ export const realGitSubjects: ContractSubjects = {
           ],
         }
       },
+      deleteUpstreamOf: async (branch) => {
+        await gitInFixture(fixtures, folder, 'branch', '--quiet', 'soon-deleted')
+        await gitInFixture(fixtures, folder, 'branch', '--quiet', '--set-upstream-to=soon-deleted', branch)
+        await gitInFixture(fixtures, folder, 'branch', '--quiet', '-D', 'soon-deleted')
+      },
     }
   },
   staging: async ({ identity, submodule, movedAndReplaced }) => {
@@ -213,6 +314,19 @@ export const realGitSubjects: ContractSubjects = {
     const folder = await repositoryWithChangesInTheWay(what)
     return { source: sourceFor({ id: 'repo', path: folder }), repoId: 'repo', branch: 'main', other: 'other', file: 'shared.txt', newFile: 'new.txt' }
   },
+}
+
+/**
+ * Makes git's side of the remote wait while a file exists, and answers the function that removes it: a fetch of the
+ * folder takes until then.
+ */
+export async function holdFetching(folder: string, remote = 'origin'): Promise<() => Promise<void>> {
+  const held = `${folder}-held`.replaceAll('\\', '/')
+  const uploadPack = `${folder}-upload-pack.sh`.replaceAll('\\', '/')
+  await writeFile(held, '')
+  await writeFile(uploadPack, `#!/bin/sh\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
+  await gitInFixture(fixtures, folder, 'config', `remote.${remote}.uploadpack`, `sh '${uploadPack}'`)
+  return () => rm(held, { force: true })
 }
 
 let blockedRepositories = 0
@@ -277,7 +391,23 @@ async function changeInRuns(folder: string): Promise<void> {
  * GitCliDataSource.contractChanges.spec.ts, so a group added to the contract runs on real git without
  * being named anywhere.
  */
-export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = ['reading', 'clone', 'findingRepositories', 'checkout', 'creatingBranch']
+export const READING_CONTRACT_GROUPS: readonly ContractGroup[] = [
+  'readingLibrary',
+  'readingHistory',
+  'readingBranches',
+  'readingWorkingTree',
+  'readingCompare',
+  'clone',
+  'findingRepositories',
+  'checkout',
+  'creatingBranch',
+]
+
+/**
+ * The groups any host must pass. Finding the repositories in a folder is the library's own, done with this computer's
+ * file functions (a WSL folder is reachable through its share; a made-up host's folders are nowhere on this computer).
+ */
+export const ON_EVERY_HOST = (group: ContractGroup): boolean => group !== 'findingRepositories'
 
 let cloneSetups = 0
 

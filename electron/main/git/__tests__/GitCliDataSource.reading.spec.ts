@@ -8,7 +8,6 @@ import { DIFF_TOO_LARGE } from '../../../../src/lib/largeDiff'
 import { nothingToStage, nothingToUnstage } from '../../../../src/lib/staging'
 import type { ChangeHalf, FileStatus, FoundRepository, StagingGroup } from '../../../../src/types/git'
 import { FOLDER_FILES_SHOWN } from '../workingTree'
-import { GitCliDataSource } from '../GitCliDataSource'
 import {
   commitInFixture,
   createLongRepository,
@@ -26,10 +25,9 @@ import {
   choosing,
   cloneSetup,
   fixtures,
-  memoryCatalog,
+  gitCliSource,
   renamed,
   sourceFor,
-  trashItem,
   useRealGit,
   working,
 } from './realGit'
@@ -42,7 +40,7 @@ describe('GitCliDataSource comparing files from anywhere', () => {
   it('compares a file picked anywhere on disk with one in a repository', async () => {
     const outside = join(fixtures.root, 'picked-outside.yml')
     await writeFile(outside, ['  name: left', '  size: 2', '  mode: fast', ''].join('\n'))
-    const source = new GitCliDataSource(memoryCatalog([{ id: 'sample', path: fixtures.sample }]), async () => null, trashItem, async () => outside)
+    const source = gitCliSource([{ id: 'sample', path: fixtures.sample }], { chooseFile: async () => outside })
     const picked = await source.chooseCompareFile()
     expect(picked!.path).toBe(outside)
     const hunks = await source.compareFiles({ kind: 'file', fileId: picked!.fileId }, working('sample', 'config/left.yml'))
@@ -144,7 +142,7 @@ describe('GitCliDataSource cloning', () => {
 
   it('asks the folder picker with its own title, and keeps the last folder picked', async () => {
     const titles: string[] = []
-    const source = new GitCliDataSource(memoryCatalog([]), async (title) => (titles.push(title), title === 'x' ? null : fixtures.root), trashItem)
+    const source = gitCliSource([], { chooseFolder: async (title) => (titles.push(title), title === 'x' ? null : fixtures.root) })
     expect(await source.chooseCloneFolder()).toBe(fixtures.root)
     expect(titles).toEqual(['Choose the folder to clone into'])
   })
@@ -152,7 +150,7 @@ describe('GitCliDataSource cloning', () => {
   it('still clones into the folder picked before when the picker is cancelled the next time', async () => {
     const { parent, url } = await cloneSetup()
     const picks: (string | null)[] = [parent, null]
-    const source = new GitCliDataSource(memoryCatalog([]), async () => picks.shift() ?? null, trashItem)
+    const source = gitCliSource([], { chooseFolder: async () => picks.shift() ?? null })
     expect(await source.chooseCloneFolder()).toBe(parent)
     expect(await source.chooseCloneFolder()).toBeNull()
 
@@ -403,7 +401,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     const folder = await createScratchRepository(fixtures, 'huge')
     await commitInFixture(fixtures, folder, 'huge.txt', `${'x'.repeat(99)}\n`.repeat(20), 'Add a huge file')
     await writeFile(join(folder, 'small.txt'), 'small\n')
-    const source = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: folder }]), async () => null, trashItem, async () => null, 1024)
+    const source = gitCliSource([{ id: 'huge', path: folder }], { maxDiffBytes: 1024 })
     const { commits } = await source.getHistory('huge', 10)
 
     await expect(source.getFileDiff('huge', commits[0]!.hash, 'huge.txt')).rejects.toThrow(DIFF_TOO_LARGE)
@@ -458,8 +456,10 @@ describe('GitCliDataSource reading the fixture repositories', () => {
       currentBranch: null,
       changedFileCount: 0,
       stashCount: 0,
+      sync: null,
       lastFetch: null,
       latestCommit: null,
+      fetchProblem: null,
       problem: 'Folder not found',
     })
   })
@@ -747,7 +747,7 @@ describe('GitCliDataSource reading uncommitted changes', () => {
     await writeFile(join(huge, 'new.txt'), 'y'.repeat(4096))
     await writeFile(join(huge, 'staged.txt'), 'z'.repeat(4096))
     await gitInFixture(fixtures, huge, 'add', 'staged.txt')
-    const limited = new GitCliDataSource(memoryCatalog([{ id: 'huge', path: huge }]), async () => null, trashItem, async () => null, 1024)
+    const limited = gitCliSource([{ id: 'huge', path: huge }], { maxDiffBytes: 1024 })
     await expect(limited.getWorkingTreeDiff('huge', 'big.txt', 'unstaged')).rejects.toThrow(DIFF_TOO_LARGE)
     await expect(limited.getWorkingTreeDiff('huge', 'new.txt', 'unstaged')).rejects.toThrow(DIFF_TOO_LARGE)
     await expect(limited.getWorkingTreeDiff('huge', 'staged.txt', 'staged')).rejects.toThrow(DIFF_TOO_LARGE)

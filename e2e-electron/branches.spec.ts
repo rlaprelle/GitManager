@@ -104,6 +104,23 @@ test.describe('checking out branches', () => {
     expect((await fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'feature/remote@{upstream}')).trim()).toBe('origin/feature/remote')
   })
 
+  test('tracks a remote branch the clone’s Fetch skipped, adding it to what Fetch updates (#166)', async () => {
+    // As a --single-branch clone, or one narrowed with `git remote set-branches`, is set up.
+    await gitInFixture(fixtures, repo, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
+    await launch([{ id: 'repo', path: repo }])
+    await sidebar().getByRole('button', { name: 'origin/feature/remote', exact: true }).click()
+    await checkoutButton().click()
+    await expect(status()).toHaveText(
+      'Switched to a new branch feature/remote, tracking origin/feature/remote (now added to what Fetch updates, so it may be out of date until you fetch)',
+    )
+    await expect(window.getByTestId('header-branch')).toHaveText('feature/remote')
+    expect((await fixtureGit(repo, 'rev-parse', '--abbrev-ref', 'feature/remote@{upstream}')).trim()).toBe('origin/feature/remote')
+    expect((await fixtureGit(repo, 'config', '--get-all', 'remote.origin.fetch')).trim().split('\n')).toEqual([
+      '+refs/heads/main:refs/remotes/origin/main',
+      '+refs/heads/feature/remote:refs/remotes/origin/feature/remote',
+    ])
+  })
+
   test('asks before leaving a detached HEAD’s commits behind; Esc keeps them, Switch anyway leaves', async () => {
     await gitInFixture(fixtures, repo, 'switch', '--quiet', '--detach', 'main')
     await commitInFixture(fixtures, repo, 'a.txt', 'a\n', 'Detached one')

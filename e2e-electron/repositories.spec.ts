@@ -271,6 +271,38 @@ test('finds a repository by its name or its folder, and opens it with Enter', as
   await expect(rows).toHaveCount(3)
 })
 
+test('shows only the repositories with a kind of unfinished work, and keeps the open one’s row once it has none', async () => {
+  const [remote, quiet] = [await createRepositoryWithRemote(fixtures, 'filter-remote'), await createScratchRepository(fixtures, 'filter-quiet')]
+  await gitInFixture(fixtures, remote, 'switch', 'main')
+  await commitInFixture(fixtures, remote, 'pushed-later.txt', 'later\n', 'To push')
+  await launch([
+    { id: 'sample', path: fixtures.sample },
+    { id: 'gone', path: join(fixtures.root, 'filter-gone') },
+    { id: 'quiet', path: quiet },
+    { id: 'remote', path: remote },
+  ])
+  const rows = sidebar().getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const filter = (name: string) => sidebar().getByRole('group', { name: 'Filter repositories' }).getByRole('button', { name: new RegExp(`^${name}`) })
+  await expect(rows).toHaveCount(4)
+  await sidebar().getByRole('button', { name: 'Find or filter repositories' }).click()
+  await expect(filter('Anything')).toHaveAccessibleName('Anything that needs attention: 3 repositories')
+  await filter('Problems').click()
+  await expect(rows).toHaveText([/^filter-gone/])
+  await filter('Commits to push').click()
+  // The sample is one commit ahead of its remote too.
+  await expect(rows).toHaveText([/^filter-remote/, /^sample/])
+
+  await filter('Uncommitted changes').click()
+  await expect(rows).toHaveText([/^sample/])
+  // Committed outside the app, and so found by a refresh.
+  await gitInFixture(fixtures, fixtures.sample, 'add', '--all')
+  await gitInFixture(fixtures, fixtures.sample, 'commit', '--quiet', '--message', 'Finish it')
+  await window.keyboard.press('F5')
+  await expect(filter('Uncommitted changes')).toHaveAccessibleName('Uncommitted changes: no repositories')
+  await expect(rows).toHaveText([/^sample/])
+  await expect(sidebar().getByRole('region', { name: 'Repositories' }).getByTestId('find-result')).toHaveText('No repositories with uncommitted changes')
+})
+
 test('the arrow keys pass over a repository whose folder is gone without opening it, and still reach its Remove', async () => {
   const after = await createScratchRepository(fixtures, 'upstream')
   await launch([

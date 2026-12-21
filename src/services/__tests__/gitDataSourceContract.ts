@@ -11,7 +11,9 @@ import {
   identitySavedMessage,
   lastCommitMoved,
 } from '@/lib/commit'
-import { divergedPushRefusal } from '@/lib/remoteButtons'
+import { ALREADY_FETCHING_ALL } from '@/lib/fetchAll'
+import { BEING_FETCHED, divergedPushRefusal } from '@/lib/remoteButtons'
+import { syncOf } from '@/lib/tracking'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import { NO_PATHS } from '@/lib/staging'
@@ -36,6 +38,7 @@ import {
   stashWouldConflict,
 } from '@/lib/stash'
 import type {
+  FetchAllStep,
   CloneProgress,
   Commit,
   CompareSide,
@@ -119,6 +122,8 @@ export interface MergeSubject {
    * checked-out branch moved and another in a folder it split up.
    */
   movedFolders(): Promise<{ branch: string; places: UnsurePlace[] }>
+  /** Has the checked-out branch track one that is then deleted, so that its upstream is gone. */
+  deleteUpstreamOf(branch: string): Promise<void>
 }
 
 /**
@@ -182,11 +187,27 @@ const COMMITS_CHECKED_PER_REPOSITORY = 25
 const WHOLE_HISTORY = 10_000
 
 /** The subjects every group of rules is run on, each made fresh per call. */
+/** A source for the rules of fetching every repository: a fresh one per call, whose list has at least these. */
+export interface FetchAllSubject {
+  source: GitDataSource
+  /** Can be fetched, and has a branch checked out. */
+  working: string
+  /** A remote branch of `working` ('origin/…'). */
+  remoteBranch: string
+  /** Can't be fetched, though no sign-in would help; `mend` makes it possible again. */
+  failing: string
+  mend: () => Promise<void>
+  withoutRemote: string
+  /** Makes fetching `working` take until the function it answers is called. */
+  hold: () => Promise<() => Promise<void>>
+}
+
 export interface ContractSubjects {
   repositories: () => Promise<ContractSubject>
   checkout: () => Promise<CheckoutSubject>
   clone: () => Promise<CloneSubject>
   folderSearch: () => Promise<FolderSearchSubject>
+  fetchAll: () => Promise<FetchAllSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
   inTheWay: (what: InTheWay) => Promise<InTheWaySubject>
@@ -914,6 +935,21 @@ function describeMergingRules(name: string, createMergeSubject: () => Promise<Me
       expect(await tipOf(subject, preview.into)).not.toBe(preview.ours)
     })
 
+    it('counts no commits ahead for a branch that tracks nothing, or whose upstream was deleted', async () => {
+      const subject = await createMergeSubject()
+      const { source, repoId, clean } = subject
+      const start = { kind: 'local', name: await checkedOut(subject) } as const
+      const mergedInto = async (name: string) => {
+        await source.merge(repoId, await source.previewMerge(repoId, clean), [])
+        return (await source.getBranches(repoId)).local.find((branch) => branch.name === name)
+      }
+      await source.createBranch(repoId, { name: 'tracks-nothing', start, checkout: true })
+      expect(await mergedInto('tracks-nothing')).toMatchObject({ upstream: null, ahead: 0, behind: 0 })
+      await source.createBranch(repoId, { name: 'upstream-deleted', start, checkout: true })
+      await subject.deleteUpstreamOf('upstream-deleted')
+      expect(await mergedInto('upstream-deleted')).toMatchObject({ upstream: { gone: true }, ahead: 0, behind: 0 })
+    })
+
     it('says where files whose folder was moved will go, and merges them', async () => {
       const subject = await createMergeSubject()
       const { source, repoId, clean } = subject
@@ -994,6 +1030,9 @@ function describeCloneRules(name: string, createCloneSubject: () => Promise<Clon
       const { repository, message } = await source.cloneRepository({ url, name: 'cloned' }, (progress) => heard.push(progress))
       expect(message).toBe(`Cloned cloned, in ${repository!.path}`)
       expect(repository).toMatchObject({ name: 'cloned', currentBranch: 'main', changedFileCount: 0, problem: null })
+      // A clone brings everything, but git records no fetch.
+      expect(repository!.lastFetch).toBeNull()
+      expect(repository!.sync).toEqual({ tracking: { kind: 'usual', upstream: 'origin/main' }, ahead: 0, behind: 0 })
       // The sample data is a Windows machine's; real git uses the platform's separator.
       const slashed = (path: string) => path.replaceAll('\\', '/').toLowerCase()
       expect(slashed(repository!.path)).toBe(slashed(`${folder}/cloned`))
@@ -1567,6 +1606,125 @@ function describeDeletingBranchRules(name: string, createCheckoutSubject: () => 
   })
 }
 
+function describeFetchingAllRules(name: string, createSubject: () => Promise<FetchAllSubject>): void {
+  describe(`${name} follows the GitDataSource contract for fetching every repository`, () => {
+    const repositoryOf = async ({ source }: FetchAllSubject, repoId: string) => (await source.listRepositories()).find((repo) => repo.id === repoId)!
+
+    /** Runs it with `working` held while `meanwhile` does its part, and answers once it has ended. */
+    const whileWorkingIsFetched = async (subject: FetchAllSubject, meanwhile: () => Promise<unknown>) => {
+      const release = await subject.hold()
+      const steps: FetchAllStep[] = []
+      let underWay = () => {}
+      const reached = new Promise<void>((resolve) => (underWay = resolve))
+      const run = subject.source.fetchAll((step) => {
+        steps.push(step)
+        if (step.kind === 'fetching' && step.repoId === subject.working) underWay()
+      })
+      try {
+        // A run that ends, or fails, without getting there must not leave the test waiting.
+        await Promise.race([reached, run])
+        await meanwhile()
+      } finally {
+        await release()
+      }
+      return { steps, result: await run }
+    }
+
+    it('fetches each that has a remote, telling where it is; one that fails stops no other, and says why', async () => {
+      const subject = await createSubject()
+      const { source, working, failing, withoutRemote } = subject
+      const started = Date.now() - 2000
+      const steps: FetchAllStep[] = []
+      const result = await source.fetchAll((step) => steps.push(step))
+
+      const kindsOf = (repoId: string) => steps.filter((step) => (step.kind === 'ended' ? step.repository.id : step.repoId) === repoId).map((step) => step.kind)
+      expect(kindsOf(working)).toEqual(['waiting', 'fetching', 'ended'])
+      expect(kindsOf(failing)).toEqual(['waiting', 'fetching', 'ended'])
+      expect(kindsOf(withoutRemote)).toEqual([])
+      expect(result).toMatchObject({ cancelled: false, total: result.ended.length })
+      expect(steps.flatMap((step) => (step.kind === 'ended' ? [step.repository] : []))).toEqual(result.ended)
+
+      const fetched = await repositoryOf(subject, working)
+      expect(Date.parse(fetched.lastFetch!)).toBeGreaterThanOrEqual(started)
+      expect(fetched.fetchProblem).toBeNull()
+      expect(result.ended.find(({ id }) => id === working)).toEqual(fetched)
+      const failed = await repositoryOf(subject, failing)
+      expect(failed.fetchProblem).toMatch(/\w/)
+      expect(result.ended.find(({ id }) => id === failing)).toEqual(failed)
+      expect((await repositoryOf(subject, withoutRemote)).fetchProblem).toBeNull()
+    })
+
+    it('forgets why one couldn’t be fetched once it has been, by itself or with the others', async () => {
+      const subject = await createSubject()
+      await subject.source.fetchAll(() => {})
+      expect((await repositoryOf(subject, subject.failing)).fetchProblem).not.toBeNull()
+      await subject.mend()
+      await subject.source.fetch(subject.failing)
+      expect((await repositoryOf(subject, subject.failing)).fetchProblem).toBeNull()
+    })
+
+    it('refuses everything else that uses the network in a repository while it is being fetched, and nothing more', async () => {
+      const subject = await createSubject()
+      const { source, working, remoteBranch } = subject
+      const { currentBranch } = await repositoryOf(subject, working)
+      const { branch, tipHash } = await source.previewDelete(working, { kind: 'remote', name: remoteBranch })
+      await whileWorkingIsFetched(subject, async () => {
+        await expect(source.fetch(working)).rejects.toThrow(BEING_FETCHED)
+        await expect(source.pull(working, currentBranch!)).rejects.toThrow(BEING_FETCHED)
+        await expect(source.push(working, currentBranch!)).rejects.toThrow(BEING_FETCHED)
+        await expect(source.deleteBranch(working, { branch, tipHash })).rejects.toThrow(BEING_FETCHED)
+        const start = { kind: 'local', name: currentBranch! } as const
+        await source.createBranch(working, { name: 'meanwhile', start, checkout: false })
+        const meanwhile = await source.previewDelete(working, { kind: 'local', name: 'meanwhile' })
+        await source.deleteBranch(working, { branch: meanwhile.branch, tipHash: meanwhile.tipHash })
+      })
+      expect((await source.fetch(working)).message).toMatch(/^Fetched: /)
+    })
+
+    it('runs once at a time', async () => {
+      const subject = await createSubject()
+      await whileWorkingIsFetched(subject, async () => {
+        await expect(subject.source.fetchAll(() => {})).rejects.toThrow(ALREADY_FETCHING_ALL)
+      })
+    })
+
+    it('stops when cancelled, keeping what had ended, and can be run again', async () => {
+      const subject = await createSubject()
+      const { source, working } = subject
+      const { lastFetch } = await repositoryOf(subject, working)
+      const { result } = await whileWorkingIsFetched(subject, () => source.cancelFetchAll())
+      expect(result.cancelled).toBe(true)
+      expect(result.ended.map(({ id }) => id)).not.toContain(working)
+      expect(result.total).toBeGreaterThan(result.ended.length)
+      expect(result.partlyFetched).toEqual([])
+      expect(await repositoryOf(subject, working)).toMatchObject({ lastFetch, fetchProblem: null })
+      // Nothing runs any more, so there is nothing to cancel.
+      await source.cancelFetchAll()
+      expect((await source.fetchAll(() => {})).ended.map(({ id }) => id)).toContain(working)
+    })
+
+    it('cancelled before it has begun, tells nothing and fetches nothing', async () => {
+      const subject = await createSubject()
+      const { lastFetch } = await repositoryOf(subject, subject.working)
+      const steps: FetchAllStep[] = []
+      const run = subject.source.fetchAll((step) => steps.push(step))
+      await subject.source.cancelFetchAll()
+      expect(await run).toEqual({ cancelled: true, total: 0, ended: [], partlyFetched: [] })
+      expect(steps).toEqual([])
+      expect((await repositoryOf(subject, subject.working)).lastFetch).toBe(lastFetch)
+    })
+
+    it('says nothing of a repository taken off the list meanwhile', async () => {
+      const subject = await createSubject()
+      const { source, working } = subject
+      const { steps, result } = await whileWorkingIsFetched(subject, () => source.removeRepository(working))
+      expect(result.ended.map(({ id }) => id)).not.toContain(working)
+      expect(result).toMatchObject({ cancelled: false, total: result.ended.length })
+      expect(steps.filter((step) => step.kind === 'ended' && step.repository.id === working)).toEqual([])
+    })
+  })
+}
+
 function describeRemotesRules(name: string, createCheckoutSubject: () => Promise<CheckoutSubject>): void {
   describe(`${name} follows the GitDataSource contract for fetch, pull and push`, () => {
     const repositoryOf = async ({ source, repoId }: CheckoutSubject) =>
@@ -1591,6 +1749,15 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
       const current = (await repositoryOf(subject)).currentBranch!
       expect((await subject.source.pull(subject.repoId, current)).message).toMatch(/^(Pulled|Already up to date)/)
       expect((await localBranch(subject, current)).behind).toBe(0)
+    })
+
+    it('records when it pulled, since a pull fetches first, even with nothing to bring', async () => {
+      const subject = await createCheckoutSubject()
+      const current = (await repositoryOf(subject)).currentBranch!
+      await subject.source.pull(subject.repoId, current)
+      const started = Date.now() - 2000
+      await subject.source.pull(subject.repoId, current)
+      expect(Date.parse((await repositoryOf(subject)).lastFetch!)).toBeGreaterThanOrEqual(started)
     })
 
     it('pushes a branch, which is then ahead by nothing', async () => {
@@ -1629,6 +1796,23 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
       expect(remote.find((candidate) => candidate.name === subject.remoteOnly)?.tipHash).toBe(tipHash)
     })
 
+    it('lists how the checked-out branch stands with the remote, through its first push and its deletion there', async () => {
+      const subject = await createCheckoutSubject()
+      const { source, repoId } = subject
+      const syncNow = async () => {
+        const { sync, currentBranch } = await repositoryOf(subject)
+        expect(sync).toEqual(syncOf(currentBranch, await source.getBranches(repoId)))
+        return sync
+      }
+      await source.createBranch(repoId, { name: 'topic', start: { kind: 'local', name: subject.otherLocal }, checkout: true })
+      expect(await syncNow()).toEqual({ tracking: { kind: 'local-only' }, ahead: 0, behind: 0 })
+      await source.push(repoId, 'topic')
+      expect(await syncNow()).toEqual({ tracking: { kind: 'usual', upstream: 'origin/topic' }, ahead: 0, behind: 0 })
+      const { branch, tipHash } = await source.previewDelete(repoId, { kind: 'remote', name: 'origin/topic' })
+      await source.deleteBranch(repoId, { branch, tipHash })
+      expect(await syncNow()).toEqual({ tracking: { kind: 'deleted', upstream: 'origin/topic', onRemote: true }, ahead: 0, behind: 0 })
+    })
+
     it('refuses to pull a branch with no branch to pull from, in the words its Pull button has', async () => {
       const subject = await createCheckoutSubject()
       await subject.source.createBranch(subject.repoId, { name: 'topic', start: { kind: 'local', name: subject.otherLocal }, checkout: true })
@@ -1661,223 +1845,13 @@ function describeRemotesRules(name: string, createCheckoutSubject: () => Promise
   })
 }
 
-function describeReadingRules(name: string, createSubject: () => Promise<ContractSubject>): void {
+/** The rules for reading the repository list. Each part's reading rules share one title, as they did when they were one group. */
+function describeReadingLibraryRules(name: string, createSubject: () => Promise<ContractSubject>): void {
   describe(`${name} follows the GitDataSource contract`, () => {
-    async function eachRepository(check: (source: GitDataSource, repo: Repository) => Promise<void>) {
-      const { source } = await createSubject()
-      const repositories = await source.listRepositories()
-      expect(repositories.length).toBeGreaterThan(0)
-      for (const repo of repositories) await check(source, repo)
-    }
-
-    async function eachCheckedCommit(check: (source: GitDataSource, repo: Repository, commit: Commit) => Promise<void>) {
-      await eachRepository(async (source, repo) => {
-        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
-        for (const commit of commits) await check(source, repo, commit)
-      })
-    }
-
     it('lists repositories with unique ids', async () => {
       const { source } = await createSubject()
       const ids = (await source.listRepositories()).map((repo) => repo.id)
       expect(new Set(ids).size).toBe(ids.length)
-    })
-
-    it('lists the remotes, each remote branch under one of them, and what each local branch tracks', async () => {
-      await eachRepository(async (source, repo) => {
-        const { local, remote, remotes } = await source.getBranches(repo.id)
-        expect(new Set(remotes).size, repo.name).toBe(remotes.length)
-        for (const branch of remote) {
-          expect(remotes.some((name) => branch.name.startsWith(`${name}/`)), `${repo.name}: ${branch.name}`).toBe(true)
-        }
-        const namesOf = { local: local.map((branch) => branch.name), remote: remote.map((branch) => branch.name) }
-        for (const { name, upstream } of local) {
-          // A branch that is still there is one the lists have; one that has gone is in neither.
-          if (upstream !== null) expect(namesOf[upstream.kind].includes(upstream.name), `${repo.name}: ${name}`).toBe(!upstream.gone)
-        }
-      })
-    })
-
-    it('lists unique branch names, with the checked-out branch among the local ones', async () => {
-      await eachRepository(async (source, repo) => {
-        const { local, remote } = await source.getBranches(repo.id)
-        const names = [...local, ...remote].map((branch) => branch.name)
-        expect(new Set(names).size, repo.name).toBe(names.length)
-        // A detached HEAD has no current branch, and a new repository's branch has no commit to exist on yet.
-        const { commits } = await source.getHistory(repo.id, 1)
-        if (repo.currentBranch !== null && commits.length > 0) {
-          expect(local.map((branch) => branch.name), repo.name).toContain(repo.currentBranch)
-        }
-      })
-    })
-
-    it('returns history with unique hashes, and a limited page is the start of the whole history', async () => {
-      await eachRepository(async (source, repo) => {
-        const whole = await source.getHistory(repo.id, WHOLE_HISTORY)
-        const hashes = whole.commits.map((commit) => commit.hash)
-        expect(new Set(hashes).size, repo.name).toBe(hashes.length)
-        expect(whole.hasMore, repo.name).toBe(false)
-
-        // Graph rows depend on what the page holds (whether main is in view), so compare without them.
-        const withoutGraph = ({ graph: _graph, ...commit }: Commit) => commit
-        const page = await source.getHistory(repo.id, 2)
-        expect(page.commits.map(withoutGraph), repo.name).toEqual(whole.commits.slice(0, 2).map(withoutGraph))
-        expect(page.hasMore, repo.name).toBe(whole.commits.length > 2)
-      })
-    })
-
-    it('dates every commit, the latest commit and the last fetch if there was one, with an ISO 8601 timestamp', async () => {
-      await eachRepository(async (source, repo) => {
-        if (repo.lastFetch !== null) expect(isIsoTimestamp(repo.lastFetch), repo.name).toBe(true)
-        if (repo.latestCommit !== null) expect(isIsoTimestamp(repo.latestCommit), repo.name).toBe(true)
-        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
-        for (const commit of commits) expect(isIsoTimestamp(commit.date), `${commit.hash} ${commit.date}`).toBe(true)
-      })
-    })
-
-    it('labels commits only with branches the repository has', async () => {
-      await eachRepository(async (source, repo) => {
-        const { local, remote } = await source.getBranches(repo.id)
-        const branchNames = new Set([...local, ...remote].map((branch) => branch.name))
-        const { commits } = await source.getHistory(repo.id, WHOLE_HISTORY)
-        for (const ref of commits.flatMap((commit) => commit.refs)) expect(branchNames, repo.name).toContain(ref)
-      })
-    })
-
-    it('lists each commit’s changed files once, with a status of A, M, D or R (with the old path)', async () => {
-      await eachCheckedCommit(async (source, repo, commit) => {
-        const files = await source.getCommitFiles(repo.id, commit.hash)
-        const paths = files.map((file) => file.path)
-        expect(new Set(paths).size, commit.hash).toBe(paths.length)
-        for (const file of files) {
-          const label = `${commit.hash} ${file.path}`
-          expect(['A', 'M', 'D', 'R'], label).toContain(file.status)
-          if (file.status === 'R') expect(file.oldPath, label).toBeTruthy()
-          else expect(file.oldPath, label).toBeUndefined()
-        }
-      })
-    })
-
-    it('gives every changed file a diff that matches its status', async () => {
-      await eachCheckedCommit(async (source, repo, commit) => {
-        for (const file of await source.getCommitFiles(repo.id, commit.hash)) {
-          const hunks = await source.getFileDiff(repo.id, commit.hash, file.path)
-          expectDiffMatchesStatus(hunks, file.status, `${commit.hash} ${file.path}`)
-        }
-      })
-    })
-
-    it('lists as many uncommitted changes as the repository’s count says, each path once', async () => {
-      let changed = 0
-      await eachRepository(async (source, repo) => {
-        const paths = (await source.getWorkingTreeFiles(repo.id)).map((change) => change.path)
-        expect(paths, repo.name).toHaveLength(repo.changedFileCount)
-        expect(new Set(paths).size, repo.name).toBe(paths.length)
-        changed += paths.length
-      })
-      expect(changed, 'no subject repository has uncommitted changes').toBeGreaterThan(0)
-    })
-
-    it('marks each uncommitted change consistently: a folder or a file git doesn’t know is untracked and added', async () => {
-      await eachRepository(async (source, repo) => {
-        for (const change of await source.getWorkingTreeFiles(repo.id)) {
-          const label = `${repo.name} ${change.path}`
-          expect(['A', 'M', 'D', 'R'], label).toContain(change.status)
-          if (change.status === 'R') expect(change.oldPath, label).toBeTruthy()
-          else expect(change.oldPath, label).toBeUndefined()
-          expect(change.kind === 'folder', label).toBe(change.path.endsWith('/'))
-          if (change.kind === 'folder') expect(change.untracked, label).toBe(true)
-          if (change.untracked) expect(change, label).toMatchObject({ status: 'A', staged: 'none', conflicted: false })
-        }
-      })
-    })
-
-    it('splits each uncommitted change into halves that agree with how much of it is staged', async () => {
-      await eachRepository(async (source, repo) => {
-        for (const change of await source.getWorkingTreeFiles(repo.id)) {
-          const label = `${repo.name} ${change.path}`
-          expect(change.stagedHalf ?? change.unstagedHalf, `${label} has neither half`).toBeTruthy()
-          expect(stagedStateOf(change.stagedHalf, change.unstagedHalf), label).toBe(change.staged)
-          for (const half of [change.stagedHalf, change.unstagedHalf].filter((candidate) => candidate !== null)) {
-            expect(['A', 'M', 'D', 'R'], label).toContain(half.status)
-            expect(half.status === 'R', label).toBe(half.oldPath !== undefined)
-          }
-          if (change.untracked || change.conflicted) expect(change.stagedHalf, label).toBeNull()
-          if (change.untracked) expect(change.unstagedHalf, label).toEqual({ status: 'A' })
-        }
-      })
-    })
-
-    it('gives every half of an uncommitted change a diff of its kind, and rejects a path that has none', async () => {
-      await eachRepository(async (source, repo) => {
-        for (const change of await source.getWorkingTreeFiles(repo.id)) {
-          for (const group of GROUPS) {
-            const half = halfIn(change, group)
-            if (!half) continue
-            const diff = await source.getWorkingTreeDiff(repo.id, change.path, group)
-            const label = `${repo.name} ${change.path} ${group}`
-            expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
-            if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, half.status, label)
-            if (diff.kind === 'folder') expect(diff.files.every((file) => file.startsWith(change.path)), label).toBe(true)
-          }
-        }
-        for (const group of GROUPS) {
-          await expect(source.getWorkingTreeDiff(repo.id, 'no/such/file.txt', group), repo.name).rejects.toThrow(
-            noUncommittedChanges('no/such/file.txt'),
-          )
-        }
-      })
-      const { source } = await createSubject()
-      await expect(source.getWorkingTreeFiles('no-such-repo')).rejects.toThrow('Unknown repository')
-    })
-
-    it('gives each commit’s details, agreeing with its row in the history', async () => {
-      await eachCheckedCommit(async (source, repo, commit) => {
-        const details = await source.getCommitDetails(repo.id, commit.hash)
-        const label = `${repo.name} ${commit.hash}`
-        expect(details, label).toMatchObject({ hash: commit.hash, subject: commit.message, author: { name: commit.author } })
-        expect(Date.parse(details.author.date), label).toBe(Date.parse(commit.date))
-        for (const { name, email, date } of [details.author, details.committer]) {
-          expect(name, label).not.toBe('')
-          expect(email, label).toContain('@')
-          expect(isIsoTimestamp(date), label).toBe(true)
-        }
-        // The body is the message after the subject: nothing of git's own around it.
-        expect(details.body, label).toBe(details.body.trimEnd())
-        expect(details.body.startsWith('\n'), label).toBe(false)
-        expect(new Set(details.parents).size, label).toBe(details.parents.length)
-      })
-    })
-
-    it('finds a commit’s parents further down the history than the commit', async () => {
-      await eachRepository(async (source, repo) => {
-        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
-        for (const [index, commit] of commits.entries()) {
-          for (const parent of (await source.getCommitDetails(repo.id, commit.hash)).parents) {
-            const location = await source.locateCommit(repo.id, parent, null)
-            // A sample may stop short of its oldest commit's parent, as a shallow clone would.
-            if (location.kind === 'absent') continue
-            expect(location, `${repo.name} ${commit.hash} → ${parent}`).toMatchObject({ kind: 'found' })
-            expect((location as { index: number }).index, `${repo.name} ${commit.hash}`).toBeGreaterThan(index)
-          }
-        }
-      })
-    })
-
-    it('locates a commit where the history has it, and says when it didn’t look far enough', async () => {
-      await eachRepository(async (source, repo) => {
-        const { commits } = await source.getHistory(repo.id, WHOLE_HISTORY)
-        for (const [index, commit] of commits.slice(0, COMMITS_CHECKED_PER_REPOSITORY).entries()) {
-          const label = `${repo.name} ${commit.hash}`
-          expect(await source.locateCommit(repo.id, commit.hash, null), label).toEqual({ kind: 'found', index })
-          expect(await source.locateCommit(repo.id, commit.hash, index + 1), label).toEqual({ kind: 'found', index })
-          if (index > 0) expect(await source.locateCommit(repo.id, commit.hash, index), label).toEqual({ kind: 'further' })
-        }
-        // A commit it doesn't have: absent once the whole history was looked through, otherwise maybe further on.
-        expect(await source.locateCommit(repo.id, 'f00dfeed', null), repo.name).toEqual({ kind: 'absent' })
-        expect(await source.locateCommit(repo.id, 'f00dfeed', commits.length), repo.name).toEqual({ kind: 'absent' })
-        if (commits.length > 1) expect(await source.locateCommit(repo.id, 'f00dfeed', 1), repo.name).toEqual({ kind: 'further' })
-      })
     })
 
     it('describes a problem only for a repository it can’t read', async () => {
@@ -1913,7 +1887,230 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
       await expect(source.locateCommit('no-such-repository', newest.hash, null)).rejects.toThrow()
       await expect(source.getFileDiff(repo.id, newest.hash, 'no/such/file.txt')).rejects.toThrow()
     })
+  })
+}
 
+/** The rules for reading the branch lists. Each part's reading rules share one title, as they did when they were one group. */
+function describeReadingBranchesRules(name: string, createSubject: () => Promise<ContractSubject>): void {
+  describe(`${name} follows the GitDataSource contract`, () => {
+    it('lists the remotes, each remote branch under one of them, and what each local branch tracks', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        const { local, remote, remotes } = await source.getBranches(repo.id)
+        expect(new Set(remotes).size, repo.name).toBe(remotes.length)
+        for (const branch of remote) {
+          expect(remotes.some((name) => branch.name.startsWith(`${name}/`)), `${repo.name}: ${branch.name}`).toBe(true)
+        }
+        const namesOf = { local: local.map((branch) => branch.name), remote: remote.map((branch) => branch.name) }
+        for (const { name, upstream } of local) {
+          // A branch that is still there is one the lists have; one that has gone is in neither.
+          if (upstream !== null) expect(namesOf[upstream.kind].includes(upstream.name), `${repo.name}: ${name}`).toBe(!upstream.gone)
+        }
+      })
+    })
+
+    it('says in the repository list what its branches say of the checked-out one', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        expect(repo.sync, repo.name).toEqual(syncOf(repo.currentBranch, await source.getBranches(repo.id)))
+      })
+    })
+
+    it('lists unique branch names, with the checked-out branch among the local ones', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        const { local, remote } = await source.getBranches(repo.id)
+        const names = [...local, ...remote].map((branch) => branch.name)
+        expect(new Set(names).size, repo.name).toBe(names.length)
+        // A detached HEAD has no current branch, and a new repository's branch has no commit to exist on yet.
+        const { commits } = await source.getHistory(repo.id, 1)
+        if (repo.currentBranch !== null && commits.length > 0) {
+          expect(local.map((branch) => branch.name), repo.name).toContain(repo.currentBranch)
+        }
+      })
+    })
+  })
+}
+
+/** The rules for reading the history and what each commit holds. Each part's reading rules share one title, as they did when they were one group. */
+function describeReadingHistoryRules(name: string, createSubject: () => Promise<ContractSubject>): void {
+  describe(`${name} follows the GitDataSource contract`, () => {
+    it('returns history with unique hashes, and a limited page is the start of the whole history', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        const whole = await source.getHistory(repo.id, WHOLE_HISTORY)
+        const hashes = whole.commits.map((commit) => commit.hash)
+        expect(new Set(hashes).size, repo.name).toBe(hashes.length)
+        expect(whole.hasMore, repo.name).toBe(false)
+
+        // Graph rows depend on what the page holds (whether main is in view), so compare without them.
+        const withoutGraph = ({ graph: _graph, ...commit }: Commit) => commit
+        const page = await source.getHistory(repo.id, 2)
+        expect(page.commits.map(withoutGraph), repo.name).toEqual(whole.commits.slice(0, 2).map(withoutGraph))
+        expect(page.hasMore, repo.name).toBe(whole.commits.length > 2)
+      })
+    })
+
+    it('dates every commit, the latest commit and the last fetch if there was one, with an ISO 8601 timestamp', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        if (repo.lastFetch !== null) expect(isIsoTimestamp(repo.lastFetch), repo.name).toBe(true)
+        if (repo.latestCommit !== null) expect(isIsoTimestamp(repo.latestCommit), repo.name).toBe(true)
+        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
+        for (const commit of commits) expect(isIsoTimestamp(commit.date), `${commit.hash} ${commit.date}`).toBe(true)
+      })
+    })
+
+    it('labels commits only with branches the repository has', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        const { local, remote } = await source.getBranches(repo.id)
+        const branchNames = new Set([...local, ...remote].map((branch) => branch.name))
+        const { commits } = await source.getHistory(repo.id, WHOLE_HISTORY)
+        for (const ref of commits.flatMap((commit) => commit.refs)) expect(branchNames, repo.name).toContain(ref)
+      })
+    })
+
+    it('lists each commit’s changed files once, with a status of A, M, D or R (with the old path)', async () => {
+      await eachCheckedCommit(createSubject, async (source, repo, commit) => {
+        const files = await source.getCommitFiles(repo.id, commit.hash)
+        const paths = files.map((file) => file.path)
+        expect(new Set(paths).size, commit.hash).toBe(paths.length)
+        for (const file of files) {
+          const label = `${commit.hash} ${file.path}`
+          expect(['A', 'M', 'D', 'R'], label).toContain(file.status)
+          if (file.status === 'R') expect(file.oldPath, label).toBeTruthy()
+          else expect(file.oldPath, label).toBeUndefined()
+        }
+      })
+    })
+
+    it('gives every changed file a diff that matches its status', async () => {
+      await eachCheckedCommit(createSubject, async (source, repo, commit) => {
+        for (const file of await source.getCommitFiles(repo.id, commit.hash)) {
+          const hunks = await source.getFileDiff(repo.id, commit.hash, file.path)
+          expectDiffMatchesStatus(hunks, file.status, `${commit.hash} ${file.path}`)
+        }
+      })
+    })
+
+    it('gives each commit’s details, agreeing with its row in the history', async () => {
+      await eachCheckedCommit(createSubject, async (source, repo, commit) => {
+        const details = await source.getCommitDetails(repo.id, commit.hash)
+        const label = `${repo.name} ${commit.hash}`
+        expect(details, label).toMatchObject({ hash: commit.hash, subject: commit.message, author: { name: commit.author } })
+        expect(Date.parse(details.author.date), label).toBe(Date.parse(commit.date))
+        for (const { name, email, date } of [details.author, details.committer]) {
+          expect(name, label).not.toBe('')
+          expect(email, label).toContain('@')
+          expect(isIsoTimestamp(date), label).toBe(true)
+        }
+        // The body is the message after the subject: nothing of git's own around it.
+        expect(details.body, label).toBe(details.body.trimEnd())
+        expect(details.body.startsWith('\n'), label).toBe(false)
+        expect(new Set(details.parents).size, label).toBe(details.parents.length)
+      })
+    })
+
+    it('finds a commit’s parents further down the history than the commit', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
+        for (const [index, commit] of commits.entries()) {
+          for (const parent of (await source.getCommitDetails(repo.id, commit.hash)).parents) {
+            const location = await source.locateCommit(repo.id, parent, null)
+            // A sample may stop short of its oldest commit's parent, as a shallow clone would.
+            if (location.kind === 'absent') continue
+            expect(location, `${repo.name} ${commit.hash} → ${parent}`).toMatchObject({ kind: 'found' })
+            expect((location as { index: number }).index, `${repo.name} ${commit.hash}`).toBeGreaterThan(index)
+          }
+        }
+      })
+    })
+
+    it('locates a commit where the history has it, and says when it didn’t look far enough', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        const { commits } = await source.getHistory(repo.id, WHOLE_HISTORY)
+        for (const [index, commit] of commits.slice(0, COMMITS_CHECKED_PER_REPOSITORY).entries()) {
+          const label = `${repo.name} ${commit.hash}`
+          expect(await source.locateCommit(repo.id, commit.hash, null), label).toEqual({ kind: 'found', index })
+          expect(await source.locateCommit(repo.id, commit.hash, index + 1), label).toEqual({ kind: 'found', index })
+          if (index > 0) expect(await source.locateCommit(repo.id, commit.hash, index), label).toEqual({ kind: 'further' })
+        }
+        // A commit it doesn't have: absent once the whole history was looked through, otherwise maybe further on.
+        expect(await source.locateCommit(repo.id, 'f00dfeed', null), repo.name).toEqual({ kind: 'absent' })
+        expect(await source.locateCommit(repo.id, 'f00dfeed', commits.length), repo.name).toEqual({ kind: 'absent' })
+        if (commits.length > 1) expect(await source.locateCommit(repo.id, 'f00dfeed', 1), repo.name).toEqual({ kind: 'further' })
+      })
+    })
+  })
+}
+
+/** The rules for reading the uncommitted changes. Each part's reading rules share one title, as they did when they were one group. */
+function describeReadingWorkingTreeRules(name: string, createSubject: () => Promise<ContractSubject>): void {
+  describe(`${name} follows the GitDataSource contract`, () => {
+    it('lists as many uncommitted changes as the repository’s count says, each path once', async () => {
+      let changed = 0
+      await eachRepository(createSubject, async (source, repo) => {
+        const paths = (await source.getWorkingTreeFiles(repo.id)).map((change) => change.path)
+        expect(paths, repo.name).toHaveLength(repo.changedFileCount)
+        expect(new Set(paths).size, repo.name).toBe(paths.length)
+        changed += paths.length
+      })
+      expect(changed, 'no subject repository has uncommitted changes').toBeGreaterThan(0)
+    })
+
+    it('marks each uncommitted change consistently: a folder or a file git doesn’t know is untracked and added', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          const label = `${repo.name} ${change.path}`
+          expect(['A', 'M', 'D', 'R'], label).toContain(change.status)
+          if (change.status === 'R') expect(change.oldPath, label).toBeTruthy()
+          else expect(change.oldPath, label).toBeUndefined()
+          expect(change.kind === 'folder', label).toBe(change.path.endsWith('/'))
+          if (change.kind === 'folder') expect(change.untracked, label).toBe(true)
+          if (change.untracked) expect(change, label).toMatchObject({ status: 'A', staged: 'none', conflicted: false })
+        }
+      })
+    })
+
+    it('splits each uncommitted change into halves that agree with how much of it is staged', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          const label = `${repo.name} ${change.path}`
+          expect(change.stagedHalf ?? change.unstagedHalf, `${label} has neither half`).toBeTruthy()
+          expect(stagedStateOf(change.stagedHalf, change.unstagedHalf), label).toBe(change.staged)
+          for (const half of [change.stagedHalf, change.unstagedHalf].filter((candidate) => candidate !== null)) {
+            expect(['A', 'M', 'D', 'R'], label).toContain(half.status)
+            expect(half.status === 'R', label).toBe(half.oldPath !== undefined)
+          }
+          if (change.untracked || change.conflicted) expect(change.stagedHalf, label).toBeNull()
+          if (change.untracked) expect(change.unstagedHalf, label).toEqual({ status: 'A' })
+        }
+      })
+    })
+
+    it('gives every half of an uncommitted change a diff of its kind, and rejects a path that has none', async () => {
+      await eachRepository(createSubject, async (source, repo) => {
+        for (const change of await source.getWorkingTreeFiles(repo.id)) {
+          for (const group of GROUPS) {
+            const half = halfIn(change, group)
+            if (!half) continue
+            const diff = await source.getWorkingTreeDiff(repo.id, change.path, group)
+            const label = `${repo.name} ${change.path} ${group}`
+            expect(diff.kind, label).toBe(change.kind === 'file' ? 'hunks' : change.kind)
+            if (diff.kind === 'hunks') expectDiffMatchesStatus(diff.hunks, half.status, label)
+            if (diff.kind === 'folder') expect(diff.files.every((file) => file.startsWith(change.path)), label).toBe(true)
+          }
+        }
+        for (const group of GROUPS) {
+          await expect(source.getWorkingTreeDiff(repo.id, 'no/such/file.txt', group), repo.name).rejects.toThrow(
+            noUncommittedChanges('no/such/file.txt'),
+          )
+        }
+      })
+      const { source } = await createSubject()
+      await expect(source.getWorkingTreeFiles('no-such-repo')).rejects.toThrow('Unknown repository')
+    })
+  })
+}
+
+/** The rules for reading comparing files. Each part's reading rules share one title, as they did when they were one group. */
+function describeReadingCompareRules(name: string, createSubject: () => Promise<ContractSubject>): void {
+  describe(`${name} follows the GitDataSource contract`, () => {
     // Git labels a hunk with a function name taken from the left file, so the label may change on a swap.
     const withoutContext = (hunks: Hunk[]) => hunks.map(({ context: _context, ...hunk }) => hunk)
     const inRepository = (repoId: string, branch: string | null, path: string): CompareSide => ({
@@ -1962,6 +2159,25 @@ function describeReadingRules(name: string, createSubject: () => Promise<Contrac
   })
 }
 
+/** Runs `check` on every repository the subject lists. */
+async function eachRepository(createSubject: () => Promise<ContractSubject>, check: (source: GitDataSource, repo: Repository) => Promise<void>) {
+  const { source } = await createSubject()
+  const repositories = await source.listRepositories()
+  expect(repositories.length).toBeGreaterThan(0)
+  for (const repo of repositories) await check(source, repo)
+}
+
+/** Runs `check` on the first commits of every repository's history. */
+async function eachCheckedCommit(
+  createSubject: () => Promise<ContractSubject>,
+  check: (source: GitDataSource, repo: Repository, commit: Commit) => Promise<void>,
+) {
+  await eachRepository(createSubject, async (source, repo) => {
+    const { commits } = await source.getHistory(repo.id, COMMITS_CHECKED_PER_REPOSITORY)
+    for (const commit of commits) await check(source, repo, commit)
+  })
+}
+
 /**
  * The groups of rules, by name. A data source runs every group: the mock in one file, real git spread over
  * several (so that its slow groups run side by side), each file naming the groups it runs.
@@ -1975,7 +2191,12 @@ export const CONTRACT_GROUPS = {
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
   changesInTheWay: (name: string, subjects: ContractSubjects) => describeChangesInTheWayRules(name, subjects.inTheWay),
   remotes: (name: string, subjects: ContractSubjects) => describeRemotesRules(name, subjects.checkout),
-  reading: (name: string, subjects: ContractSubjects) => describeReadingRules(name, subjects.repositories),
+  fetchingAll: (name: string, subjects: ContractSubjects) => describeFetchingAllRules(name, subjects.fetchAll),
+  readingLibrary: (name: string, subjects: ContractSubjects) => describeReadingLibraryRules(name, subjects.repositories),
+  readingBranches: (name: string, subjects: ContractSubjects) => describeReadingBranchesRules(name, subjects.repositories),
+  readingHistory: (name: string, subjects: ContractSubjects) => describeReadingHistoryRules(name, subjects.repositories),
+  readingWorkingTree: (name: string, subjects: ContractSubjects) => describeReadingWorkingTreeRules(name, subjects.repositories),
+  readingCompare: (name: string, subjects: ContractSubjects) => describeReadingCompareRules(name, subjects.repositories),
   staging: (name: string, subjects: ContractSubjects) => describeStagingRules(name, subjects.staging),
   discarding: (name: string, subjects: ContractSubjects) => describeDiscardingRules(name, subjects.staging),
   stashing: (name: string, subjects: ContractSubjects) => describeStashingRules(name, subjects.staging),
@@ -1983,6 +2204,22 @@ export const CONTRACT_GROUPS = {
 } as const
 
 export type ContractGroup = keyof typeof CONTRACT_GROUPS
+
+/**
+ * The groups by the part of `GitDataSource` they hold to its rules (`src/services/parts/`), so a part can be checked, or
+ * replaced, with its own rules in view. A group about changes in the way covers every move they can block (checkout,
+ * pull, merge), all of which reach the same stashing: it is listed with Branches, whose checkout it was written for.
+ */
+export const CONTRACT_PARTS = {
+  library: ['readingLibrary', 'clone', 'findingRepositories'],
+  history: ['readingHistory'],
+  branches: ['readingBranches', 'checkout', 'creatingBranch', 'deletingBranch', 'changesInTheWay'],
+  workingTree: ['readingWorkingTree', 'staging', 'discarding'],
+  stashes: ['stashing', 'resolvingStashes'],
+  merging: ['merging'],
+  remotes: ['remotes', 'fetchingAll'],
+  compare: ['readingCompare'],
+} as const satisfies Record<string, readonly ContractGroup[]>
 
 /** Every group's name, in the order they run. */
 export const ALL_CONTRACT_GROUPS = Object.keys(CONTRACT_GROUPS) as ContractGroup[]

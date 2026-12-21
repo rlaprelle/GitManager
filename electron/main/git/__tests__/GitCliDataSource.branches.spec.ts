@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitCliDataSource } from '../GitCliDataSource'
 import { cloneOriginInFixture, commitInFixture, fixtureGit, gitInFixture, originOf } from './fixtures'
-import { checkoutRepository, failingPostCheckoutHook, fixtures, useRealGit } from './realGit'
+import { checkoutRepository, failingPostCheckoutHook, fixtures, onThisComputer, useRealGit } from './realGit'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 
 // GitCliDataSource on real git: checking out, creating and deleting branches. Its other areas are in the
@@ -13,6 +13,7 @@ useRealGit()
 
 describe('GitCliDataSource checking out branches', () => {
   const headOf = async (folder: string) => (await fixtureGit(folder, 'symbolic-ref', '--short', 'HEAD')).trim()
+  const fetchLinesOf = async (folder: string) => (await fixtureGit(folder, 'config', '--get-all', 'remote.origin.fetch')).trim().split('\n')
 
   it('switches, and says how many uncommitted changes came along', async () => {
     const { source, folder } = await checkoutRepository()
@@ -36,6 +37,72 @@ describe('GitCliDataSource checking out branches', () => {
       message: 'Switched to a new branch feature/remote, tracking origin/feature/remote',
     })
     expect((await fixtureGit(folder, 'rev-parse', '--abbrev-ref', 'feature/remote@{upstream}')).trim()).toBe('origin/feature/remote')
+    expect(await fetchLinesOf(folder)).toEqual(['+refs/heads/*:refs/remotes/origin/*'])
+  })
+
+  // #166: a clone that fetches only some branches (--single-branch, --depth, `git remote set-branches`) can have
+  // a remote branch fetched once some other way, which git refuses to track as "not a branch".
+  describe('a remote branch its remote’s Fetch doesn’t update', () => {
+    const MAIN_ONLY = '+refs/heads/main:refs/remotes/origin/main'
+    const FEATURE_REMOTE = '+refs/heads/feature/remote:refs/remotes/origin/feature/remote'
+    const fetchingMainOnly = async () => {
+      const repository = await checkoutRepository()
+      await gitInFixture(fixtures, repository.folder, 'config', '--replace-all', 'remote.origin.fetch', MAIN_ONLY)
+      return repository
+    }
+
+    it('is added to what Fetch updates, and tracked', async () => {
+      const { source, folder } = await fetchingMainOnly()
+      expect(await source.checkout('repo', { remote: 'origin/feature/remote' })).toEqual({
+        kind: 'switched',
+        branch: 'feature/remote',
+        message:
+          'Switched to a new branch feature/remote, tracking origin/feature/remote (now added to what Fetch updates, so it may be out of date until you fetch)',
+      })
+      expect(await fetchLinesOf(folder)).toEqual([MAIN_ONLY, FEATURE_REMOTE])
+      expect((await source.getBranches('repo')).local.find((branch) => branch.name === 'feature/remote')?.upstream).toMatchObject({
+        name: 'origin/feature/remote',
+        gone: false,
+      })
+    })
+
+    it('stays out of it when changes in the way block the switch', async () => {
+      const { source, folder } = await fetchingMainOnly()
+      await writeFile(join(folder, 'remote.txt'), 'mine\n')
+      expect(await source.checkout('repo', { remote: 'origin/feature/remote' })).toMatchObject({ kind: 'blocked', untracked: ['remote.txt'] })
+      expect(await fetchLinesOf(folder)).toEqual([MAIN_ONLY])
+    })
+
+    it('stays out of it when git refuses the switch', async () => {
+      const { source, folder } = await fetchingMainOnly()
+      // Another git at work: this one refuses before it writes anything.
+      await writeFile(join(folder, '.git', 'index.lock'), '')
+      await expect(source.checkout('repo', { remote: 'origin/feature/remote' })).rejects.toThrow(/index\.lock/)
+      expect(await headOf(folder)).toBe('main')
+      expect(await fetchLinesOf(folder)).toEqual([MAIN_ONLY])
+    })
+
+    it('is added and tracked with the changes in the way stashed and brought back', async () => {
+      const { source, folder } = await fetchingMainOnly()
+      await writeFile(join(folder, 'README.md'), 'mine\n')
+      expect(await source.checkout('repo', { remote: 'origin/feature/remote' }, { stash: 'carry' })).toMatchObject({
+        kind: 'switched',
+        message:
+          'Switched to a new branch feature/remote, tracking origin/feature/remote (now added to what Fetch updates, so it may be out of date until you fetch) and brought your stashed changes back',
+      })
+      expect(await fetchLinesOf(folder)).toEqual([MAIN_ONLY, FEATURE_REMOTE])
+      expect(await readFile(join(folder, 'README.md'), 'utf8')).toBe('mine\n')
+    })
+
+    it('is left alone when another of the remote’s lines already leads to it', async () => {
+      const { source, folder } = await fetchingMainOnly()
+      await gitInFixture(fixtures, folder, 'config', '--add', 'remote.origin.fetch', '+refs/heads/feature/*:refs/remotes/origin/feature/*')
+      expect(await source.checkout('repo', { remote: 'origin/feature/remote' })).toMatchObject({
+        kind: 'switched',
+        message: 'Switched to a new branch feature/remote, tracking origin/feature/remote',
+      })
+      expect(await fetchLinesOf(folder)).toEqual([MAIN_ONLY, '+refs/heads/feature/*:refs/remotes/origin/feature/*'])
+    })
   })
 
   it('refuses a remote branch left behind by a remote the repository no longer has', async () => {
@@ -374,7 +441,7 @@ describe('GitCliDataSource deleting branches', () => {
     await gitInFixture(fixtures, folder, 'branch', '--force', 'feature/local', 'main')
     const moved = await tipOf(folder, 'refs/heads/main')
 
-    const context = { folder, branches, currentBranch: 'main', headHasCommits: true }
+    const context = { folder: onThisComputer(folder), branches, currentBranch: 'main', headHasCommits: true }
     const result = await deleteWithContext(context, { branch: local('feature/local'), tipHash })
     expect(result.message).toBe(`Deleted feature/local (was ${moved.slice(0, 7)}); it had moved from ${tipHash.slice(0, 7)} since you asked`)
     expect(await refsIn(folder, 'refs/heads/feature/local')).toEqual([])

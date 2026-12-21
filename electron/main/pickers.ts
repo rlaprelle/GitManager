@@ -1,5 +1,5 @@
 import type { OpenDialogOptions } from 'electron'
-import type { ChooseFile, ChooseFolder } from './git/GitCliDataSource'
+import type { ChooseFile, ChooseFolder } from './library/RepositoryLibrary'
 
 /** What the user did in a native picker. */
 export interface OpenDialogAnswer {

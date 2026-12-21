@@ -2,14 +2,18 @@
 import { computed } from 'vue'
 import type { Repository } from '@/types/git'
 import { headLabel, pluralize } from '@/lib/format'
+import { FETCH_STEP_LABELS, type FetchStep } from '@/lib/fetchAllWords'
 import { type RepositoryView, repositoryDetails, repositoryRowName } from '@/lib/repositoryList'
 import GmIcon from './GmIcon.vue'
+import RepositoryMarks from './RepositoryMarks.vue'
 
 const props = defineProps<{
   repository: Repository
   selected: boolean
   pinned: boolean
   view: RepositoryView
+  /** Where it is while every repository is fetched: shown instead of its marks. */
+  fetchStep?: FetchStep
   /** Shared by the row's buttons: they are one Tab stop of the list (`useListKeys`). */
   tabindex: 0 | -1
 }>()
@@ -24,6 +28,14 @@ const pinLabel = computed(() => `${props.pinned ? 'Unpin' : 'Pin'} ${props.repos
  * the open repository's count until something else is clicked.
  */
 const shownWhenWanted = 'opacity-0 group-has-[:focus-visible]:opacity-100 group-hover:opacity-100'
+
+/**
+ * The buttons take the marks' place, however wide that is. The box that holds the branch and the marks keeps its size, so
+ * the name never moves: the marks are only hidden, and the branch leaves the flow, to end where the buttons begin.
+ */
+const marks = 'flex-none whitespace-nowrap group-has-[:focus-visible]:invisible group-hover:invisible'
+const besideButtons =
+  'group-has-[:focus-visible]:absolute group-has-[:focus-visible]:inset-x-0 group-has-[:focus-visible]:pr-12 group-hover:absolute group-hover:inset-x-0 group-hover:pr-12'
 
 const action =
   'inline-flex cursor-pointer items-center justify-center border-0 bg-transparent text-gm-muted hover:bg-gm-hover hover:text-gm-text focus-visible:opacity-100'
@@ -41,32 +53,26 @@ const action =
         :tabindex="tabindex"
         class="gm-row-hover w-full cursor-pointer rounded-lg border-0 text-left text-gm-text"
         :class="[selected ? 'bg-gm-selected' : 'bg-transparent', compact ? 'flex h-7 items-center gap-2 pr-2 pl-2.5' : 'flex items-start gap-2.5 px-2.5 py-2']"
-        :aria-label="repositoryRowName(repository)"
+        :aria-label="repositoryRowName(repository, fetchStep && FETCH_STEP_LABELS[fetchStep])"
         :title="repositoryDetails(repository)"
         :aria-pressed="selected"
         @click="$emit('select')"
       >
         <template v-if="compact">
           <span class="min-w-0 flex-[0_1_auto] truncate font-semibold" :class="repository.problem && 'text-gm-muted'">{{ repository.name }}</span>
-          <!--
-            The buttons stand in for the count and the end of the branch, which is cut short to make room inside its own
-            box: the box keeps its size, so the name never moves.
-          -->
-          <span
-            class="flex-[1_1000_0] truncate text-[12px]"
-            :class="[
-              repository.problem ? 'min-w-20 pr-6 text-gm-warn' : 'min-w-11 text-gm-muted',
-              repository.changedFileCount > 0 ? 'group-has-[:focus-visible]:pr-5 group-hover:pr-5' : 'group-has-[:focus-visible]:pr-11 group-hover:pr-11',
-            ]"
-          >
-            {{ repository.problem ?? headLabel(repository.currentBranch) }}
-          </span>
-          <span
-            v-if="repository.changedFileCount > 0"
-            class="flex-none rounded-full bg-gm-warn-bg px-1.5 py-px text-[11px] text-gm-warn group-has-[:focus-visible]:invisible group-hover:invisible"
-            data-testid="changed-count"
-          >
-            {{ repository.changedFileCount }}
+          <span class="relative flex flex-[1_1000_0] items-center gap-2">
+            <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="repository.problem ? 'min-w-20 text-gm-warn' : 'min-w-11 text-gm-muted'">
+              <span class="block truncate" :class="[besideButtons, repository.problem && 'pr-6']">{{ repository.problem ?? headLabel(repository.currentBranch) }}</span>
+            </span>
+            <RepositoryMarks :class="marks" :repository="repository" :fetch-step="fetchStep" />
+            <span
+              v-if="repository.changedFileCount > 0"
+              class="rounded-full bg-gm-warn-bg px-1.5 py-px text-[11px] text-gm-warn"
+              :class="marks"
+              data-testid="changed-count"
+            >
+              {{ repository.changedFileCount }}
+            </span>
           </span>
         </template>
 
@@ -85,8 +91,13 @@ const action =
             </span>
             <span class="truncate font-mono text-[11px] text-gm-faint">{{ repository.path }}</span>
             <span v-if="repository.problem" class="truncate pr-6 text-[12px] text-gm-warn group-has-[:focus-visible]:pr-12 group-hover:pr-12">{{ repository.problem }}</span>
-            <span v-else class="truncate pr-6 text-[12px] text-gm-muted group-has-[:focus-visible]:pr-12 group-hover:pr-12">
-              on {{ headLabel(repository.currentBranch) }}<span v-if="repository.stashCount > 0" data-testid="repo-stashes"> · {{ pluralize(repository.stashCount, 'stash', 'stashes') }}</span>
+            <span v-else class="relative flex items-center gap-2">
+              <span class="h-[18px] w-0 flex-auto text-[12px] leading-[18px] text-gm-muted">
+                <span class="block truncate" :class="besideButtons">
+                  on {{ headLabel(repository.currentBranch) }}<span v-if="repository.stashCount > 0" data-testid="repo-stashes"> · {{ pluralize(repository.stashCount, 'stash', 'stashes') }}</span>
+                </span>
+              </span>
+              <RepositoryMarks :class="marks" :repository="repository" :fetch-step="fetchStep" />
             </span>
           </span>
         </template>

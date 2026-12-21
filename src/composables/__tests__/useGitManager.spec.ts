@@ -7,7 +7,7 @@ import type { GitDataSource } from '@/services/GitDataSource'
 import type { SampleRepository } from '@/data/sampleTypes'
 import { storefrontWorkingTree } from '@/data/sampleWorkingTree'
 import { DIFF_TOO_LARGE, LARGE_DIFF_LINES, diffSize } from '@/lib/largeDiff'
-import { noteText } from '@/lib/tracking'
+import { noteText, syncOf } from '@/lib/tracking'
 import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
 import { stagingRows } from '@/lib/staging'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
@@ -31,8 +31,10 @@ async function loadedManager(source?: GitDataSource) {
   return gm
 }
 
+type Manager = Awaited<ReturnType<typeof loadedManager>>
+
 describe('useGitManager', () => {
-  let gm: Awaited<ReturnType<typeof loadedManager>>
+  let gm: Manager
 
   beforeEach(async () => {
     gm = await loadedManager()
@@ -863,11 +865,11 @@ describe('useGitManager', () => {
       const added = adding.addTickedRepositories()
       await settle()
       expect(adding.runningOperation.value).toBe('addRepositories')
-      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
       await held.callsTo('listRepositories')[0]!.release()
       await Promise.all([refreshing, added])
       expect(adding.runningOperation.value).toBeNull()
-      expect(adding.repositories.value).toHaveLength(17)
+      expect(adding.repositories.value).toHaveLength(20)
       expect(adding.repository.value?.name).toBe('inventory-service')
       expect(adding.status.value).toBe('Added 12 repositories')
     })
@@ -967,7 +969,7 @@ describe('useGitManager', () => {
       const fetching = adding.fetchRemote()
       await settle()
       await adding.addTickedRepositories()
-      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
       expect(adding.folderSearch.value).not.toBeNull()
       await held.callsTo('fetch')[0]!.release()
       await fetching
@@ -976,7 +978,7 @@ describe('useGitManager', () => {
     it('opens a repository that was already listed when it is added again', async () => {
       const adding = await loadedManager(addingSource('storefront', 'storefront-web is already in the list'))
       await adding.addRepository()
-      expect(adding.repositories.value).toHaveLength(5)
+      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
       expect(adding.repository.value?.name).toBe('storefront-web')
       expect(adding.uncommittedSelected.value).toBe(true)
       expect(adding.status.value).toBe('storefront-web is already in the list')
@@ -992,7 +994,7 @@ describe('useGitManager', () => {
       })
       const adding = await loadedManager(source)
       await adding.addRepository()
-      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront'])
+      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
       expect(adding.repository.value?.name).toBe('dotfiles')
       expect(adding.status.value).toBe('Added dotfiles')
     })
@@ -1042,7 +1044,7 @@ describe('useGitManager', () => {
     })
 
     it('removing the last repository leaves nothing open', async () => {
-      for (const id of ['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles']) await gm.removeRepository(id)
+      for (const { id } of sampleRepositories) await gm.removeRepository(id)
       expect(gm.repositories.value).toEqual([])
       expect(gm.repository.value).toBeUndefined()
       expect(gm.commits.value).toEqual([])
@@ -1098,6 +1100,42 @@ describe('useGitManager', () => {
       expect(busy.operationRunning.value).toBe(false)
       expect(busy.currentBranch.value).toBe('main')
       expect(busy.status.value).toBe('Switched to main')
+    })
+
+    it('refreshes once an operation is over when asked to while it read again what it had changed', async () => {
+      const held = heldSource()
+      const busy = await loadedManager(held.source)
+      held.hold('listRepositories')
+      const checkingOut = busy.checkoutBranch('main')
+      // What the switch did is on screen, so the user may have gone on to change something outside the app.
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+      const getHistory = vi.spyOn(held.source, 'getHistory')
+      await busy.refresh({ announce: true })
+      // The window gets the focus as well: the refresh asked for out loud still says that it ran.
+      await busy.refresh()
+      expect(getHistory).not.toHaveBeenCalled()
+
+      held.letThrough('listRepositories')
+      await held.callsTo('listRepositories')[0]!.release()
+      await checkingOut
+      await vi.waitFor(() => expect(busy.status.value).toBe('Refreshed inventory-service'))
+      expect(getHistory).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the commit picked in another repository alone when the one left before it had opened is read at last', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      held.hold('getBranches')
+      const left = gm.selectRepository('inventory')
+      await settle()
+      held.letThrough('getBranches')
+      await gm.selectRepository('pricing')
+      await gm.selectCommit(2)
+
+      await held.callsTo('getBranches')[0]!.release()
+      await left
+      expect(gm.repository.value!.id).toBe('pricing')
+      expect(gm.selectedCommitIndex.value).toBe(2)
     })
 
     it('waits for a refresh already running before checking out', async () => {
@@ -1204,6 +1242,193 @@ describe('useGitManager', () => {
       expect(gm.status.value).toBe('Pushed 2 commits to origin/feature/stock-reservations')
       expect(gm.headerSync.value).toBeNull()
       expect(gm.branches.value.local.find((branch) => branch.name === 'feature/stock-reservations')!.ahead).toBe(0)
+    })
+
+    it('keeps the repository’s row saying what its branch list says, through a checkout, a first push and a deletion', async () => {
+      const rowAgrees = () => {
+        const { sync, currentBranch } = gm.repository.value!
+        expect(sync).toEqual(syncOf(currentBranch, gm.branches.value))
+        return sync
+      }
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual' }, ahead: 2, behind: 0 })
+      await gm.push()
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual' }, ahead: 0, behind: 0 })
+      await gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'local-only' } })
+      await gm.push()
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual', upstream: 'origin/topic' } })
+      await gm.checkoutBranch('main')
+      expect(rowAgrees()).toMatchObject({ tracking: { kind: 'usual', upstream: 'origin/main' } })
+    })
+
+    it('takes the row’s word from the branches when they are read after the list, and never from another repository’s', async () => {
+      const inner = new MockGitDataSource()
+      const getBranches = inner.getBranches.bind(inner)
+      // Someone commits outside the app between the two reads.
+      inner.getBranches = async (id) => {
+        const read = await getBranches(id)
+        for (const branch of read.local) branch.ahead += 5
+        return read
+      }
+      const held = heldSource(inner)
+      const late = await loadedManager(held.source)
+      const aheadIn = (id: string) => late.repositories.value.find((repo) => repo.id === id)!.sync!.ahead
+      expect(aheadIn('inventory')).toBe(7)
+      expect(aheadIn('storefront')).toBe(1)
+
+      held.hold('getBranches')
+      const opening = late.selectRepository('storefront')
+      await settle()
+      expect(aheadIn('storefront')).toBe(1)
+      await held.callsTo('getBranches')[0]!.release()
+      await opening
+      expect(aheadIn('storefront')).toBe(6)
+      expect(aheadIn('inventory')).toBe(7)
+
+      // While the branches can't be read, the row keeps what the list read.
+      inner.getBranches = () => Promise.reject(new Error('locked'))
+      held.letThrough('getBranches')
+      await late.refresh()
+      expect(aheadIn('storefront')).toBe(1)
+    })
+
+    it('keeps what the branches of a repository just opened said, when an older reading of the list arrives after them', async () => {
+      const inner = new MockGitDataSource()
+      const getBranches = inner.getBranches.bind(inner)
+      inner.getBranches = async (id) => {
+        const read = await getBranches(id)
+        for (const branch of read.local) branch.ahead += 5
+        return read
+      }
+      const held = heldSource(inner)
+      const late = await loadedManager(held.source)
+      held.hold('listRepositories', 'getHistory')
+      const refreshing = late.refresh()
+      const opening = late.selectRepository('storefront')
+      await settle()
+      const ahead = () => late.repository.value!.sync!.ahead
+      expect(ahead()).toBe(6)
+      await held.callsTo('listRepositories')[0]!.release()
+      expect(ahead()).toBe(6)
+      await held.callsTo('getHistory')[0]!.release()
+      await Promise.all([refreshing, opening])
+      expect(ahead()).toBe(6)
+    })
+
+    it.each([
+      ['a checkout', 'main', (gm: Manager) => gm.checkoutBranch('main'), { tracking: { kind: 'usual', upstream: 'origin/main' } }],
+      ['a branch created', 'topic', (gm: Manager) => gm.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true }), null],
+    ] as const)('shows the branch at once after %s that waited for a refresh, and still when nothing can be read again', async (_, branch, switchTo, sync) => {
+      const held = heldSource()
+      const switching = await loadedManager(held.source)
+      held.hold('listRepositories')
+      const refreshing = switching.refresh()
+      const switched = switchTo(switching)
+      // The refresh puts a new list in place of the one the operation began with. Then nothing answers.
+      held.letThrough('listRepositories')
+      held.hold('getBranches')
+      await held.callsTo('listRepositories')[0]!.release()
+      await held.callsTo('getBranches')[0]!.release()
+      await refreshing
+      held.hold('listRepositories')
+      await vi.waitFor(() => expect(held.callsTo('getBranches')).toHaveLength(2))
+      const expectShown = () => {
+        expect(switching.currentBranch.value).toBe(branch)
+        const row = switching.repositories.value.find((repo) => repo.id === 'inventory')!
+        expect(row.currentBranch).toBe(branch)
+        if (sync) expect(row.sync).toMatchObject(sync)
+        else expect(row.sync).toBeNull()
+      }
+      expectShown()
+      await held.callsTo('getBranches')[1]!.fail(new Error('locked'))
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(2))
+      expectShown()
+      await held.callsTo('listRepositories')[1]!.fail(new Error('locked'))
+      await switched
+      expectShown()
+    })
+
+    it.each([
+      ['a commit', (gm: Manager) => (gm.setCommitDraft({ summary: 'Show the empty cart', description: '' }), gm.commitStaged()), 'develop', 2],
+      ['a push', (gm: Manager) => gm.push(), 'develop', 0],
+      ['a checkout', (gm: Manager) => gm.checkoutBranch('main'), 'main', 0],
+    ] as const)('has the row say what the branch list says after %s, before the list has been read and once it has', async (_, operate, branch, ahead) => {
+      const inner = new MockGitDataSource(undefined, 0, { name: 'Sam Rivera', email: 'sam@example.com' })
+      const listRepositories = inner.listRepositories.bind(inner)
+      let commitsOutside = 0
+      inner.listRepositories = async () =>
+        (await listRepositories()).map((repo) => ({ ...repo, sync: repo.sync && { ...repo.sync, ahead: repo.sync.ahead + commitsOutside } }))
+      const held = heldSource(inner)
+      const gm = await loadedManager(held.source)
+      await gm.selectRepository('storefront')
+      held.hold('listRepositories')
+      const operating = operate(gm)
+      await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+      const expectAgreement = () => {
+        const { sync, currentBranch } = gm.repositories.value.find((repo) => repo.id === 'storefront')!
+        expect(currentBranch).toBe(branch)
+        expect(sync).toMatchObject({ tracking: { kind: 'usual' }, ahead, behind: 0 })
+        expect(sync).toEqual(syncOf(branch, gm.branches.value))
+      }
+      expectAgreement()
+
+      // Someone commits outside the app after the branches were read, and the list finds it.
+      commitsOutside = 5
+      await held.callsTo('listRepositories')[0]!.release()
+      await operating
+      expectAgreement()
+      expect(gm.repositories.value.find((repo) => repo.id === 'inventory')!.sync!.ahead, 'another row keeps what the list read').toBe(7)
+    })
+
+    it('takes a checkout made while a repository opens for no branch picked, so the Uncommitted changes row stays', async () => {
+      const held = heldSource()
+      const opening = await loadedManager(held.source)
+      held.hold('getHistory')
+      const opened = opening.selectRepository('storefront')
+      await settle()
+      const switched = opening.checkoutBranch('main')
+      await settle()
+      held.letThrough('getHistory')
+      for (const call of held.callsTo('getHistory')) await call.release()
+      await Promise.all([opened, switched])
+      expect(opening.currentBranch.value).toBe('main')
+      expect(opening.uncommittedSelected.value).toBe(true)
+    })
+
+    it('says nothing on a row from a reading of the branches that another has taken the place of', async () => {
+      const held = heldSource()
+      const gm = await loadedManager(held.source)
+      const row = (id: string) => gm.repositories.value.find((repo) => repo.id === id)!.sync
+      const listed = { storefront: row('storefront'), pricing: row('pricing') }
+      held.hold('getBranches')
+      const left = gm.selectRepository('storefront')
+      const opened = gm.selectRepository('pricing')
+      await settle()
+      const [ofTheOneLeft, ofTheOneOpened] = held.callsTo('getBranches')
+      await ofTheOneOpened!.fail(new Error('locked'))
+      await opened
+      // Read again, its branches are neither known nor being loaded for the first time.
+      const refreshing = gm.refresh()
+      await settle()
+      expect(held.callsTo('getBranches')).toHaveLength(3)
+      await ofTheOneLeft!.release()
+      await left
+      expect({ storefront: row('storefront'), pricing: row('pricing') }).toEqual(listed)
+      await held.callsTo('getBranches')[2]!.release()
+      await refreshing
+      expect(row('pricing')).toEqual(listed.pricing)
+    })
+
+    it('says nothing of a branch just checked out until it is known, rather than what the last one’s row said', async () => {
+      const held = heldSource()
+      const switching = await loadedManager(held.source)
+      held.hold('getBranches')
+      const creating = switching.createBranch({ name: 'topic', start: { kind: 'local', name: 'main' }, checkout: true })
+      await settle()
+      expect(switching.repository.value).toMatchObject({ currentBranch: 'topic', sync: null })
+      await held.callsTo('getBranches')[0]!.release()
+      await creating
+      expect(switching.repository.value!.sync).toMatchObject({ tracking: { kind: 'local-only' } })
     })
 
     it('says what is running, one operation at a time, and keeps the selection when it reloads', async () => {
@@ -1498,6 +1723,15 @@ describe('useGitManager cloning', () => {
     expect(gm.status.value).toBe('Cloned tools, in C:\\dev\\tools')
     expect(gm.cloneProgress.value).toBeNull()
     expect(gm.runningOperation.value).toBeNull()
+  })
+
+  it('takes the text and the filter off the repository list, so that the clone can be seen', async () => {
+    const { gm } = await cloningManager()
+    gm.findText.value = 'pricing'
+    gm.repositoryFilter.value = 'problem'
+    await gm.cloneRepository(request)
+    expect([gm.findText.value, gm.repositoryFilter.value]).toEqual(['', null])
+    expect(gm.foundRepositories.value.map((repo) => repo.name)).toContain('tools')
   })
 
   it('keeps the dialog open with the reason when the clone fails, so it can be corrected', async () => {

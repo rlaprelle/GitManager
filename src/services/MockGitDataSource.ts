@@ -17,7 +17,7 @@ import {
   movedForwardMessage,
   resolutionsProblem,
 } from '@/lib/merge'
-import { NO_BRANCH_CHECKED_OUT, divergedPushRefusal, nothingToPull, upstreamDeletedReason } from '@/lib/remoteButtons'
+import { BEING_FETCHED, NO_BRANCH_CHECKED_OUT, divergedPushRefusal, nothingToPull, upstreamDeletedReason, whyNoFetch } from '@/lib/remoteButtons'
 import {
   fetchedMessage,
   firstPushMessage,
@@ -26,7 +26,7 @@ import {
   pushedMessage,
   recreatedMessage,
 } from '@/lib/remoteOperations'
-import { untrackedOn } from '@/lib/tracking'
+import { NO_REMOTE, syncOf, untrackedOn } from '@/lib/tracking'
 import { noUncommittedChanges } from '@/lib/workingTree'
 import { stagedMessage, unstagedMessage } from '@/lib/staging'
 import { discardedMessage, runDiscardedMessage } from '@/lib/discard'
@@ -87,6 +87,8 @@ import type {
   DeleteBranchRequest,
   DeletePreview,
   FileChange,
+  FetchAllResult,
+  FetchAllStep,
   FileDiff,
   FolderSearchResult,
   FoundRepository,
@@ -118,13 +120,15 @@ import type {
   UnfinishedOperation,
   WorkingTreeChange,
 } from '@/types/git'
+import { FetchAll, type FetchAllWork, type RemoteFetched } from '@/lib/fetchAll'
+import { FetchProblems } from '@/lib/fetchProblems'
+import { NetworkTurns } from '@/lib/networkTurns'
 import type { GitDataSource } from './GitDataSource'
 import { filesNow, inTheWayOf, sampleReturn, settledChanges, stashedChanges } from './mockStash'
 import { commitSample, discardSample, discardSampleRun, moveSampleRun, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
-/** The sample repositories have one remote, and every branch that tracks anything tracks one of its branches. */
+/** The sample repositories have this remote or none, and every branch that tracks anything tracks one of its branches. */
 const SAMPLE_REMOTE = 'origin'
-const SAMPLE_REMOTES = [SAMPLE_REMOTE]
 
 /** The samples' own folder: where the browser's pretend clones go, and what it searches for repositories to add. */
 export const SAMPLE_FOLDER = 'C:\\dev'
@@ -134,6 +138,16 @@ const TEMPLATE_ID = 'pricing'
 
 /** How many repositories each step of a pretend search finds. */
 const FOUND_PER_STEP = 3
+
+/** Where the samples' remotes are: one host for most, and one that wants a sign-in. */
+const SAMPLE_HOST = 'git.example.com'
+const PRIVATE_SAMPLE_HOST = 'private.example.com'
+
+/** How many steps a pretend fetch of each repository takes, in turn, so that they don't all end together. */
+const FETCH_STEPS = [5, 9, 7, 12]
+
+/** How long the pretend sign-in window "is open", in steps. */
+const SIGN_IN_STEPS = 12
 
 /** The progress a pretend clone reports, one step per tick. */
 const CLONE_STEPS: CloneProgress[] = [
@@ -183,6 +197,16 @@ export class MockGitDataSource implements GitDataSource {
   /** Ends the pretend search that is running, if one is. */
   private stopSearch: (() => void) | null = null
 
+  /** Who is talking to which sample's remote; by repository id, since no two samples share a repository. */
+  private readonly turns = new NetworkTurns()
+
+  private readonly all = new FetchAll(this.turns)
+
+  private readonly fetchProblems = new FetchProblems()
+
+  /** The user has "signed in" to the samples' private host. */
+  private signedIn = false
+
   private finds = 0
 
   private clones = 0
@@ -194,7 +218,7 @@ export class MockGitDataSource implements GitDataSource {
   private stashesMade = 0
 
   async listRepositories(): Promise<Repository[]> {
-    return this.listed().map(summaryOf)
+    return this.listed().map((repo) => this.summaryOf(repo))
   }
 
   /** A browser has no folder picker: the samples' folder stands in for the one the user would pick, to be searched. */
@@ -240,7 +264,7 @@ export class MockGitDataSource implements GitDataSource {
       const known = this.repositories.find((repo) => repo.path === found.path)
       if (known) this.removed.delete(known.id)
       else this.repositories.push(copyOfSample({ id: `added-${found.name}`, name: found.name, path: found.path, lastFetch: null }))
-      return summaryOf(this.repositories.find((repo) => repo.path === found.path)!)
+      return this.summaryOf(this.repositories.find((repo) => repo.path === found.path)!)
     })
   }
 
@@ -274,9 +298,10 @@ export class MockGitDataSource implements GitDataSource {
       throw new Error(`${path} already exists and isn’t empty`)
     }
     await this.pretendToClone(onProgress ?? (() => {}))
-    const clone = copyOfSample({ id: `clone-${++this.clones}`, name: request.name, path, lastFetch: new Date().toISOString() })
+    // Git records no fetch when it clones.
+    const clone = copyOfSample({ id: `clone-${++this.clones}`, name: request.name, path, lastFetch: null })
     this.repositories.push(clone)
-    return { repository: summaryOf(clone), message: repositoryMessage('Cloned', clone) }
+    return { repository: this.summaryOf(clone), message: repositoryMessage('Cloned', clone) }
   }
 
   async cancelClone(): Promise<void> {
@@ -302,12 +327,13 @@ export class MockGitDataSource implements GitDataSource {
   async removeRepository(repoId: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
     this.removed.add(repoId)
+    // It comes back under the same id if it is added again, which real repositories don't.
+    this.fetchProblems.note(repo, null)
     return { message: `Removed ${repo.name} from the list` }
   }
 
   async getBranches(repoId: string): Promise<Branches> {
-    const repo = this.repository(repoId)
-    return structuredClone({ local: repo.localBranches, remote: repo.remoteBranches, remotes: SAMPLE_REMOTES })
+    return branchesOf(this.repository(repoId))
   }
 
   async getHistory(repoId: string, limit: number): Promise<HistoryPage> {
@@ -576,7 +602,7 @@ export class MockGitDataSource implements GitDataSource {
     })
     repo.workingTree = left
     local.tipHash = hash
-    if (local.upstream && !local.upstream.gone) local.ahead += 1
+    countAhead(local, 1)
     moveLabel(repo, local.name, hash)
     return { message: committedMessage(hash, local.name, request.message) }
   }
@@ -678,7 +704,7 @@ export class MockGitDataSource implements GitDataSource {
     } else {
       const remote = repo.remoteBranches.find((candidate) => candidate.name === target.remote)
       if (!remote) throw new Error(`Unknown branch: ${target.remote}`)
-      const name = localNameOf(remote.name, SAMPLE_REMOTES)
+      const name = localNameOf(remote.name, remotesOf(repo))
       if (name === null) throw new Error(`${remote.name} belongs to no remote`)
       if (repo.localBranches.some((candidate) => candidate.name === name)) throw new Error(`A local branch ${name} already exists`)
       branch = name
@@ -689,7 +715,8 @@ export class MockGitDataSource implements GitDataSource {
     if (blocker && !options.stash) {
       return { kind: 'blocked', ...blockedChangesOf(blocker) }
     }
-    const tracking = remoteToTrack?.name
+    // The samples have no fetch refspecs: Fetch updates every remote branch, so none is ever added to it.
+    const tracking = remoteToTrack ? { remoteBranch: remoteToTrack.name, addedToFetch: false } : undefined
     const applySwitch = () => {
       if (remoteToTrack) {
         repo.localBranches.push({ name: branch, ahead: 0, behind: 0, tipHash: remoteToTrack.tipHash, upstream: { name: remoteToTrack.name, kind: 'remote', gone: false } })
@@ -712,7 +739,7 @@ export class MockGitDataSource implements GitDataSource {
    */
   async createBranch(repoId: string, request: CreateBranchRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
-    const problem = branchNameProblem(request.name, { local: repo.localBranches, remote: repo.remoteBranches }, SAMPLE_REMOTES)
+    const problem = branchNameProblem(request.name, { local: repo.localBranches, remote: repo.remoteBranches }, remotesOf(repo))
     if (problem) throw new Error(problem)
     const tipHash = this.startCommit(repo, request.start)
     repo.localBranches.push({ name: request.name, ahead: 0, behind: 0, tipHash, upstream: null })
@@ -748,6 +775,7 @@ export class MockGitDataSource implements GitDataSource {
   /** Takes the branch, its label, and the commits nothing else reaches out of the history, as real git's log would. */
   async deleteBranch(repoId: string, { branch, tipHash }: DeleteBranchRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
+    if (branch.kind === 'remote') this.refuseWhileFetched(repoId)
     if (deletableTip(repo, branch) !== tipHash) throw new Error(movedSincePreview(branch.name))
     if (isRemoteDefault(repo, branch)) throw new Error(defaultBranchRefusal(branch.name))
     const lost = commitsOnlyOn(repo, branch)
@@ -760,20 +788,72 @@ export class MockGitDataSource implements GitDataSource {
 
   /** The sample remote never has anything new. */
   async fetch(repoId: string): Promise<OperationResult> {
-    this.repository(repoId).lastFetch = new Date().toISOString()
+    const repo = this.repository(repoId)
+    const refusal = whyNoFetch(remotesOf(repo))
+    if (refusal) throw new Error(refusal)
+    this.refuseWhileFetched(repoId)
+    repo.lastFetch = new Date().toISOString()
     return { message: fetchedMessage({ updated: 0, added: 0, removed: 0 }) }
+  }
+
+  async fetchAll(onStep: (step: FetchAllStep) => void): Promise<FetchAllResult> {
+    return this.all.run(this.fetchAllWork, onStep)
+  }
+
+  async cancelFetchAll(): Promise<void> {
+    await this.all.cancel()
+  }
+
+  /** How the samples are fetched; `FetchAll` says which when, as it does for real git. */
+  private readonly fetchAllWork: FetchAllWork = {
+    repositories: async () =>
+      this.listed()
+        .filter((repo) => !repo.withoutRemote)
+        .map(({ id, fetchedWithOthers }) => {
+          const signInAt = fetchedWithOthers === 'signs-in' ? PRIVATE_SAMPLE_HOST : SAMPLE_HOST
+          return { id, turn: id, remotes: [{ name: SAMPLE_REMOTE, signInAt }] }
+        }),
+    fetch: async (repoId, _remote, { maySignIn, signal }) => {
+      const steps = maySignIn ? SIGN_IN_STEPS : FETCH_STEPS[this.repositories.findIndex(({ id }) => id === repoId) % FETCH_STEPS.length]!
+      await pause(steps * this.stepMs, signal)
+      return signal.aborted ? { ok: false, needsSignIn: false, reason: 'stopped' } : this.fetchedWithOthers(repoId, maySignIn)
+    },
+    ended: async (repoId, problem) => {
+      const repo = this.listed().find(({ id }) => id === repoId)
+      if (repo) this.fetchProblems.note(repo, problem)
+      return this.fetchAllWork.read(repoId)
+    },
+    read: async (repoId) => {
+      const repo = this.listed().find(({ id }) => id === repoId)
+      return repo ? this.summaryOf(repo) : null
+    },
+    listed: async () => new Set(this.listed().map(({ id }) => id)),
+  }
+
+  private fetchedWithOthers(repoId: string, maySignIn: boolean): RemoteFetched {
+    const repo = this.listed().find(({ id }) => id === repoId)
+    if (!repo) return { ok: false, needsSignIn: false, reason: 'no longer in the list' }
+    const how = repo.fetchedWithOthers
+    if (typeof how === 'object') return { ok: false, needsSignIn: false, reason: how.fails }
+    if (how === 'signs-in') this.signedIn ||= maySignIn
+    if (how === 'signs-in' && !this.signedIn) return { ok: false, needsSignIn: true, reason: 'sign in first' }
+    repo.lastFetch = new Date().toISOString()
+    return { ok: true }
   }
 
   /** The sample remote has no commits of its own, so a pull only clears the behind count (or offers stash when blocked). */
   async pull(repoId: string, branch: string, options: PullOptions = {}): Promise<OperationResult> {
     const repo = this.repository(repoId)
+    this.refuseWhileFetched(repoId)
     if (repo.currentBranch === null) throw new Error(NO_BRANCH_CHECKED_OUT)
     if (repo.currentBranch !== branch) throw new Error(`${branch} isn’t checked out; ${repo.currentBranch} is`)
     const local = this.localBranch(repo, branch)
     const upstream = local.upstream
     if (upstream === null) {
-      throw new Error(nothingToPull(branch, untrackedOn(branch, { remote: repo.remoteBranches, remotes: SAMPLE_REMOTES })))
+      throw new Error(nothingToPull(branch, untrackedOn(branch, { remote: repo.remoteBranches, remotes: remotesOf(repo) })))
     }
+    // A pull fetches the branch's remote first.
+    if (upstream.kind === 'remote') repo.lastFetch = new Date().toISOString()
     if (upstream.gone) throw new Error(upstreamDeletedReason(upstream.name))
     if (local.ahead > 0 && local.behind > 0) {
       return { message: divergedMessage(branch, upstream.name), mergeable: upstream.name }
@@ -807,8 +887,10 @@ export class MockGitDataSource implements GitDataSource {
    */
   async push(repoId: string, branch: string): Promise<OperationResult> {
     const repo = this.repository(repoId)
+    this.refuseWhileFetched(repoId)
     const local = this.localBranch(repo, branch)
     const before = local.upstream
+    if (before === null && repo.withoutRemote) throw new Error(NO_REMOTE)
     // As the remote would: a plain push can't drop the commits the upstream has that the branch doesn't.
     if (before !== null && !before.gone && local.ahead > 0 && local.behind > 0) throw new Error(divergedPushRefusal(branch, before.name))
     const upstreamName = before?.name ?? `${SAMPLE_REMOTE}/${branch}`
@@ -878,7 +960,7 @@ export class MockGitDataSource implements GitDataSource {
       files: resolutions.map(({ path }) => ({ path, status: 'M', hunks: [] })),
     })
     local.tipHash = hash
-    local.ahead += preview.commits + 1
+    countAhead(local, preview.commits + 1)
     moveLabel(repo, preview.into, hash)
     return { message: mergedMessage(preview.branch, preview.into, preview.commits) }
   }
@@ -894,6 +976,15 @@ export class MockGitDataSource implements GitDataSource {
     const local = repo.localBranches.find((candidate) => candidate.name === branch)
     if (!local) throw new Error(`Unknown branch: ${branch}`)
     return local
+  }
+
+  /** A sample's own fetch, pull and push take no time, so only fetching them all ever has a turn to wait for. */
+  private refuseWhileFetched(repoId: string): void {
+    if (this.turns.isTaken(repoId)) throw new Error(BEING_FETCHED)
+  }
+
+  private summaryOf(repo: SampleRepository): Repository {
+    return { ...summaryOf(repo), fetchProblem: this.fetchProblems.of({ ...repo, problem: null }) }
   }
 
   private listed(): SampleRepository[] {
@@ -913,6 +1004,19 @@ export class MockGitDataSource implements GitDataSource {
   }
 }
 
+/** Waits so long, or until `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const end = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', end)
+      resolve()
+    }
+    const timer = setTimeout(end, ms)
+    signal.addEventListener('abort', end)
+  })
+}
+
 /** The samples' made-up address for a name: 'M. Okafor' → 'm.okafor@example.com'. */
 function sampleEmail(name: string): string {
   return `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@example.com`
@@ -923,7 +1027,17 @@ function listedStash({ hash, message, branch, date }: SampleStash, index: number
   return { index, hash, message, branch, date }
 }
 
-function summaryOf(repo: SampleRepository): Repository {
+/** The names of a sample's remotes, as `git remote` would list them. */
+function remotesOf(repo: SampleRepository): string[] {
+  return repo.withoutRemote ? [] : [SAMPLE_REMOTE]
+}
+
+/** A sample's branches, as `getBranches` answers them. */
+function branchesOf(repo: SampleRepository): Branches {
+  return structuredClone({ local: repo.localBranches, remote: repo.remoteBranches, remotes: remotesOf(repo) })
+}
+
+function summaryOf(repo: SampleRepository): Omit<Repository, 'fetchProblem'> {
   const { id, name, path, currentBranch, workingTree, stashes, lastFetch } = repo
   return {
     id,
@@ -932,6 +1046,7 @@ function summaryOf(repo: SampleRepository): Repository {
     currentBranch,
     changedFileCount: workingTree.length,
     stashCount: stashes?.length ?? 0,
+    sync: syncOf(currentBranch, branchesOf(repo)),
     lastFetch,
     latestCommit: latestCommitOf(repo),
     problem: null,
@@ -1047,7 +1162,7 @@ function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<
  * and a first push are the only ways a branch comes to track one, and both give it that name.
  */
 function localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | null {
-  const name = localNameOf(remote.name, SAMPLE_REMOTES)
+  const name = localNameOf(remote.name, remotesOf(repo))
   const local = repo.localBranches.find((candidate) => candidate.name === name && candidate.upstream?.name === remote.name)
   if (!local) return null
   const checkedOut = local.name === repo.currentBranch
@@ -1077,6 +1192,11 @@ function moveRemoteBranch(repo: SampleRepository, name: string, tipHash: string)
   if (onRemote) onRemote.tipHash = tipHash
   else repo.remoteBranches.push({ name, tipHash })
   return onRemote === undefined
+}
+
+/** Counts commits the branch has just been given, when it has an upstream to be ahead of. */
+function countAhead(local: LocalBranch, commits: number): void {
+  if (local.upstream && !local.upstream.gone) local.ahead += commits
 }
 
 /** A sample branch's upstream: a branch of the sample remote, by the name the branch list gives it. */

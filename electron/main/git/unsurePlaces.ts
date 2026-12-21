@@ -1,6 +1,6 @@
 import type { UnsurePlace } from '../../../src/types/git'
 import type { MergeMessage, MergedTree } from './merge'
-import { runGit } from './runGit'
+import { type GitFolder, runGitIn } from './host/GitHost'
 
 /*
  * A file one branch put in a folder that the other branch moved. Git merges it, but stops to ask where it belongs:
@@ -14,7 +14,7 @@ const FOLDER_SPLIT_UP = 'directory rename unclear split'
 const NO_ROOM_FOR_IT = ['file in way of directory rename', 'directory rename collision']
 
 /** Which files git wasn't sure where to put in a merge, and where they are in the merged tree. */
-export async function unsurePlacesIn(folder: string, { tree, messages }: MergedTree): Promise<UnsurePlace[]> {
+export async function unsurePlacesIn(folder: GitFolder, { tree, messages }: MergedTree): Promise<UnsurePlace[]> {
   return (await Promise.all(messages.map((message) => placesIn(folder, tree, message)))).flat()
 }
 
@@ -22,9 +22,9 @@ export async function unsurePlacesIn(folder: string, { tree, messages }: MergedT
  * Which of a stash's untracked files go back to a folder that was moved between these two trees. Git has no part in
  * placing them, so it says nothing of them: they go where they were, making the folder again.
  */
-export async function untrackedLeftBehind(folder: string, from: string, to: string, untracked: string[]): Promise<UnsurePlace[]> {
+export async function untrackedLeftBehind(folder: GitFolder, from: string, to: string, untracked: string[]): Promise<UnsurePlace[]> {
   if (!untracked.some((path) => path.includes('/'))) return []
-  const listing = await runGit(folder, ['diff-tree', '-r', '-z', '--name-status', '-M', '--diff-filter=R', from, to])
+  const listing = await runGitIn(folder, ['diff-tree', '-r', '-z', '--name-status', '-M', '--diff-filter=R', from, to])
   // Each is three fields: 'R100', the old path, the new one.
   const leftBy = new Set(listing.split('\0').filter((_, index) => index % 3 === 1).flatMap(foldersAbove))
   const moved = await Promise.all(
@@ -45,7 +45,7 @@ export function isOnlyUnsurelyPlaced(messages: MergeMessage[], path: string): bo
   return asked.length > 0 && asked.every((kind) => kind === FOLLOWS_ITS_FOLDER)
 }
 
-async function placesIn(folder: string, tree: string, message: MergeMessage): Promise<UnsurePlace[]> {
+async function placesIn(folder: GitFolder, tree: string, message: MergeMessage): Promise<UnsurePlace[]> {
   const kind = conflictKind(message)
   const place = message.paths[0]!
   const files = message.paths.slice(1)
@@ -68,7 +68,7 @@ export function foldersAbove(path: string): string[] {
 }
 
 /** For a folder git couldn't follow, which it names alone: the branch that split it up left nothing in it, so what is there is new. */
-async function filesUnder(folder: string, tree: string, path: string): Promise<string[]> {
-  const listing = await runGit(folder, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree, '--', `${path}/`])
+async function filesUnder(folder: GitFolder, tree: string, path: string): Promise<string[]> {
+  const listing = await runGitIn(folder, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree, '--', `${path}/`])
   return listing.split('\0').filter(Boolean)
 }
