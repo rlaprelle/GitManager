@@ -1,12 +1,16 @@
 import { join, normalize } from 'node:path'
-import { folderKey } from '../folders'
+import { FOLDER_NOT_FOUND, folderKey } from '../folders'
 import { type GitFolder, appPathOf, isFolderOn, runGitIn } from './host/GitHost'
+import { GitError } from './host/runGit'
 
 /** The folders of one repository: its main working folder, and the worktrees linked to it. */
 export interface RepositoryFamily {
   /** The git folder they share, as an app path. */
   commonDir: string
-  /** The main working folder; null when there is none to show (a bare repository). */
+  /**
+   * The main working folder; null when git names none: asked from a worktree of a bare repository, or of a submodule
+   * (git names only its git folder).
+   */
   main: string | null
   /** The linked worktrees, there or not; [] when `main` is null. */
   worktrees: string[]
@@ -29,10 +33,12 @@ export function parseWorktreeList(output: string): ListedWorktree[] {
 }
 
 /**
- * The folders of the repository `folder` is one of. Rejects when git can't read it. One process, and a second only
- * where there are worktrees: the list may hold many repositories.
+ * The folders of the repository `folder` is one of. Rejects when git can't read it, and, without asking git, when it
+ * isn't there or has no `.git` of its own: git would answer for a repository around it. A bare repository's own folder
+ * has none. One process, and a second only where there are worktrees: the list may hold many repositories.
  */
 export async function familyOf(folder: GitFolder): Promise<RepositoryFamily> {
+  if (!(await hasDotGit(folder))) throw new GitError(`${FOLDER_NOT_FOUND}: ${folder.path}`)
   const [gitDir, commonDir] = await gitFoldersOf(folder, '--git-dir', '--git-common-dir')
   const listed = (await hasWorktrees(folder, commonDir!)) ? await listWorktrees(folder) : []
   const [first, ...linked] = listed

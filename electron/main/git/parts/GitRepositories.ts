@@ -94,7 +94,10 @@ async function topFolderOf(folder: GitFolder): Promise<string | null> {
   )
 }
 
-/** One process beside the shared ones, and another only for a branch that isn't on its usual upstream: the list may hold many repositories. */
+/**
+ * One process of its own, and another only for a branch that isn't on its usual upstream: the list may hold many
+ * repositories. A repository read alone takes four in all, or five, with the three that `readShared` then takes.
+ */
 async function readSummary(folder: GitFolder, shared: () => Promise<SharedReading>): Promise<RepositorySummary> {
   const [status, { remotes, latestCommit, lastFetch }] = await Promise.all([readSummaryStatus(folder), shared()])
   const { branch: currentBranch, changedFileCount, stashCount } = status

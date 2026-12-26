@@ -70,8 +70,28 @@ describe('the folders a repository has', () => {
     expect(await repositories.familyOf(onThisComputer(worktree))).toEqual({ commonDir, main: null, worktrees: [] })
   })
 
-  it('can’t be read where there is no repository', async () => {
-    await expect(repositories.familyOf(onThisComputer(fixtures.root))).rejects.toThrow('not a git repository')
+  it('aren’t read in a worktree without its .git, where git would answer for the repository around it', async () => {
+    const main = await createScratchRepository(fixtures, 'family-around')
+    const inside = await addWorktree(main, join(main, '.claude', 'wt'))
+    await rm(join(inside, '.git'))
+    await expect(repositories.familyOf(onThisComputer(inside))).rejects.toThrow(/^Folder not found/)
+  })
+
+  it('aren’t read in a folder that has gone, which isn’t taken for git missing', async () => {
+    const gone = join(fixtures.root, 'family-never-was')
+    await expect(repositories.familyOf(onThisComputer(gone))).rejects.toThrow(/^Folder not found/)
+  })
+
+  it('aren’t read in a bare repository’s own folder, which has no files to show', async () => {
+    const bare = join(fixtures.root, 'family-only-bare.git')
+    await gitInFixture(fixtures, fixtures.root, 'init', '--quiet', '--bare', bare)
+    await expect(repositories.familyOf(onThisComputer(bare))).rejects.toThrow(/^Folder not found/)
+  })
+
+  it('can’t be read where git can’t read the .git', async () => {
+    const damaged = await createScratchRepository(fixtures, 'family-damaged')
+    await rm(join(damaged, '.git', 'HEAD'))
+    await expect(repositories.familyOf(onThisComputer(damaged))).rejects.toThrow('not a git repository')
   })
 })
 
