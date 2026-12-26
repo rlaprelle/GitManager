@@ -158,7 +158,7 @@ describe('the bridge cloning', () => {
     const { source } = recordingSource()
     const cloneRepository = vi.fn(async (_request: CloneRequest, onProgress?: (progress: CloneProgress) => void) => {
       onProgress?.(HALFWAY)
-      return { repository: null, message: 'Cloned tools' }
+      return { repository: null, listed: [], message: 'Cloned tools' }
     })
     source.cloneRepository = cloneRepository
     return { source, cloneRepository }
@@ -167,7 +167,7 @@ describe('the bridge cloning', () => {
   it('sends the request to the data source and brings its answer back', async () => {
     const { source, cloneRepository } = cloningSource()
     const { bridge } = connectedBridge(source)
-    expect(await bridge.git.cloneRepository(REQUEST)).toEqual({ repository: null, message: 'Cloned tools' })
+    expect(await bridge.git.cloneRepository(REQUEST)).toEqual({ repository: null, listed: [], message: 'Cloned tools' })
     expect(cloneRepository.mock.calls[0]![0]).toEqual(REQUEST)
   })
 

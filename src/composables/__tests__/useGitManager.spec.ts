@@ -847,7 +847,7 @@ describe('useGitManager', () => {
       const source = new MockGitDataSource()
       source.addRepository = async () => {
         const repository = (await source.listRepositories()).find((repo) => repo.id === addedId)!
-        return { repository: { ...repository, id: addedId }, message }
+        return { repository, listed: [repository], message }
       }
       return source
     }
@@ -890,7 +890,8 @@ describe('useGitManager', () => {
     it('keeps a repository added, and one removed off the list, while a refresh read the list before', async () => {
       const inner = new MockGitDataSource()
       const everything = await inner.listRepositories()
-      inner.addRepository = async () => ({ repository: { ...everything[4]!, id: 'newone', name: 'newone' }, message: 'Added newone' })
+      const newone = { ...everything[4]!, id: 'newone', name: 'newone' }
+      inner.addRepository = async () => ({ repository: newone, listed: [newone], message: 'Added newone' })
       const held = heldSource(inner)
       const gm = await loadedManager(held.source)
       const getBranches = inner.getBranches.bind(inner)
@@ -988,10 +989,10 @@ describe('useGitManager', () => {
       const source = new MockGitDataSource()
       const listRepositories = source.listRepositories.bind(source)
       source.listRepositories = async () => (await listRepositories()).filter((repo) => repo.id !== 'dotfiles')
-      source.addRepository = async () => ({
-        repository: (await listRepositories()).find((repo) => repo.id === 'dotfiles')!,
-        message: 'Added dotfiles',
-      })
+      source.addRepository = async () => {
+        const repository = (await listRepositories()).find((repo) => repo.id === 'dotfiles')!
+        return { repository, listed: [repository], message: 'Added dotfiles' }
+      }
       const adding = await loadedManager(source)
       await adding.addRepository()
       expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
@@ -999,9 +1000,29 @@ describe('useGitManager', () => {
       expect(adding.status.value).toBe('Added dotfiles')
     })
 
+    it('lists a repository with its worktrees, and opens the worktree whose folder was added', async () => {
+      const source = new MockGitDataSource()
+      const listRepositories = source.listRepositories.bind(source)
+      source.listRepositories = async () => (await listRepositories()).filter((repo) => repo.id !== 'dotfiles' && repo.id !== 'tokens')
+      source.addRepository = async () => {
+        const all = await listRepositories()
+        const main = all.find((repo) => repo.id === 'dotfiles')!
+        const worktree = { ...all.find((repo) => repo.id === 'tokens')!, worktreeOf: 'dotfiles' }
+        return { repository: worktree, listed: [main, worktree], message: 'Added dotfiles' }
+      }
+      const adding = await loadedManager(source)
+      await adding.addRepository()
+      expect(adding.repositories.value.slice(-2).map(({ id, worktreeOf }) => [id, worktreeOf])).toEqual([
+        ['dotfiles', null],
+        ['tokens', 'dotfiles'],
+      ])
+      expect(adding.repository.value?.id).toBe('tokens')
+      expect(adding.status.value).toBe('Added dotfiles')
+    })
+
     it('leaves everything as it was when the user cancels', async () => {
       const source = new MockGitDataSource()
-      source.addRepository = async () => ({ repository: null, message: '' })
+      source.addRepository = async () => ({ repository: null, listed: [], message: '' })
       const adding = await loadedManager(source)
       await adding.addRepository()
       expect(adding.status.value).toBe('Ready')

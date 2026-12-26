@@ -225,7 +225,7 @@ export class MockGitDataSource implements GitDataSource {
   async addRepository(): Promise<AddRepositoryResult> {
     this.stopSearch?.()
     this.folderChosen = true
-    return { repository: null, message: '', folderToSearch: SAMPLE_FOLDER }
+    return { repository: null, listed: [], message: '', folderToSearch: SAMPLE_FOLDER }
   }
 
   /** Finds what the samples' folder holds a few at a time, as a disk would, nearest and by name first. */
@@ -301,7 +301,8 @@ export class MockGitDataSource implements GitDataSource {
     // Git records no fetch when it clones.
     const clone = copyOfSample({ id: `clone-${++this.clones}`, name: request.name, path, lastFetch: null })
     this.repositories.push(clone)
-    return { repository: this.summaryOf(clone), message: repositoryMessage('Cloned', clone) }
+    const repository = this.summaryOf(clone)
+    return { repository, listed: [repository], message: repositoryMessage('Cloned', clone) }
   }
 
   async cancelClone(): Promise<void> {
@@ -1041,6 +1042,7 @@ function summaryOf(repo: SampleRepository): Omit<Repository, 'fetchProblem'> {
   const { id, name, path, currentBranch, workingTree, stashes, lastFetch } = repo
   return {
     id,
+    worktreeOf: null,
     name,
     path,
     currentBranch,

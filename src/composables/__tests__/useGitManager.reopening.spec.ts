@@ -159,7 +159,10 @@ describe('the order of the list', () => {
     const { gm } = await start(memoryStorage(), (source) => {
       const list = source.listRepositories.bind(source)
       source.listRepositories = async () => (await list()).filter((repo) => repo.id !== 'pricing')
-      source.addRepository = async () => ({ repository: (await list()).find((repo) => repo.id === 'pricing')!, message: 'Added pricing-api' })
+      source.addRepository = async () => {
+        const repository = (await list()).find((repo) => repo.id === 'pricing')!
+        return { repository, listed: [repository], message: 'Added pricing-api' }
+      }
     })
     gm.setRepositoryOrder('commit')
     await gm.addRepository()
@@ -318,7 +321,8 @@ describe('finding a repository', () => {
       const answers = ['storefront', 'dotfiles']
       source.addRepository = async () => {
         const id = answers.shift()
-        return { repository: (await list()).find((repo) => repo.id === id)!, message: 'Added' }
+        const repository = (await list()).find((repo) => repo.id === id)!
+        return { repository, listed: [repository], message: 'Added' }
       }
     })
     gm.findText.value = 'web'

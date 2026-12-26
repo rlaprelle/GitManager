@@ -65,9 +65,9 @@ export class RepositoryStore implements RepositoryCatalog {
     return this.afterLastChange(() => this.addNow(paths))
   }
 
-  /** Forgets a repository. Never touches the folder itself. */
-  remove(id: string): Promise<void> {
-    return this.afterLastChange(() => this.removeNow(id))
+  /** Forgets these entries, in one save; an id that isn't saved is let go. Never touches the folders themselves. */
+  remove(ids: readonly string[]): Promise<void> {
+    return this.afterLastChange(() => this.removeNow(ids))
   }
 
   private async addNow(paths: string[]): Promise<AddedRepository[]> {
@@ -86,9 +86,9 @@ export class RepositoryStore implements RepositoryCatalog {
     return results
   }
 
-  private async removeNow(id: string): Promise<void> {
+  private async removeNow(ids: readonly string[]): Promise<void> {
     const contents = await this.read()
-    await this.write({ ...contents, repositories: contents.repositories.filter((repo) => repo.id !== id) })
+    await this.write({ ...contents, repositories: contents.repositories.filter((repo) => !ids.includes(repo.id)) })
   }
 
   /** Runs `change` once the previous change or read has finished, whether or not that one failed. */

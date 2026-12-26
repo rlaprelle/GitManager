@@ -197,6 +197,8 @@ export interface BranchSync {
 /** What the repository list shows. Branches and history are loaded when the repository is opened. */
 export interface Repository {
   id: string
+  /** The id of the repository this is a worktree of; null for one of its own. */
+  worktreeOf: string | null
   name: string
   path: string
   /** The checked-out branch, or null when HEAD is detached (a commit is checked out directly). */
@@ -217,7 +219,7 @@ export interface Repository {
    * Remote branches don't count: a fetch of other people's work doesn't make a repository one the user has been busy in.
    */
   latestCommit: string | null
-  /** Why the repository can't be read ('Folder not found'), or null when it can. */
+  /** Why the repository can't be read ('Folder not found', 'No longer a git repository'), or null when it can. */
   problem: string | null
   /**
    * Why the repository wasn't fetched the last time every repository was; null when it was, and again once it has been
@@ -475,6 +477,8 @@ export interface DeleteBranchRequest {
 /** What adding a repository did: the repository (null when nothing was added) and what to tell the user. */
 export interface AddRepositoryResult {
   repository: Repository | null
+  /** Every row that came with it: its repository, then the worktrees. [] when nothing was added. */
+  listed: Repository[]
   /** For the status bar; '' when there's nothing to say (the user cancelled). */
   message: string
   /**

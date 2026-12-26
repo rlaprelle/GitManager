@@ -1,15 +1,14 @@
 import { basename, normalize } from 'node:path'
 import { errorMessage } from '../../../../src/lib/errorMessage'
 import type { CloneProgress, CloneRequest, Repository } from '../../../../src/types/git'
-import { FOLDER_NOT_FOUND } from '../../folders'
 import { cloneInto, planClone } from '../cloneInto'
 import { lastFetchIn } from '../fetchHead'
 import { readSummaryStatus } from '../workingTree'
 import { GitError } from '../host/runGit'
 import { checkedOutSync, git, remotesOf } from '../refs'
 import { whenGitFails } from '../checks'
-import { type RepositoryFamily, commonDirOf, familyOf, hasDotGit, isWorktreeThere } from '../worktrees'
-import { type GitFolder, isFolderOn, runGitIn } from '../host/GitHost'
+import { type RepositoryFamily, commonDirOf, familyOf, hasDotGit, whyNotOpen } from '../worktrees'
+import { type GitFolder, runGitIn } from '../host/GitHost'
 
 /** The git work of the Library part: a repository's list entry, the top folder of a chosen folder, and cloning. */
 export class GitRepositories {
@@ -35,8 +34,8 @@ export class GitRepositories {
    */
   async summarize(folder: GitFolder, { shared, isWorktree = false }: SummaryOptions = {}): Promise<RepositorySummary> {
     try {
-      const isThere = await (isWorktree ? isWorktreeThere(folder) : isFolderOn(folder))
-      if (!isThere) throw new GitError(FOLDER_NOT_FOUND)
+      const problem = await whyNotOpen(folder, { isWorktree })
+      if (problem !== null) return unreadableRepository(folder, problem)
       return await readSummary(folder, shared ?? (() => this.readShared(folder, null)))
     } catch (error) {
       return unreadableRepository(folder, errorMessage(error))
@@ -60,10 +59,10 @@ export class GitRepositories {
 }
 
 /**
- * What a repository's list entry says, as git reads it; `GitCliDataSource` adds the id the renderer knows it by, and
- * why it wasn't fetched with the others, which git doesn't know.
+ * What a repository's list entry says, as git reads it; `GitCliDataSource` adds what git doesn't know: the ids the
+ * renderer knows it and its repository by, and why it wasn't fetched with the others.
  */
-export type RepositorySummary = Omit<Repository, 'id' | 'fetchProblem'>
+export type RepositorySummary = Omit<Repository, 'id' | 'worktreeOf' | 'fetchProblem'>
 
 /** What a repository's folders share, so that it is read once for all of them. */
 export interface SharedReading {

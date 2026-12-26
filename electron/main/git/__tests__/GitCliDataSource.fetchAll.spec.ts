@@ -194,6 +194,7 @@ describe('fetching every repository with real git: what it fetches', () => {
     const worktree = path('fetch-all-worktree')
     await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', '-b', 'beside', worktree)
     const source = sourceFor({ id: 'repo', path: folder }, { id: 'worktree', path: worktree })
+    await source.listRepositories()
     const release = await holdFetching(folder)
     const begun: string[] = []
     let whileHeld: Promise<string[]> | undefined
@@ -205,6 +206,7 @@ describe('fetching every repository with real git: what it fetches', () => {
     expect(await whileHeld).toEqual(['repo'])
     expect(begun).toEqual(['repo', 'worktree'])
     expect(ended.map(({ id, fetchProblem }) => [id, fetchProblem])).toEqual([['repo', null], ['worktree', null]])
+    expect(ended.map(({ worktreeOf }) => worktreeOf)).toEqual([null, 'repo'])
   })
 })
 

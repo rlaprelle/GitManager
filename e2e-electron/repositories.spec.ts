@@ -73,7 +73,7 @@ test('on first run, adds the repositories in the folder the user picks, remember
 
   await folderPickerChooses(folder)
   await sidebar().getByRole('button', { name: 'Add repository' }).click()
-  await expect(dialog.getByTestId('folder-search-summary')).toHaveText('4 found, 2 already in your list')
+  await expect(dialog.getByTestId('folder-search-summary')).toHaveText('4 found, 3 already in your list')
 })
 
 test('a folder git can’t read as a repository is said, not searched', async () => {

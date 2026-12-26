@@ -1071,8 +1071,9 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
   describe(`${name} follows the GitDataSource contract for adding a folder of repositories`, () => {
     const listedPaths = async (source: GitDataSource) => (await source.listRepositories()).map((repo) => repo.path)
 
-    /** Has a folder picked and searched to the end. */
+    /** Has a folder picked and searched to the end, with the list read before, as the app has by then. */
     async function searched(source: GitDataSource) {
+      await source.listRepositories()
       const { folderToSearch } = await source.addRepository()
       const found: FoundRepository[] = []
       const result = await source.findRepositories((some) => found.push(...some))
@@ -1082,7 +1083,7 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
     it('adds nothing for a folder in no repository, and answers the folder to search', async () => {
       const { source } = await createSubject()
       const before = await listedPaths(source)
-      expect(await source.addRepository()).toEqual({ repository: null, message: '', folderToSearch: expect.any(String) })
+      expect(await source.addRepository()).toEqual({ repository: null, listed: [], message: '', folderToSearch: expect.any(String) })
       expect(await listedPaths(source)).toEqual(before)
     })
 

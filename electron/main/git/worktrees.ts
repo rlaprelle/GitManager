@@ -1,5 +1,6 @@
 import { join, normalize } from 'node:path'
-import { FOLDER_NOT_FOUND, folderKey } from '../folders'
+import { FOLDER_NOT_FOUND, NOT_A_REPOSITORY } from '../../../src/lib/worktrees'
+import { folderKey } from '../folders'
 import { type GitFolder, appPathOf, isFolderOn, runGitIn } from './host/GitHost'
 import { GitError } from './host/runGit'
 
@@ -52,6 +53,15 @@ export async function familyOf(folder: GitFolder): Promise<RepositoryFamily> {
 export async function commonDirOf(folder: GitFolder): Promise<string> {
   const [commonDir] = await gitFoldersOf(folder, '--git-common-dir')
   return commonDir!
+}
+
+/**
+ * Why no git may be run in a listed folder: it has gone, or has no `.git` of its own, and git would answer for a
+ * repository around it. Null when it may.
+ */
+export async function whyNotOpen(folder: GitFolder, { isWorktree }: { isWorktree: boolean }): Promise<string | null> {
+  if (await isWorktreeThere(folder)) return null
+  return !isWorktree && (await isFolderOn(folder)) ? NOT_A_REPOSITORY : FOLDER_NOT_FOUND
 }
 
 /**

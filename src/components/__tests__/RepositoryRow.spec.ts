@@ -17,6 +17,7 @@ const WEB: Repository = {
   lastFetch: new Date(2026, 11, 15, 9, 5).toISOString(),
   latestCommit: new Date(2026, 11, 14, 6, 15).toISOString(),
   problem: null,
+  worktreeOf: null,
   fetchProblem: null,
 }
 const GONE: Repository = { ...WEB, currentBranch: null, changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: 'Folder not found' }

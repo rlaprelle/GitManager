@@ -1282,9 +1282,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   async function addChosenRepository(): Promise<void> {
-    const { repository: added, message, folderToSearch } = await source.addRepository()
+    const { repository: added, listed, message, folderToSearch } = await source.addRepository()
     if (message) report.info(message)
-    if (added) await listAndOpen(added)
+    if (added) await listAndOpen(listed, added)
     // Not waited for: adding is over, and the search goes on in its dialog.
     if (folderToSearch !== undefined) void adding.searchFolder(folderToSearch)
   }
@@ -1346,12 +1346,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       await refreshInFlight
       if (cloneCancelRequested) throw new Error(CLONE_CANCELLED)
       showProgress(cloneProgressLabel(request.name, null))
-      const { repository: cloned, message } = await source.cloneRepository(
+      const { repository: cloned, listed, message } = await source.cloneRepository(
         { url: request.url, name: request.name },
         (progress) => showProgress(cloneProgressLabel(request.name, progress)),
       )
       cloneDialogOpen.value = false
-      if (cloned) await listAndOpen(cloned)
+      if (cloned) await listAndOpen(listed, cloned)
       report.info(message)
     } catch (error) {
       const reason = errorMessage(error)
@@ -1374,10 +1374,10 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     await source.cancelClone()
   }
 
-  /** Puts a repository the source just added on the list (once) and opens it. */
-  async function listAndOpen(added: Repository): Promise<void> {
-    list(added)
-    await openRepository(repositoryWithId(added.id)!)
+  /** Puts the rows the source just added on the list (each once), and opens one of them. */
+  async function listAndOpen(added: readonly Repository[], toOpen: Repository): Promise<void> {
+    for (const repo of added) list(repo)
+    await openRepository(repositoryWithId(toOpen.id)!)
   }
 
   function list(added: Repository): void {

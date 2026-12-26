@@ -17,7 +17,7 @@ import {
 } from '../repositoryList'
 
 function repository(id: string, more: Partial<Repository> = {}): Repository {
-  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
+  return { id, worktreeOf: null, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
 }
 
 describe('parseListRecord', () => {

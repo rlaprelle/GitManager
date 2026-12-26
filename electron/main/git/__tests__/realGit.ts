@@ -89,10 +89,11 @@ export async function failingPostCheckoutHook(folder: string, ...lines: string[]
 /** The repository list in memory, behaving like RepositoryStore (which has its own tests). */
 export function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
   let repositories = [...initial]
+  let ids = initial.length
   const addNow = (path: string): AddedRepository => {
     const existing = repositories.find((repo) => repo.path.toLowerCase() === path.toLowerCase())
     if (existing) return { repository: existing, added: false }
-    const repository = { id: `added-${repositories.length}`, path }
+    const repository = { id: `added-${ids++}`, path }
     repositories = [...repositories, repository]
     return { repository, added: true }
   }
@@ -100,8 +101,8 @@ export function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
     list: async () => repositories,
     add: async (path) => addNow(path),
     addAll: async (paths) => paths.map(addNow),
-    remove: async (id) => {
-      repositories = repositories.filter((repo) => repo.id !== id)
+    remove: async (removed) => {
+      repositories = repositories.filter((repo) => !removed.includes(repo.id))
     },
   }
 }

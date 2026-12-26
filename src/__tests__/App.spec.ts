@@ -636,7 +636,8 @@ describe('App', () => {
     source.listRepositories = async () => (added ? all.filter((repo) => repo.id === 'pricing') : [])
     source.addRepository = async () => {
       added = true
-      return { repository: all.find((repo) => repo.id === 'pricing')!, message: 'Added pricing-api' }
+      const repository = all.find((repo) => repo.id === 'pricing')!
+      return { repository, listed: [repository], message: 'Added pricing-api' }
     }
     const wrapper = await mountApp(source)
     expect(wrapper.get('h1').text()).toBe('Add a repository to get started')

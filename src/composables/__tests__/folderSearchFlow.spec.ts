@@ -24,7 +24,7 @@ function setup() {
         }),
     ),
     stopFinding: vi.fn(async () => void searches.at(-1)!.finish()),
-    addFoundRepositories: vi.fn(async (ids: string[]) => ids.map((id) => ({ id: `listed-${id}`, name: id }) as Repository)),
+    addFoundRepositories: vi.fn(async (ids: string[]) => ids.map((id) => ({ id: `listed-${id}`, name: id, worktreeOf: null }) as Repository)),
   }
   const report = { info: vi.fn(), notice: vi.fn(), warn: vi.fn(), failure: vi.fn(), retract: vi.fn() }
   const listAdded = vi.fn(async (added: Repository[]) => void events.push(`listed ${added.map(({ name }) => name).join(' ')}`))
@@ -75,6 +75,19 @@ describe('searching a folder for repositories to add', () => {
     expect(listAdded.mock.calls[0]![0].map(({ id }) => id)).toEqual(['listed-api', 'listed-hotfix', 'listed-tools'])
     expect(flow.folderSearch.value).toBeNull()
     expect(report.info).toHaveBeenCalledWith('Added 3 repositories')
+  })
+
+  it('counts repositories, not the worktrees that came with them', async () => {
+    const { flow, source, searches, listAdded, report } = setup()
+    source.addFoundRepositories.mockResolvedValueOnce([
+      { id: 'api', name: 'api', worktreeOf: null },
+      { id: 'hotfix', name: 'hotfix', worktreeOf: 'api' },
+    ] as Repository[])
+    void flow.searchFolder('C:\\dev')
+    searches[0]!.find(repo('api'))
+    await flow.addTicked()
+    expect(listAdded.mock.calls[0]![0]).toHaveLength(2)
+    expect(report.info).toHaveBeenCalledWith('Added 1 repository')
   })
 
   it('adds what is ticked while it still looks, and takes nothing found later', async () => {

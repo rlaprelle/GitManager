@@ -80,7 +80,7 @@ export interface SampleBlockedChanges {
  * and `stashCount` are counted from their lists, `latestCommit` read from their branches' commits, and `sync` worked out
  * from their branches.
  */
-export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount' | 'latestCommit' | 'sync' | 'fetchProblem'> {
+export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount' | 'latestCommit' | 'sync' | 'fetchProblem' | 'worktreeOf'> {
   /** What differs from the last commit; empty when nothing does. */
   workingTree: SampleWorkingTreeChange[]
   /** Stashes, newest first; absent or empty when none. */
