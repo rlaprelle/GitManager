@@ -1146,6 +1146,21 @@ describe('App', () => {
       expect(branchRow(wrapper, 'feature/stock-reservations')).toBeDefined()
     })
 
+    it('says in the status bar why a branch another worktree has checked out can be neither checked out nor deleted', async () => {
+      const wrapper = await mountApp()
+      await buttonByText(wrapper, 'build-tools').trigger('click')
+      await flushPromises()
+      await branchRow(wrapper, 'spike/gradle-9')!.trigger('click')
+      await flushPromises()
+      const held = 'spike/gradle-9 is checked out in C:\\dev\\build-tools-gradle'
+      await buttonByText(wrapper, 'Checkout').trigger('click')
+      expect(statusText(wrapper)).toBe(`${held}, and a branch can be checked out in only one folder at a time`)
+      await deleteButton(wrapper, 'spike/gradle-9').trigger('click')
+      expect(statusText(wrapper)).toBe(`${held}: check out another branch there to delete it`)
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('main')
+      expect(branchRow(wrapper, 'spike/gradle-9')).toBeDefined()
+    })
+
     it('asks about the remote’s default branch as about any other, warning what it is, and shows the remote’s refusal', async () => {
       const wrapper = await mountApp()
       await selectAndDelete(wrapper, 'origin/main')

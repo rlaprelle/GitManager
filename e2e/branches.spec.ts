@@ -30,6 +30,32 @@ test('Checkout on a remote branch creates its local branch and switches to it', 
   await expect(sidebar(page).getByRole('button', { name: /^release\/2\.4\s*HEAD/ })).toBeVisible()
 })
 
+test('a branch another worktree has checked out is marked, and Checkout says from the keyboard why it can’t be', async ({ page }) => {
+  await sidebar(page).getByRole('button', { name: /^build-tools on/ }).click()
+  await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
+  const row = sidebar(page).getByRole('button', { name: /^spike\/gradle-9(\s|$)/ })
+  await expect(row.getByTestId('branch-held')).toBeVisible()
+  await expect(row).toHaveAttribute('title', /\nChecked out in C:\\dev\\build-tools-gradle$/)
+  await expect(row).toHaveAccessibleName(/\. Checked out in C:\\dev\\build-tools-gradle$/)
+
+  await row.click()
+  const checkout = sidebar(page).getByRole('button', { name: 'Checkout' })
+  const why = 'spike/gradle-9 is checked out in C:\\dev\\build-tools-gradle, and a branch can be checked out in only one folder at a time'
+  await expect(checkout).toHaveAttribute('aria-disabled', 'true')
+  await expect(checkout).toHaveAccessibleDescription(why)
+  await checkout.focus()
+  await page.keyboard.press('Enter')
+  await expect(status(page)).toHaveText(why)
+  await expect(header(page).getByTestId('header-branch')).toHaveText('main')
+
+  // In that worktree it is the checked-out one, and the repository's own is the one held.
+  await sidebar(page).getByRole('button', { name: 'Worktrees of build-tools' }).click()
+  await sidebar(page).getByRole('button', { name: /^build-tools-gradle on/ }).click()
+  await expect(row).toContainText('HEAD')
+  await expect(row.getByTestId('branch-held')).toHaveCount(0)
+  await expect(sidebar(page).getByRole('button', { name: /^main\s/ }).getByTestId('branch-held')).toBeVisible()
+})
+
 test.describe('creating a branch', () => {
   const newBranchDialog = (page: Page) => page.getByRole('dialog', { name: 'New branch' })
 

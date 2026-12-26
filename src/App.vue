@@ -121,6 +121,7 @@ const {
   closeCompare,
   swapComparePaths,
   checkoutBranch,
+  checkoutRefused,
   checkoutRemoteBranch,
   confirmCheckout,
   cancelCheckout,
@@ -533,6 +534,7 @@ onUnmounted(() => {
             @select="selectBranch"
             @move="moveToBranch"
             @checkout="checkoutBranch"
+            @checkout-refused="checkoutRefused"
             @checkout-remote="checkoutRemoteBranch"
             @new-branch="openNewBranchDialog"
             @delete="deleteBranch"

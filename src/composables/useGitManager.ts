@@ -945,6 +945,11 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     await runCheckout({ target: { local: name }, branch: name, options: {} })
   }
 
+  /** Checkout was pressed on a branch that can't be checked out here: it stays usable so that it can say why. */
+  function checkoutRefused(reason: string): void {
+    report.info(reason)
+  }
+
   /** Creates the local branch that tracks a remote one, and switches to it. */
   async function checkoutRemoteBranch(name: string): Promise<void> {
     await runCheckout({ target: { remote: name }, branch: name, options: {} })
@@ -1942,6 +1947,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     setRightPath,
     swapComparePaths,
     checkoutBranch,
+    checkoutRefused,
     checkoutRemoteBranch,
     confirmCheckout,
     cancelCheckout,

@@ -160,6 +160,20 @@ test.describe('deleting a branch', () => {
     await expect(dialog.getByTestId('may-sign-in')).toContainText('Git may ask you to sign in, possibly twice')
   })
 
+  test('keeps a branch another worktree has checked out, saying why from the keyboard', async ({ page }) => {
+    await sidebar(page).getByRole('button', { name: /^build-tools on/ }).click()
+    await sidebar(page).getByRole('button', { name: /^spike\/gradle-9(\s|$)/ }).click()
+    const bin = deleteButton(page, 'spike/gradle-9')
+    const why = 'spike/gradle-9 is checked out in C:\\dev\\build-tools-gradle: check out another branch there to delete it'
+    await expect(bin).toHaveAttribute('aria-disabled', 'true')
+    await expect(bin).toHaveAttribute('title', why)
+    await bin.focus()
+    await page.keyboard.press('Enter')
+    await expect(status(page)).toHaveText(why)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(sidebar(page).getByRole('button', { name: /^spike\/gradle-9(\s|$)/ })).toBeAttached()
+  })
+
   test('asks about the remote’s default branch like any other, warning what it is, and deletes nothing when the remote says it still is', async ({ page }) => {
     await branch(page, 'origin/main').click()
     await deleteButton(page, 'origin/main').click()

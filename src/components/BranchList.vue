@@ -8,6 +8,7 @@ import { isFinding, matchingBranches } from '@/lib/find'
 import { shortHash, syncLabel } from '@/lib/format'
 import { remoteNamesOf } from '@/lib/refs'
 import { trackingLine, trackingMark, trackingOf, trackingSentence } from '@/lib/tracking'
+import { checkoutHeldRefusal, deleteHeldRefusal, heldSentence } from '@/lib/worktrees'
 import FindBox from './FindBox.vue'
 import GmIcon from './GmIcon.vue'
 
@@ -56,6 +57,8 @@ const emit = defineEmits<{
   checkout: [name: string]
   checkoutRemote: [name: string]
   newBranch: []
+  /** Checkout was pressed on a branch that can't be checked out here: `reason` says why. */
+  checkoutRefused: [reason: string]
   delete: [branch: ListedBranch]
   /** Delete was pressed on a branch that can't be deleted: `reason` says why. */
   deleteRefused: [reason: string]
@@ -94,6 +97,16 @@ function offersRemoteCheckout(name: string): boolean {
   return props.canCheckout && name === props.selectedBranch && props.checkoutableRemotes.includes(name)
 }
 
+/** Why a local branch can't be checked out here, or null when it can: git allows a branch in one folder at a time. */
+const whyNoCheckout = ({ name, checkedOutIn }: LocalBranch) => (checkedOutIn === undefined ? null : checkoutHeldRefusal(name, checkedOutIn))
+
+/** Checkout on such a branch is `aria-disabled`, as Delete is on one that stays (`pressLocalDelete`). */
+function pressLocalCheckout(branch: LocalBranch): void {
+  const reason = whyNoCheckout(branch)
+  if (reason === null) emit('checkout', branch.name)
+  else emit('checkoutRefused', reason)
+}
+
 /** Like Checkout, Delete shows on the selected branch only. Where it can't be used it says why, rather than going missing. */
 function offersDelete(name: string): boolean {
   return props.canDelete && name === props.selectedBranch
@@ -103,7 +116,10 @@ function offersDelete(name: string): boolean {
  * Why a local branch can't be deleted, or null when it can. A remote branch always can be asked about: whether
  * it is its remote's default is the remote's to say, when the delete runs.
  */
-const whyLocalStays = (branch: LocalBranch) => (branch.name === props.currentBranch ? checkedOutRefusal(branch.name) : null)
+function whyLocalStays({ name, checkedOutIn }: LocalBranch): string | null {
+  if (name === props.currentBranch) return checkedOutRefusal(name)
+  return checkedOutIn === undefined ? null : deleteHeldRefusal(name, checkedOutIn)
+}
 
 /**
  * Delete on a branch that stays is `aria-disabled`, not `disabled`: a disabled button can't be focused, so the
@@ -131,21 +147,24 @@ const remoteHeading = computed(() => {
 
 /**
  * Each local branch with what its row says about tracking: a mark where its counts would be ('local only'),
- * or a second line for what takes a branch's name to say ('tracks team/main'), and the sentence behind either.
+ * or a second line for what takes a branch's name to say ('tracks team/main'). The sentences are the one behind either,
+ * and where the branch is checked out when that is another folder.
  */
 const localRows = computed(() =>
   found.value.local.map((branch) => {
     const tracking = trackingOf(branch, { remote: props.remoteBranches, remotes: props.remotes })
-    return { branch, mark: trackingMark(tracking), line: trackingLine(tracking), sentence: trackingSentence(tracking) }
+    const held = branch.checkedOutIn === undefined ? null : heldSentence(branch.checkedOutIn)
+    const sentences = [trackingSentence(tracking), held].filter((sentence) => sentence !== null)
+    return { branch, mark: trackingMark(tracking), line: trackingLine(tracking), sentences }
   }),
 )
 
 /**
- * The tooltip of a row that has something to say about tracking: the branch's name, which the row may
- * have cut short, then the sentence. It is the whole row's, the name included: a tooltip on the name
- * alone would be the one shown there, and the sentence would be hidden wherever the pointer is likeliest.
+ * The tooltip of a row that has something to say about its branch: the branch's name, which the row may
+ * have cut short, then the sentences. It is the whole row's, the name included: a tooltip on the name
+ * alone would be the one shown there, and the sentences would be hidden wherever the pointer is likeliest.
  */
-const rowTitle = (name: string, sentence: string) => `${name}\n${sentence}`
+const rowTitle = (name: string, sentences: string[]) => [name, ...sentences].join('\n')
 
 /**
  * Same muted mono as the history's hash column, so a branch can be matched to its commit by eye. Where the
@@ -238,7 +257,7 @@ const iconButton =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-gm-soft hover:bg-gm-hover disabled:cursor-default disabled:text-gm-disabled disabled:hover:bg-transparent aria-disabled:cursor-default aria-disabled:text-gm-disabled aria-disabled:hover:bg-transparent'
 
 const checkoutButton =
-  'h-7 cursor-pointer rounded-md border border-gm-checkout-line bg-gm-checkout px-2.5 text-[12px] text-gm-chip-text disabled:cursor-default disabled:text-gm-disabled'
+  'h-7 cursor-pointer rounded-md border border-gm-checkout-line bg-gm-checkout px-2.5 text-[12px] text-gm-chip-text disabled:cursor-default disabled:text-gm-disabled aria-disabled:cursor-default aria-disabled:text-gm-disabled'
 
 /**
  * A row's cells: the branch's own button, which takes the room, then Checkout and Delete where they are
@@ -311,7 +330,7 @@ const deleteCell = 'mr-1 flex flex-none'
       <h3 v-if="found.local.length" class="mt-1 mb-1 px-2 text-[12px] font-semibold text-gm-soft">Local</h3>
       <div v-if="found.local.length" role="grid" aria-label="Local branches" class="flex flex-col gap-0.5">
         <div
-          v-for="({ branch, mark, line, sentence }, index) in localRows"
+          v-for="({ branch, mark, line, sentences }, index) in localRows"
           :key="branch.name"
           role="row"
           data-list-row
@@ -319,8 +338,8 @@ const deleteCell = 'mr-1 flex flex-none'
           :class="branch.name === selectedBranch ? 'bg-gm-selected' : 'bg-transparent'"
         >
           <!--
-            What the row says about tracking is words for the eye (the mark, the second line) and a whole
-            sentence for a screen reader and the tooltip, so the words themselves are kept out of the name.
+            What the row says of its branch is for the eye (the mark, the second line, the icon) and in whole
+            sentences for a screen reader and the tooltip, so the words themselves are kept out of the name.
           -->
           <div role="gridcell" :class="branchCell">
             <button
@@ -329,7 +348,7 @@ const deleteCell = 'mr-1 flex flex-none'
               class="gm-row-hover @container flex min-w-0 flex-auto cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-gm-text"
               :aria-pressed="branch.name === selectedBranch"
               :aria-describedby="hashId('local', index)"
-              :title="sentence ? rowTitle(branch.name, sentence) : undefined"
+              :title="sentences.length ? rowTitle(branch.name, sentences) : undefined"
               @click="$emit('select', branch.name)"
             >
               <GmIcon name="branch" :size="14" class="flex-none text-gm-muted" />
@@ -339,13 +358,14 @@ const deleteCell = 'mr-1 flex flex-none'
               -->
               <span class="flex min-w-0 flex-auto flex-wrap items-center justify-between gap-x-2">
                 <span class="flex min-w-0 items-center gap-2">
-                  <span class="truncate font-mono text-[12px]" :title="sentence ? undefined : branch.name">{{ branch.name }}</span>
+                  <span class="truncate font-mono text-[12px]" :title="sentences.length ? undefined : branch.name">{{ branch.name }}</span>
                   <span
                     v-if="branch.name === currentBranch"
                     class="flex-none rounded bg-gm-accent px-1.5 py-px text-[10px] font-bold tracking-[0.04em] text-gm-on-accent"
                   >
                     HEAD
                   </span>
+                  <GmIcon v-if="branch.checkedOutIn !== undefined" name="worktree" :size="13" class="flex-none text-gm-muted" data-testid="branch-held" />
                 </span>
                 <span
                   v-if="mark"
@@ -363,7 +383,7 @@ const deleteCell = 'mr-1 flex flex-none'
               </span>
               <!-- Only when there are counts to show: an empty one would still take a gap of the row. -->
               <span v-if="!mark && syncLabel(branch)" class="flex-none text-[11px] text-gm-warn">{{ syncLabel(branch) }}</span>
-              <span v-if="sentence" class="sr-only">{{ sentence }}</span>
+              <span v-if="sentences.length" class="sr-only">{{ sentences.join('. ') }}</span>
               <span
                 :id="hashId('local', index)"
                 data-testid="branch-hash"
@@ -381,7 +401,9 @@ const deleteCell = 'mr-1 flex flex-none'
               :tabindex="tabindexOf(index)"
               :class="checkoutButton"
               :disabled="busy"
-              @click="$emit('checkout', branch.name)"
+              :aria-disabled="whyNoCheckout(branch) ? 'true' : undefined"
+              :title="whyNoCheckout(branch) ?? undefined"
+              @click="pressLocalCheckout(branch)"
             >
               {{ switching ? 'Switching…' : 'Checkout' }}
             </button>
