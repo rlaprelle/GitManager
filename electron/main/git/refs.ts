@@ -1,8 +1,9 @@
-import type { BranchLists, BranchSync } from '../../../src/types/git'
+import type { BranchLists, BranchSync, LocalBranch } from '../../../src/types/git'
 import { ownNameOnUsualRemote, syncOf } from '../../../src/lib/tracking'
 import { BRANCH_FORMAT, BRANCH_REFS, REMOTE_BRANCH_PREFIX, UPSTREAM_FORMAT, type Upstream, branchNamedBy, localBranchRef, parseBranches, parseUpstream } from './parse'
 import { type GitFolder, runGitIn } from './host/GitHost'
 import type { SummaryStatus } from './workingTree'
+import { bareRepositoryOf, printedFolder } from './worktrees'
 
 // What several parts read of a repository's refs: its branches, remotes and upstreams, and counts of commits.
 
@@ -41,7 +42,23 @@ export function hasBranchNamed(branches: { name: string }[], name: string): bool
 
 /** The repository's local and remote branches, as `for-each-ref` lists them. */
 export async function branchesAt(folder: GitFolder): Promise<BranchLists> {
-  return parseBranches(await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, ...BRANCH_REFS]))
+  const branches = await listBranches(folder, BRANCH_REFS)
+  if (branches.local.every(({ checkedOutIn }) => checkedOutIn === undefined)) return branches
+  const bare = await bareRepositoryOf(folder)
+  return bare === null ? branches : { ...branches, local: branches.local.map((branch) => releasedBy(bare, branch)) }
+}
+
+async function listBranches(folder: GitFolder, refs: string[]): Promise<BranchLists> {
+  const listed = await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, ...refs])
+  return parseBranches(listed, (printed) => printedFolder(folder, printed))
+}
+
+/**
+ * The branch, not held by the bare repository `bare`. Git names a bare repository's folder for the branch its HEAD
+ * names, but there are no files there, and it lets a worktree check that branch out or delete it.
+ */
+function releasedBy(bare: string, { checkedOutIn, ...branch }: LocalBranch): LocalBranch {
+  return checkedOutIn === undefined || checkedOutIn === bare ? branch : { ...branch, checkedOutIn }
 }
 
 /**
@@ -57,6 +74,5 @@ export async function checkedOutSync(folder: GitFolder, status: SummaryStatus, r
   // Wrong only for a branch that tracks a *local* branch called 'origin/<its name>', until the repository is opened.
   if (counts && upstream !== null && upstream === ownName) return { tracking: { kind: 'usual', upstream }, ...counts }
   const refs = [localBranchRef(branch), ...(ownName === null ? [] : [`${REMOTE_BRANCH_PREFIX}${ownName}`])]
-  const listed = parseBranches(await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, ...refs]))
-  return syncOf(branch, { ...listed, remotes })
+  return syncOf(branch, { ...(await listBranches(folder, refs)), remotes })
 }

@@ -1,15 +1,67 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitCliDataSource } from '../GitCliDataSource'
 import { cloneOriginInFixture, commitInFixture, fixtureGit, gitInFixture, originOf } from './fixtures'
-import { checkoutRepository, failingPostCheckoutHook, fixtures, onThisComputer, useRealGit } from './realGit'
+import { checkoutRepository, failingPostCheckoutHook, fixtures, onThisComputer, sourceFor, useRealGit } from './realGit'
+import { checkoutHeldRefusal, deleteHeldRefusal } from '../../../../src/lib/worktrees'
 import { deleteBranch as deleteWithContext } from '../deleteBranch'
 
 // GitCliDataSource on real git: checking out, creating and deleting branches. Its other areas are in the
 // GitCliDataSource.*.spec.ts beside it.
 useRealGit()
+
+/** Adds a worktree beside the repository with `branch` checked out in it, and answers its folder. */
+async function worktreeHolding(folder: string, branch: string): Promise<string> {
+  const worktree = `${folder}-worktree`
+  await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', worktree, branch)
+  return worktree
+}
+
+/**
+ * Leaves a worktree in the middle of rebasing `branch`, on a detached HEAD: git goes on refusing the branch elsewhere,
+ * but its list of branches says no folder has it.
+ */
+async function worktreeRebasing(folder: string, branch: string): Promise<void> {
+  const worktree = await worktreeHolding(folder, branch)
+  const stopped = gitInFixture(fixtures, worktree, 'rebase', '--quiet', '--exec', 'exit 1', 'HEAD~1')
+  await expect(stopped).rejects.toThrow()
+  expect((await fixtureGit(worktree, 'branch', '--show-current')).trim()).toBe('')
+}
+
+describe('GitCliDataSource listing branches that worktrees have checked out', () => {
+  const heldIn = async (source: GitCliDataSource, repoId = 'repo') =>
+    Object.fromEntries((await source.getBranches(repoId)).local.map((branch) => [branch.name, branch.checkedOutIn]))
+
+  it('says where the other’s branch is, and not its own, from the repository and from the worktree', async () => {
+    const { folder } = await checkoutRepository()
+    const worktree = await worktreeHolding(folder, 'feature/local')
+    const source = sourceFor({ id: 'repo', path: folder }, { id: 'worktree', path: worktree })
+    expect(await heldIn(source)).toEqual({ main: undefined, 'feature/local': worktree })
+    expect(await heldIn(source, 'worktree')).toEqual({ main: folder, 'feature/local': undefined })
+  })
+
+  it('still says so of a worktree whose folder was deleted, as git still keeps the branch for it', async () => {
+    const { source, folder } = await checkoutRepository()
+    const worktree = await worktreeHolding(folder, 'feature/local')
+    await rm(worktree, { recursive: true })
+    expect(await heldIn(source)).toEqual({ main: undefined, 'feature/local': worktree })
+    await expect(source.checkout('repo', { local: 'feature/local' })).rejects.toThrow(checkoutHeldRefusal('feature/local', worktree))
+  })
+
+  // Git names a bare repository's folder for the branch its HEAD names, but lets a worktree check it out.
+  it('doesn’t count a bare repository, which has no files, as having its branch checked out', async () => {
+    const { folder, name } = await checkoutRepository()
+    const bare = originOf(fixtures, name)
+    const [first, second] = [`${folder}-first`, `${folder}-second`]
+    await gitInFixture(fixtures, bare, 'worktree', 'add', '--quiet', first, 'feature/local')
+    await gitInFixture(fixtures, bare, 'worktree', 'add', '--quiet', second, 'feature/remote')
+    const source = sourceFor({ id: 'repo', path: first })
+    expect(await heldIn(source)).toEqual({ main: undefined, 'feature/local': undefined, 'feature/remote': second })
+    expect(await source.checkout('repo', { local: 'main' })).toMatchObject({ kind: 'switched', branch: 'main' })
+  })
+})
 
 describe('GitCliDataSource checking out branches', () => {
   const headOf = async (folder: string) => (await fixtureGit(folder, 'symbolic-ref', '--short', 'HEAD')).trim()
@@ -118,8 +170,8 @@ describe('GitCliDataSource checking out branches', () => {
   it('puts the changes back when the switch they were stashed for fails', async () => {
     const { source, folder } = await checkoutRepository()
     await writeFile(join(folder, 'local.txt'), 'mine\n')
-    // Git won't check out a branch that another worktree has.
-    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', `${folder}-elsewhere`, 'feature/local')
+    // Git won't check out a branch that another worktree is rebasing, which only the switch itself finds out.
+    await worktreeRebasing(folder, 'feature/local')
     await expect(source.checkout('repo', { local: 'feature/local' }, { stash: 'carry' })).rejects.toThrow(/feature\/local' is already/)
     expect(await headOf(folder)).toBe('main')
     expect((await source.getWorkingTreeFiles('repo')).map((change) => change.path)).toEqual(['local.txt'])
@@ -159,9 +211,21 @@ describe('GitCliDataSource checking out branches', () => {
     expect(await source.checkout('repo', { local: 'main' })).toMatchObject({ kind: 'switched', branch: 'main' })
   })
 
-  it('passes on git’s refusal to check out a branch another worktree has', async () => {
+  it('refuses a branch another worktree has checked out, saying where, before stashing anything for it', async () => {
     const { source, folder } = await checkoutRepository()
-    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', `${folder}-worktree`, 'feature/local')
+    await writeFile(join(folder, 'local.txt'), 'mine\n')
+    const worktree = await worktreeHolding(folder, 'feature/local')
+    const refusal = `feature/local is checked out in ${worktree}, and a branch can be checked out in only one folder at a time`
+    await expect(source.checkout('repo', { local: 'feature/local' })).rejects.toThrow(refusal)
+    await expect(source.checkout('repo', { local: 'feature/local' }, { stash: 'keep' })).rejects.toThrow(refusal)
+    expect(await headOf(folder)).toBe('main')
+    expect(await readFile(join(folder, 'local.txt'), 'utf8')).toBe('mine\n')
+    expect(await source.getStashes('repo')).toEqual([])
+  })
+
+  it('passes on git’s refusal to check out a branch another worktree is rebasing, which no folder has checked out', async () => {
+    const { source, folder } = await checkoutRepository()
+    await worktreeRebasing(folder, 'feature/local')
     await expect(source.checkout('repo', { local: 'feature/local' })).rejects.toThrow(/feature\/local' is already (used|checked out)/)
     expect(await headOf(folder)).toBe('main')
   })
@@ -419,6 +483,23 @@ describe('GitCliDataSource deleting branches', () => {
       expect(await copyOf(source)).toBe('feature/remote')
     })
 
+    // Its own unpushed commit is only on it, and stays with it.
+    it('stays, losing nothing, while another worktree has it checked out', async () => {
+      const { source, folder } = await withUnpushedCommits()
+      await gitInFixture(fixtures, folder, 'push', '--quiet', '--set-upstream', 'origin', 'feature/local')
+      await commitInFixture(fixtures, folder, 'three.txt', '3\n', 'Unpushed three')
+      await gitInFixture(fixtures, folder, 'switch', '--quiet', 'main')
+      const remoteCopied = { kind: 'remote', name: 'origin/feature/local' } as const
+      expect((await source.previewDelete('repo', remoteCopied)).localCopy).toMatchObject({ checkedOut: false, commitsLost: 4 })
+      await worktreeHolding(folder, 'feature/local')
+      expect((await source.previewDelete('repo', remoteCopied)).localCopy).toEqual({
+        name: 'feature/local',
+        tipHash: await tipOf(folder, 'refs/heads/feature/local'),
+        checkedOut: true,
+        commitsLost: 0,
+      })
+    })
+
     it('isn’t a branch that only shares its name', async () => {
       const { source, folder } = await checkoutRepository()
       await gitInFixture(fixtures, folder, 'branch', '--no-track', 'feature/remote', 'main')
@@ -427,9 +508,20 @@ describe('GitCliDataSource deleting branches', () => {
   })
 
   it('refuses a branch another worktree has checked out, saying where', async () => {
-    const { source, folder, name } = await checkoutRepository()
-    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', join(fixtures.root, `${name}-worktree`), 'feature/local')
-    await expect(deleteAsPreviewed(source, local('feature/local'))).rejects.toThrow(/feature\/local.*-worktree/)
+    const { source, folder } = await checkoutRepository()
+    const { tipHash } = await source.previewDelete('repo', local('feature/local'))
+    const worktree = await worktreeHolding(folder, 'feature/local')
+    const refusal = `feature/local is checked out in ${worktree}: check out another branch there to delete it`
+    expect(deleteHeldRefusal('feature/local', worktree)).toBe(refusal)
+    await expect(source.previewDelete('repo', local('feature/local'))).rejects.toThrow(refusal)
+    await expect(source.deleteBranch('repo', { branch: local('feature/local'), tipHash })).rejects.toThrow(refusal)
+    expect(await refsIn(folder, 'refs/heads/feature/local')).toHaveLength(1)
+  })
+
+  it('passes on git’s refusal to delete a branch another worktree is rebasing, which no folder has checked out', async () => {
+    const { source, folder } = await checkoutRepository()
+    await worktreeRebasing(folder, 'feature/local')
+    await expect(deleteAsPreviewed(source, local('feature/local'))).rejects.toThrow(/feature\/local' (used by worktree|checked out) at/)
     expect(await refsIn(folder, 'refs/heads/feature/local')).toHaveLength(1)
   })
 

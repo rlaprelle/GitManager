@@ -158,6 +158,8 @@ export interface LocalBranch {
   tipHash: string
   /** What it tracks, or null when it tracks nothing. */
   upstream: TrackedBranch | null
+  /** The folder of the other worktree that has it checked out; absent when none has. */
+  checkedOutIn?: string
 }
 
 export interface RemoteBranch {

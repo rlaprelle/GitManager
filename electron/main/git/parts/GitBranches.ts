@@ -4,6 +4,7 @@ import { splitRemoteBranch } from '../../../../src/lib/refs'
 import { branchNameProblem, createdBranchMessage } from '../../../../src/lib/newBranch'
 import type { OverwrittenFiles } from '../../../../src/lib/overwrite'
 import { keptStashResult, withStashedChanges } from '../../../../src/lib/stash'
+import { checkoutHeldRefusal } from '../../../../src/lib/worktrees'
 import type { BranchStart, BranchLists, Branches, CheckoutOptions, CheckoutResult, CheckoutTarget, CreateBranchRequest, DeleteBranchRequest, DeletePreview, ListedBranch, OperationResult } from '../../../../src/types/git'
 import { type DeleteContext, deleteBranch, previewDelete } from '../deleteBranch'
 import { type BranchToFetch, isFetchedInto, whileFetching } from '../fetchRefspecs'
@@ -115,7 +116,9 @@ async function switchPlan(folder: GitFolder, branches: BranchLists, target: Chec
 }
 
 function localSwitchPlan(branches: BranchLists, name: string): SwitchPlan {
-  if (!hasBranchNamed(branches.local, name)) throw new GitError(`Unknown branch: ${name}`)
+  const listed = branches.local.find((branch) => branch.name === name)
+  if (!listed) throw new GitError(`Unknown branch: ${name}`)
+  if (listed.checkedOutIn !== undefined) throw new GitError(checkoutHeldRefusal(name, listed.checkedOutIn))
   // --no-guess: never create a branch from a remote one of the same name; only a remote target does that.
   return { args: ['--no-guess', name], branch: name, ref: localBranchRef(name) }
 }

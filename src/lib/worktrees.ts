@@ -15,3 +15,14 @@ export const WORKTREE_STAYS_LISTED = 'a worktree is listed with its repository, 
 export function repositoryIdOf({ id, worktreeOf }: Pick<Repository, 'id' | 'worktreeOf'>): string {
   return worktreeOf ?? id
 }
+
+/** What a branch another folder has checked out says of itself. */
+export const heldSentence = (folder: string) => `Checked out in ${folder}`
+
+/** Why a branch another folder has checked out can't be checked out here; follows "Failed: ". */
+export const checkoutHeldRefusal = (branch: string, folder: string) =>
+  `${branch} is checked out in ${folder}, and a branch can be checked out in only one folder at a time`
+
+/** Why a branch another folder has checked out can't be deleted; follows "Failed: ". */
+export const deleteHeldRefusal = (branch: string, folder: string) =>
+  `${branch} is checked out in ${folder}: check out another branch there to delete it`

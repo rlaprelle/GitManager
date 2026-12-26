@@ -2,7 +2,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join, normalize } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { commitInFixture, createScratchRepository, createStagingRepository } from './fixtures'
+import { commitInFixture, createScratchRepository, createStagingRepository, gitInFixture } from './fixtures'
 import { GitRemotes } from '../parts/GitRemotes'
 import { choosing, fixtures, folderAt, placed, sourceFor, useMadeUpHost, useRealGit, working } from './realGit'
 
@@ -26,6 +26,14 @@ describe('GitCliDataSource with repositories on two hosts', () => {
     const remotes = new GitRemotes()
     expect(normalize(await remotes.turnOf(folderAt(away)))).toBe(join(placed(away), '.git'))
     expect(normalize(await remotes.turnOf(folderAt(here)))).toBe(join(here, '.git'))
+  })
+
+  it('says which folder of the other host’s has a branch checked out, by the path the app knows it by', async () => {
+    const away = await createScratchRepository(fixtures, 'away-held')
+    const worktree = join(fixtures.root, 'away-held-worktree')
+    await gitInFixture(fixtures, away, 'worktree', 'add', '--quiet', '-b', 'topic', worktree)
+    const { local } = await sourceFor({ id: 'repo', path: away }).getBranches('repo')
+    expect(local.find((branch) => branch.name === 'topic')?.checkedOutIn).toBe(placed(worktree))
   })
 
   it('compares a file of a repository on one host with a file of a repository on the other, either way round', async () => {

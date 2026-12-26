@@ -87,7 +87,7 @@ export async function hasDotGit(folder: GitFolder): Promise<boolean> {
 /** The answers of `rev-parse` to options that each print a folder. */
 async function gitFoldersOf(folder: GitFolder, ...options: string[]): Promise<string[]> {
   const printed = await runGitIn(folder, ['rev-parse', '--path-format=absolute', ...options])
-  return printed.trim().split('\n').map((path) => normalize(appPathOf(folder, path)))
+  return printed.trim().split('\n').map((path) => printedFolder(folder, path))
 }
 
 function hasWorktrees({ host }: GitFolder, commonDir: string): Promise<boolean> {
@@ -96,7 +96,17 @@ function hasWorktrees({ host }: GitFolder, commonDir: string): Promise<boolean> 
 
 async function listWorktrees(folder: GitFolder): Promise<ListedWorktree[]> {
   const listed = parseWorktreeList(await runGitIn(folder, ['worktree', 'list', '--porcelain', '-z']))
-  return listed.map(({ path, bare }) => ({ path: normalize(appPathOf(folder, path)), bare }))
+  return listed.map(({ path, bare }) => ({ path: printedFolder(folder, path), bare }))
+}
+
+/** The bare repository `folder` is a worktree of, as an app path; null when its repository has files of its own. */
+export async function bareRepositoryOf(folder: GitFolder): Promise<string | null> {
+  return (await listWorktrees(folder)).find(({ bare }) => bare)?.path ?? null
+}
+
+/** A path git printed, as an app path spelled this computer's way, as every folder in the list is. */
+export function printedFolder(folder: GitFolder, printed: string): string {
+  return normalize(appPathOf(folder, printed))
 }
 
 /** The working folder git's first entry names; null when it names only a git folder (a bare repository's, a submodule's). */
