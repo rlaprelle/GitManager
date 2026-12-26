@@ -17,7 +17,7 @@ function finder() {
   const change = (id: string, more: Partial<Repository>) => {
     repositories.value = repositories.value.map((repo) => (repo.id === id ? { ...repo, ...more } : repo))
   }
-  return { ...found, repositories, openId, change, names: () => found.foundRepositories.value.map((repo) => repo.id) }
+  return { ...found, repositories, openId, change, names: () => found.rows.value.map((row) => row.repository.id) }
 }
 
 describe('useRepositoryFinder', () => {
@@ -110,5 +110,51 @@ describe('useRepositoryFinder', () => {
     showEverything()
     expect([findText.value, repositoryFilter.value]).toEqual(['', null])
     expect(names()).toHaveLength(4)
+  })
+
+  describe('with worktrees', () => {
+    const withWorktrees = () => {
+      const found = finder()
+      const worktrees = [repository('web-fix', { worktreeOf: 'web', changedFileCount: 1 }), repository('web-old', { worktreeOf: 'web' })]
+      found.repositories.value = [...worktrees, ...found.repositories.value]
+      return found
+    }
+
+    it('folds them away at first, and shows and folds them again as asked, the open one keeping its row', () => {
+      const { names, toggleFold, openId, arrangedRepositories } = withWorktrees()
+      expect(names()).toEqual(['web', 'api', 'docs', 'gone'])
+      expect(arrangedRepositories.value.map((repo) => repo.id)).toEqual(['web', 'web-fix', 'web-old', 'api', 'docs', 'gone'])
+      toggleFold('web')
+      expect(names()).toEqual(['web', 'web-fix', 'web-old', 'api', 'docs', 'gone'])
+      openId.value = 'web-old'
+      toggleFold('web')
+      expect(names()).toEqual(['web', 'web-old', 'api', 'docs', 'gone'])
+      openId.value = 'api'
+      expect(names()).toEqual(['web', 'api', 'docs', 'gone'])
+    })
+
+    it('finds and filters those folded away, counting them, and leaves the folding as it was', () => {
+      const { names, repositoryFilter, findText, filterCounts, showEverything } = withWorktrees()
+      expect(filterCounts.value.changes).toBe(3)
+      findText.value = 'old'
+      expect(names()).toEqual(['web', 'web-old'])
+      findText.value = ''
+      repositoryFilter.value = 'changes'
+      expect(names()).toEqual(['web', 'web-fix', 'api'])
+      showEverything()
+      expect(names()).toEqual(['web', 'api', 'docs', 'gone'])
+    })
+
+    it('keeps the row of the open worktree that no longer matches, and its repository’s', () => {
+      const { rows, names, repositoryFilter, openId, change } = withWorktrees()
+      change('web', { changedFileCount: 0 })
+      openId.value = 'web-fix'
+      repositoryFilter.value = 'changes'
+      change('web-fix', { changedFileCount: 0 })
+      expect(names()).toEqual(['web', 'web-fix', 'api'])
+      expect(rows.value.map((row) => row.matches)).toEqual([false, false, true])
+      openId.value = 'api'
+      expect(names()).toEqual(['api'])
+    })
   })
 })

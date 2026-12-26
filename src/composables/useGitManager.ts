@@ -37,6 +37,7 @@ import { type StagingRow, keptRow, keyOf, stagingRows } from '@/lib/staging'
 import { stashRefName } from '@/lib/stash'
 import { type PatchDirection, runActionFor } from '@/lib/partialStaging'
 import { isWorkingTreeChange } from '@/lib/workingTree'
+import { repositoryIdOf } from '@/lib/worktrees'
 import type { CommitDrafts } from './commitDrafts'
 import { useDeleteFlow } from './deleteFlow'
 import { type DiffModeMemory, diffModeMemory } from './diffModeMemory'
@@ -237,7 +238,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** What the repository list shows, and what narrows it: the text typed and the filter. */
   const finder = useRepositoryFinder({ repositories, open: repository, record: listMemory.record })
-  const { shownRepositories } = finder
+  const { arrangedRepositories } = finder
 
   const branches = computed(() => branchesLoad.value.value)
   /** What the user typed to find a branch; cleared when another repository opens, whose branches it wasn't about. */
@@ -456,7 +457,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
       agreeingOnSync(start(branchesLoad, restMs, () => source.getBranches(repo.id), reportFailure('branches'))),
       start(historyLoad, restMs, readHistory, reportFailure('history')),
       start(unfinishedLoad, restMs, () => source.getUnfinishedOperation(repo.id), reportFailure('the repository’s state')),
-      countingStashes(repo.id, start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes'))),
+      countingStashes(repo, start(stashesLoad, restMs, () => source.getStashes(repo.id), reportFailure('stashes'))),
     ])
     openingReads = reading
     const [, historyLoaded] = await reading
@@ -562,10 +563,14 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     )
   }
 
-  /** The repository list says as many stashes as the open repository lists, whichever was read last. */
-  function agreeOnStashCount(repoId: string, count: number): void {
+  /**
+   * The repository list says as many stashes as the open repository lists, whichever was read last. So does each row of
+   * the same repository, whose worktrees share its stashes; one that can't be read has no count.
+   */
+  function agreeOnStashCount(read: Repository, count: number): void {
+    const shares = (listed: Repository) => repositoryIdOf(listed) === repositoryIdOf(read) && listed.problem === null
     repositories.value = repositories.value.map((listed) =>
-      listed.id === repoId && listed.stashCount !== count ? { ...listed, stashCount: count } : listed,
+      shares(listed) && listed.stashCount !== count ? { ...listed, stashCount: count } : listed,
     )
   }
 
@@ -594,9 +599,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
    * Has the list agree with a reading of a repository's stashes as it arrives. Not later, once what is read beside
    * it has arrived too: the stashes on screen may be another repository's by then.
    */
-  async function countingStashes(repoId: string, reading: Promise<boolean>): Promise<boolean> {
+  async function countingStashes(repo: Repository, reading: Promise<boolean>): Promise<boolean> {
     const loaded = await reading
-    if (loaded) agreeOnStashCount(repoId, stashes.value.length)
+    if (loaded) agreeOnStashCount(repo, stashes.value.length)
     return loaded
   }
 
@@ -1381,7 +1386,12 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   function list(added: Repository): void {
-    if (repositoryWithId(added.id)) return
+    const listed = repositoryWithId(added.id)
+    if (listed) {
+      // One that stood alone may be a worktree of a repository added with it.
+      listed.worktreeOf = added.worktreeOf
+      return
+    }
     // A repository made where another's worktree used to be takes that worktree's row.
     repositories.value = [...repositories.value.filter((repo) => repo.path !== added.path), added]
     listChanges++
@@ -1389,19 +1399,23 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     finder.showEverything()
   }
 
-  /** Takes a repository off the list; if it was open, opens another. */
+  /** Takes a repository off the list, and its worktrees with it; if one of them was open, opens another. */
   async function removeRepository(id: string): Promise<void> {
-    const wasOpen = repository.value?.id === id
+    const isOfIt = (repo: Repository) => repositoryIdOf(repo) === id
+    // Now: a refresh may take the rows away before the source has answered.
+    const folders = repositories.value.filter(isOfIt)
     const removed = await attempt(async () => {
       report.info((await source.removeRepository(id)).message)
     }, repositoryWithId(id))
     if (!removed) return
-    resolving.control.forgetSaved(id)
-    staging.forgetCommitDraft(id)
-    listMemory.forget(id)
-    repositories.value = repositories.value.filter((repo) => repo.id !== id)
+    for (const folder of folders) {
+      resolving.control.forgetSaved(folder.id)
+      staging.forgetCommitDraft(folder.id)
+      listMemory.forget(folder.id)
+    }
+    repositories.value = repositories.value.filter((repo) => !isOfIt(repo))
     listChanges++
-    if (wasOpen) await openRepositoryOrClose()
+    if (!repository.value) await openRepositoryOrClose()
   }
 
   function repositoryWithId(id: string): Repository | undefined {
@@ -1410,7 +1424,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /** Opens the repository wanted, or the one to open in its place (`repositoryToOpen`), or shows none when the list is empty. */
   async function openRepositoryOrClose(wantedId?: string): Promise<void> {
-    const repo = repositoryToOpen(shownRepositories.value, wantedId)
+    const repo = repositoryToOpen(arrangedRepositories.value, wantedId)
     if (repo) await openRepository(repo)
     else closeRepository()
   }
@@ -1507,13 +1521,15 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   /**
    * Reads the list, and answers the open repository as it is there. Null when there is nothing more to read: it has gone
-   * from the list, so another was opened, or the user went to another (or added one) while the list was read. That one
-   * is being read already, and reloading it would take its place.
+   * from the list, so another was opened (its repository, when it was a worktree), or the user went to another (or added
+   * one) while the list was read. That one is being read already, and reloading it would take its place.
    */
   async function rereadList(): Promise<Repository | null> {
-    repositories.value = await listedNow()
+    const listed = await listedNow()
+    const before = repository.value
+    repositories.value = listed
     const open = repository.value
-    if (!open) await openRepositoryOrClose()
+    if (!open) await openRepositoryOrClose(before && repositoryIdOf(before))
     return open && !openingRepository() ? open : null
   }
 
@@ -1536,7 +1552,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     const [, , stashesLoaded] = await Promise.all([
       agreeingOnSync(branchesLoad.refresh(() => source.getBranches(open.id), reportFailure('branches'))),
       unfinishedLoad.refresh(() => source.getUnfinishedOperation(open.id), reportFailure('the repository’s state')),
-      countingStashes(open.id, stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes'))),
+      countingStashes(open, stashesLoad.refresh(() => source.getStashes(open.id), reportFailure('stashes'))),
       reloadHistoryKeepingSelection(open.id),
       rereadComparedFiles(),
     ])
@@ -1942,8 +1958,9 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
     untickAllFound: adding.untickAllFound,
     addTickedRepositories: adding.addTicked,
     closeFolderSearch: adding.closeFolderSearch,
-    shownRepositories,
-    foundRepositories: finder.foundRepositories,
+    arrangedRepositories,
+    repositoryRows: finder.rows,
+    toggleFold: finder.toggleFold,
     findText: finder.findText,
     repositoryFilter: finder.repositoryFilter,
     filterCounts: finder.filterCounts,

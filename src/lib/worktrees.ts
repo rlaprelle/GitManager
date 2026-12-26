@@ -16,6 +16,18 @@ export function repositoryIdOf({ id, worktreeOf }: Pick<Repository, 'id' | 'work
   return worktreeOf ?? id
 }
 
+/** What folds a repository's worktrees away, and shows them. */
+export const worktreesLabel = (name: string) => `Worktrees of ${name}`
+
+/** What to do about a worktree whose folder has gone, which git goes on listing. */
+export const missingWorktreeHint = 'If it isn’t coming back, run “git worktree prune” in its repository to clear it.'
+
+/** A repository's name where it stands apart from the list: a worktree's says whose it is, 'hotfix (storefront-web)'. */
+export function nameAmong(repo: Repository, all: readonly Repository[]): string {
+  const owner = all.find(({ id }) => id === repo.worktreeOf)
+  return owner ? `${repo.name} (${owner.name})` : repo.name
+}
+
 /** What a branch another folder has checked out says of itself. */
 export const heldSentence = (folder: string) => `Checked out in ${folder}`
 

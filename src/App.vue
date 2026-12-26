@@ -8,7 +8,8 @@ import { usePaneSizes } from '@/composables/usePaneSizes'
 import { useUpdateNotice } from '@/composables/useUpdateNotice'
 import type { UpdateSource } from '@/types/bridge'
 import { PANE_LIMITS } from '@/lib/paneLayout'
-import { byName } from '@/lib/repositoryList'
+import { arrange } from '@/lib/repositoryList'
+import { nameAmong } from '@/lib/worktrees'
 import { discardQuestion, discardRunQuestion } from '@/lib/discard'
 import { pluralize, shortHash } from '@/lib/format'
 import { unfinishedMessage } from '@/lib/merge'
@@ -155,7 +156,7 @@ const {
   closeFolderSearch,
   repositoryView,
   setRepositoryView,
-  foundRepositories,
+  repositoryRows,
   findText,
   repositoryFilter,
   filterCounts,
@@ -330,12 +331,19 @@ const canCreateBranch = computed(() => {
   return props.operations.includes('createBranch') && startsListed > 0
 })
 
+/** Those a comparison can take a file from: every one that can be read, by name, each worktree after its repository. */
+const comparableRepositories = computed(() =>
+  arrange(repositories.value, { order: 'name', pinned: [] })
+    .filter((repo) => repo.problem === null)
+    .map((repo) => ({ id: repo.id, name: nameAmong(repo, repositories.value) })),
+)
+
 const compareView = computed(() => ({
   leftSide: leftSide.value,
   rightSide: rightSide.value,
   leftBranches: leftBranches.value,
   rightBranches: rightBranches.value,
-  repositories: repositories.value.filter((repo) => repo.problem === null).sort(byName).map(({ id, name }) => ({ id, name })),
+  repositories: comparableRepositories.value,
   openRepoId: repository.value?.id ?? '',
   canChooseFiles: props.canChooseFiles,
 }))
@@ -470,7 +478,7 @@ onUnmounted(() => {
           <RepositoryList
             ref="repositoryList"
             :class="paneSizes.repositories !== null && sizedRepositories"
-            :repositories="foundRepositories"
+            :repositories="repositoryRows.map((row) => row.repository)"
             :selected-id="repository.id"
             :can-clone="canClone"
             :view="repositoryView"

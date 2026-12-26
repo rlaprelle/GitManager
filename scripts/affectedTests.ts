@@ -38,6 +38,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/components/FindBox.vue': ['repositories', 'branches'],
   'src/composables/useFindBox.ts': ['repositories', 'branches'],
   'src/lib/repositoryFilter.ts': ['repositories'],
+  'src/lib/repositoryRows.ts': ['repositories'],
   'src/composables/repositoryFinder.ts': ['repositories'],
   'src/composables/repositoryListMemory.ts': ['repositories'],
   'electron/main/git/cloneInto.ts': ['repositories'],

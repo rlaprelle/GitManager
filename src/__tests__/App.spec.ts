@@ -40,8 +40,8 @@ function branchRow(wrapper: Awaited<ReturnType<typeof mountApp>>, name: string) 
   return wrapper.findAll('[role="grid"][aria-label$=" branches"] button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
 }
 
-/** How many rows the list has at first: the samples and their worktrees. */
-const LISTED = sampleRepositories.flatMap((repo) => [repo, ...(repo.worktrees ?? [])]).length
+/** How many rows the list has at first: the samples, their worktrees folded away. */
+const LISTED = sampleRepositories.length
 
 // Checks the wiring between the composable and the components; behaviour details live in their own tests.
 describe('App', () => {
@@ -870,11 +870,11 @@ describe('App', () => {
     const names = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
       wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
     const wrapper = await mountApp()
-    const byName = ['build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
+    const byName = ['build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
     expect(names(wrapper)).toEqual(byName)
     await wrapper.get('button[aria-label="List options"]').trigger('click')
     await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
-    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'build-tools-gradle', 'build-tools-release', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync', 'build-tools-old']
+    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync']
     expect(names(wrapper)).toEqual(sorted)
 
     await wrapper.get('[aria-label="dotfiles on main, no remote"]').trigger('click')
@@ -889,9 +889,10 @@ describe('App', () => {
     await buttonByText(wrapper, 'Compare').trigger('click')
     await flushPromises()
     const options = wrapper.findAll('select').map((select) => select.findAll('option').map((option) => option.text()))
-    // A comparison can't take a file from the one whose folder has gone.
-    const readable = byName.filter((name) => name !== 'build-tools-old')
-    expect(options.some((texts) => readable.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
+    // The worktrees too, each saying whose it is, but not the one whose folder has gone: there is no file to take from it.
+    const [first, ...others] = byName
+    const offered = [first!, 'build-tools-gradle (build-tools)', 'build-tools-release (build-tools)', ...others]
+    expect(options.some((texts) => offered.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
   })
 
   it('goes to the box that finds a repository with Ctrl+K, but not from a dialog, and opens what it finds', async () => {

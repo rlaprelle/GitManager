@@ -12,6 +12,9 @@ import type { FileDiff, Hunk, StagingGroup } from '@/types/git'
 import { stagingRows } from '@/lib/staging'
 import { MockGitDataSource } from '@/services/MockGitDataSource'
 import { HISTORY_LIMIT, KEYS_REST_MS, NO_TEXT_CHANGES, REPOSITORY_KEYS_REST_MS, useGitManager } from '../useGitManager'
+import { commitDrafts } from '../commitDrafts'
+import { mergeDraftKey, mergeDrafts } from '../mergeDrafts'
+import { repositoryListMemory } from '../repositoryListMemory'
 import { heldSource, settle } from './heldSource'
 import { longRepository } from './longRepository'
 
@@ -951,7 +954,7 @@ describe('useGitManager', () => {
       await adding.addRepository()
       await vi.waitFor(() => expect(adding.folderSearch.value?.state).toBe('finished'))
       await adding.addTickedRepositories()
-      expect(adding.shownRepositories.value[0]?.id).toBe('pricing')
+      expect(adding.arrangedRepositories.value[0]?.id).toBe('pricing')
       expect(adding.repository.value?.id).toBe('storefront')
     })
 
@@ -999,7 +1002,7 @@ describe('useGitManager', () => {
       }
       const adding = await loadedManager(source)
       await adding.addRepository()
-      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'buildtools-gradle', 'buildtools-old', 'buildtools-release', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
+      expect(adding.arrangedRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'buildtools-gradle', 'buildtools-old', 'buildtools-release', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
       expect(adding.repository.value?.name).toBe('dotfiles')
       expect(adding.status.value).toBe('Added dotfiles')
     })
@@ -1036,6 +1039,20 @@ describe('useGitManager', () => {
       await adding.addRepository()
       expect(adding.repositories.value.filter(({ path }) => path === own.path).map(({ id }) => id)).toEqual([own.id])
       expect(adding.repository.value?.id).toBe(own.id)
+    })
+
+    it('puts a worktree that stood alone under the repository added with it', async () => {
+      const source = new MockGitDataSource()
+      const listRepositories = source.listRepositories.bind(source)
+      const all = await listRepositories()
+      const own = all.find((repo) => repo.id === 'buildtools')!
+      source.listRepositories = async () =>
+        (await listRepositories()).filter((repo) => repo.id !== own.id).map((repo) => ({ ...repo, worktreeOf: null }))
+      const adding = await loadedManager(source)
+      source.addRepository = async () => ({ repository: own, listed: all.filter((repo) => repo.id.startsWith('buildtools')), message: 'Added it' })
+      await adding.addRepository()
+      expect(adding.repositories.value.filter(({ worktreeOf }) => worktreeOf === own.id)).toHaveLength(3)
+      expect(adding.repositoryRows.value.filter(({ repository }) => repository.id.startsWith('buildtools')).map(({ worktreeCount }) => worktreeCount)).toEqual([3])
     })
 
     it('leaves everything as it was when the user cancels', async () => {
@@ -1082,10 +1099,58 @@ describe('useGitManager', () => {
       expect(gm.commit.value?.hash).toBe(gm.commits.value[0]!.hash)
     })
 
+    it('removing a repository takes its worktrees with it, and opens another when one of them was open', async () => {
+      await gm.selectRepository('buildtools-gradle')
+      await gm.removeRepository('buildtools')
+      expect(gm.repositories.value.filter(({ id }) => id.startsWith('buildtools'))).toEqual([])
+      expect(gm.repository.value?.id).toBe('dotfiles')
+      expect(gm.commits.value).not.toHaveLength(0)
+    })
+
+    it('removing a repository forgets what was kept for each of its worktrees, and for no other', async () => {
+      const kept = ['buildtools', 'buildtools-gradle', 'buildtools-release', 'pricing']
+      const [commits, merges, list] = [commitDrafts(), mergeDrafts(), repositoryListMemory()]
+      for (const id of kept) {
+        commits.save(id, { summary: `For ${id}`, description: '' })
+        localStorage.setItem(mergeDraftKey(id), 'a merge being resolved')
+        list.opened(id)
+      }
+      const removing = useGitManager(new MockGitDataSource(), { comparePaths: { ...SAMPLE_COMPARE_PATHS }, commitDrafts: commits, mergeDrafts: merges, repositoryListMemory: list })
+      await removing.load()
+      await removing.removeRepository('buildtools')
+      expect(kept.filter((id) => commits.load(id).summary !== '')).toEqual(['pricing'])
+      expect(kept.filter((id) => localStorage.getItem(mergeDraftKey(id)) !== null)).toEqual(['pricing'])
+      expect(kept.filter((id) => id in list.record.value.openedAt)).toEqual(['pricing'])
+    })
+
+    it('leaves the repository opened while one is being removed alone', async () => {
+      const held = heldSource()
+      const removing = await loadedManager(held.source)
+      held.hold('removeRepository')
+      const removed = removing.removeRepository('inventory')
+      await settle()
+      await removing.selectRepository('pricing')
+      await removing.selectCommit(2)
+      await held.callsTo('removeRepository')[0]!.release()
+      await removed
+      expect(removing.repository.value?.id).toBe('pricing')
+      expect(removing.selectedCommitIndex.value).toBe(2)
+    })
+
+    it('a refresh that finds the open worktree gone opens its repository, not the first one', async () => {
+      const source = new MockGitDataSource()
+      const refreshed = await loadedManager(source)
+      refreshed.togglePinnedRepository('pricing')
+      await refreshed.selectRepository('buildtools-gradle')
+      const listRepositories = source.listRepositories.bind(source)
+      source.listRepositories = async () => (await listRepositories()).filter((repo) => repo.id !== 'buildtools-gradle')
+      await refreshed.refresh()
+      expect(refreshed.repository.value?.id).toBe('buildtools')
+      expect(refreshed.branches.value.local).not.toHaveLength(0)
+    })
+
     it('removing the last repository leaves nothing open', async () => {
       for (const { id } of sampleRepositories) await gm.removeRepository(id)
-      // A removed repository's worktrees leave the screen when the list is read again.
-      await gm.refresh()
       expect(gm.repositories.value).toEqual([])
       expect(gm.repository.value).toBeUndefined()
       expect(gm.commits.value).toEqual([])
@@ -1772,7 +1837,7 @@ describe('useGitManager cloning', () => {
     gm.repositoryFilter.value = 'problem'
     await gm.cloneRepository(request)
     expect([gm.findText.value, gm.repositoryFilter.value]).toEqual(['', null])
-    expect(gm.foundRepositories.value.map((repo) => repo.name)).toContain('tools')
+    expect(gm.repositoryRows.value.map((row) => row.repository.name)).toContain('tools')
   })
 
   it('keeps the dialog open with the reason when the clone fails, so it can be corrected', async () => {
