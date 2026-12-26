@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { h, nextTick, ref } from 'vue'
 import { sampleRepositories } from '@/data/sampleRepositories'
 import { isFinding } from '@/lib/find'
 import { type RepositoryFilter, filterCountsOf } from '@/lib/repositoryFilter'
@@ -265,17 +266,52 @@ describe('RepositoryList with worktrees', () => {
     expect(lines(['inventory', 'pricing'])).toEqual([false, false, false, false, true, false, false])
   })
 
-  it('makes the selected row the Tab stop when the worktree with the focus is folded away, the focus going nowhere', async () => {
-    const wrapper = mountWorktrees({ unfolded: ['inventory'], openId: 'pricing' })
-    const missing = rows(wrapper)[2]!.element
-    missing.focus()
-    await wrapper.vm.$nextTick()
-    expect(missing.tabIndex).toBe(0)
-    await wrapper.setProps({ rows: rowsOf(withWorktrees, [], 'pricing') })
-    await wrapper.vm.$nextTick()
-    expect(document.activeElement).toBe(document.body)
-    expect(wrapper.findAll('[role="grid"] button[tabindex="0"]')[0]!.element).toBe(rows(wrapper)[1]!.element)
-    expect(rows(wrapper)[1]!.attributes('aria-pressed')).toBe('true')
+  describe('when a refresh takes away the row with the focus', () => {
+    /** The missing worktree has the focus, and a refresh no longer finds it: git was told to forget it. */
+    async function pruneFocused(openId?: string) {
+      const wrapper = mountWorktrees({ unfolded: ['inventory'], openId: 'pricing' })
+      const missing = rows(wrapper)[2]!.element
+      missing.focus()
+      await wrapper.vm.$nextTick()
+      expect(missing.tabIndex).toBe(0)
+      const left = withWorktrees.filter(({ id }) => id !== 'old')
+      return { wrapper, prune: () => wrapper.setProps({ rows: rowsOf(left, ['inventory'], openId), selectedId: openId }) }
+    }
+
+    it('goes on from the open repository’s row, which is the Tab stop', async () => {
+      const { wrapper, prune } = await pruneFocused('pricing')
+      await prune()
+      await wrapper.vm.$nextTick()
+      const open = rows(wrapper)[2]!
+      expect(open.attributes('aria-pressed')).toBe('true')
+      expect(document.activeElement).toBe(open.element)
+      expect(wrapper.findAll('[role="grid"] button[tabindex="0"]')[0]!.element).toBe(open.element)
+    })
+
+    it('leaves the focus on what took it as the row went, such as a dialog', async () => {
+      const asked = ref(false)
+      const wrapper = mount(
+        () => [
+          // By its ref, which is set before the list's own `onUpdated` runs.
+          asked.value && h('input', { ref: (input) => (input as HTMLElement | null)?.focus() }),
+          h(RepositoryList, { rows: rowsOf(withWorktrees, asked.value ? [] : ['inventory'], 'pricing'), selectedId: 'pricing' }),
+        ],
+        { attachTo: document.body },
+      )
+      wrapper.findAll<HTMLElement>('[role="grid"] button[aria-pressed]')[2]!.element.focus()
+      await nextTick()
+      asked.value = true
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.get('input').element)
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.get('input').element)
+    })
+
+    it('has nowhere to go with no repository open', async () => {
+      const { prune } = await pruneFocused()
+      await prune()
+      expect(document.activeElement).toBe(document.body)
+    })
   })
 })
 

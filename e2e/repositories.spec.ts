@@ -307,6 +307,27 @@ test.describe('the worktrees of a repository', () => {
     await expect(openOne(page)).toHaveText('dotfiles')
   })
 
+  test('show their names whole at the pane’s own width, the branch giving way first', async ({ page }) => {
+    await fold(page).click()
+    for (const name of ['build-tools-gradle', 'build-tools-release']) {
+      const label = row(page, name).getByText(name, { exact: true })
+      // Not by scrollWidth, a whole number: a name short of a fraction of a pixel is cut all the same.
+      const [shown, whole] = await label.evaluate((element: HTMLElement) => {
+        const width = () => element.getBoundingClientRect().width
+        const before = width()
+        element.style.flexShrink = '0'
+        const full = width()
+        element.style.flexShrink = ''
+        return [before, full]
+      })
+      expect(shown, name).toBeCloseTo(whole!, 2)
+    }
+    // Nor do the marks after them.
+    const end = (await rows(page).nth(3).boundingBox())!
+    const count = (await rows(page).nth(3).getByTestId('changed-count').boundingBox())!
+    expect(count.x + count.width).toBeLessThanOrEqual(end.x + end.width)
+  })
+
   test('leave the keyboard on the open repository when Esc folds away the one it rests on', async ({ page }) => {
     await search(page).click()
     await page.keyboard.type('tools-old')

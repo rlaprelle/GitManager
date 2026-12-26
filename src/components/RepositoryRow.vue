@@ -28,7 +28,7 @@ const props = defineProps<{
 defineEmits<{ select: []; togglePin: []; remove: []; toggleFold: [] }>()
 
 const compact = computed(() => props.view === 'compact')
-const isWorktree = computed(() => props.repositoryName !== undefined)
+const isWorktree = computed(() => props.repository.worktreeOf !== null)
 const rowName = computed(() =>
   repositoryRowName(props.repository, {
     fetching: props.fetchStep && FETCH_STEP_LABELS[props.fetchStep],
@@ -56,6 +56,12 @@ const besideButtons = computed(
     'group-has-[:focus-visible]:absolute group-has-[:focus-visible]:inset-x-0 group-has-[:focus-visible]:pr-12 group-hover:absolute group-hover:inset-x-0 group-hover:pr-12',
 )
 const nameLook = computed(() => [isWorktree.value ? 'font-medium' : 'font-semibold', props.repository.problem ? 'text-gm-muted' : isWorktree.value && 'text-gm-soft'])
+
+/**
+ * The least of the branch that is left beside a long name. A worktree is often called after its repository, so only the end
+ * of its name tells it from the others: its branch gives way down to its ellipsis before the name is cut.
+ */
+const leastOfBranch = computed(() => (props.repository.problem ? 'min-w-20' : isWorktree.value ? 'min-w-3' : 'min-w-11'))
 
 /** A worktree stands in from its repository, beside a line that runs on over the gap between the rows. */
 const indent = computed(
@@ -90,7 +96,7 @@ const action =
           <template v-if="compact">
             <span class="min-w-0 flex-[0_1_auto] truncate" :class="nameLook">{{ repository.name }}</span>
             <span class="relative flex flex-[1_1000_0] items-center gap-2">
-              <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="repository.problem ? 'min-w-20 text-gm-warn' : 'min-w-11 text-gm-muted'">
+              <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="[leastOfBranch, repository.problem ? 'text-gm-warn' : 'text-gm-muted']">
                 <span class="block truncate" :class="[besideButtons, repository.problem && !isWorktree && 'pr-6']">{{ repository.problem ?? headLabel(repository.currentBranch) }}</span>
               </span>
               <RepositoryMarks :class="marks" :repository="repository" :fetch-step="fetchStep" />

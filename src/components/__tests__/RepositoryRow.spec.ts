@@ -87,6 +87,12 @@ describe('RepositoryRow of a worktree', () => {
     }
   })
 
+  it('is one by whose worktree it is, though its repository’s name isn’t known', () => {
+    const row = mount(RepositoryRow, { props: { repository: HOTFIX, view: 'compact', pinned: false, selected: false, tabindex: 0 } })
+    expect(row.findAll('button')).toHaveLength(1)
+    expect(row.classes()).toContain('pl-4')
+  })
+
   it('never shows a pin, which one pinned before it was listed under its repository may still have', () => {
     const icon = (pinned: boolean) => own(mountWorktree(HOTFIX, 'detailed', pinned)).get('svg').html()
     expect(icon(true)).toBe(icon(false))

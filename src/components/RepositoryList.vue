@@ -154,8 +154,15 @@ async function showTop(): Promise<void> {
 }
 
 async function focusRow(id: string | undefined): Promise<void> {
-  await show(id)
-  rowOf(id)?.querySelector('button')?.focus({ preventScroll: true })
+  await nextTick()
+  focusDrawnRow(id)
+}
+
+/** The same for a row that is drawn already, at once: whatever takes the focus after it keeps it. */
+function focusDrawnRow(id: string | undefined): void {
+  const row = rowOf(id)
+  row?.scrollIntoView?.({ block: 'nearest' })
+  row?.querySelector('button')?.focus({ preventScroll: true })
 }
 
 /**
@@ -178,14 +185,9 @@ function goToMatches(): void {
   void focusRow(first?.id ?? props.selectedId)
 }
 
-/**
- * Esc on a row shows more again, as it does in the box, but never puts the box away; the box and the filters have their own
- * say. A worktree only found, not opened, is folded away again: the keyboard goes on from the open repository.
- */
-async function onEscape(event: KeyboardEvent): Promise<void> {
-  if (event.isComposing || !widened()) return
-  await nextTick()
-  if (document.activeElement === document.body) void focusRow(props.selectedId)
+/** Esc on a row shows more again, as it does in the box, but never puts the box away; the box and the filters have their own say. */
+function onEscape(event: KeyboardEvent): void {
+  if (!event.isComposing) widened()
 }
 
 // Not for a refresh, which can move rows (a commit made elsewhere): the user may have scrolled away on purpose.
@@ -197,8 +199,10 @@ function togglePin(id: string): void {
   void show(id)
 }
 
-// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. Losing it
-// can update the list again before `onUpdated` runs, so the button is forgotten only there, not when nothing has the focus.
+// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. A row that goes
+// (a worktree git was told to forget, or one that was only found) takes the button too: the focus goes on from the open
+// repository. Losing it can update the list again before `onUpdated` runs, so the button is forgotten only there, not when
+// nothing has the focus.
 let focusedBefore: HTMLElement | null = null
 onBeforeUpdate(() => {
   const focused = document.activeElement
@@ -206,7 +210,10 @@ onBeforeUpdate(() => {
 })
 onUpdated(() => {
   // Only a focus that went nowhere: one that has gone to something else, such as a dialog, is wanted there.
-  if (focusedBefore?.isConnected && document.activeElement === document.body) focusedBefore.focus({ preventScroll: true })
+  if (focusedBefore && document.activeElement === document.body) {
+    if (focusedBefore.isConnected) focusedBefore.focus({ preventScroll: true })
+    else focusDrawnRow(props.selectedId)
+  }
   focusedBefore = null
 })
 
