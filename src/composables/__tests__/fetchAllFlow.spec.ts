@@ -29,9 +29,10 @@ async function start() {
     rowOf,
     step: (kind: 'waiting' | 'fetching' | 'signing-in', ...ids: string[]) => ids.forEach((repoId) => tell({ kind, repoId })),
     /** The repository's fetch ends, with this about it different from its row. */
-    ended: (id: string, change: Partial<Repository> = {}) => tell({ kind: 'ended', repository: { ...rowOf(id), ...change } }),
+    ended: (id: string, change: Partial<Repository> = {}, worktrees: Repository[] = []) =>
+      tell({ kind: 'ended', repository: { ...rowOf(id), ...change }, worktrees }),
     async end(result: Partial<FetchAllResult> = {}) {
-      end({ cancelled: false, total: 2, ended: [], partlyFetched: [], ...result })
+      end({ cancelled: false, total: 2, ended: [], worktrees: [], partlyFetched: [], ...result })
       await settle()
     },
     async fail(error: Error) {
@@ -117,6 +118,27 @@ describe('fetching every repository', () => {
     expect(rowOf('pricing').lastFetch).toBe(FETCHED_NOW)
   })
 
+  it('brings the rows of a repository’s worktrees up to date with it, counting the repository alone', async () => {
+    const { gm, step, ended, rowOf } = await start()
+    void gm.fetchAll()
+    step('waiting', 'buildtools', 'pricing')
+    const worktree = rowOf('buildtools-gradle')
+    const sync = { ...rowOf('buildtools').sync!, behind: 2 }
+    ended('buildtools', { lastFetch: FETCHED_NOW }, [{ ...worktree, lastFetch: FETCHED_NOW, sync }])
+    expect(rowOf('buildtools').lastFetch).toBe(FETCHED_NOW)
+    expect(rowOf('buildtools-gradle')).toEqual({ ...worktree, lastFetch: FETCHED_NOW, sync })
+    expect(gm.fetchAllProgress.value).toEqual({ done: 1, total: 2 })
+  })
+
+  it('leaves the last fetch on the row of a worktree that could no longer be read after it', async () => {
+    const { gm, ended, rowOf } = await start()
+    void gm.fetchAll()
+    const worktree = rowOf('buildtools-gradle')
+    expect(worktree.lastFetch).not.toBeNull()
+    ended('buildtools', {}, [{ ...worktree, problem: 'Folder not found', currentBranch: null, sync: null, lastFetch: null }])
+    expect(rowOf('buildtools-gradle')).toEqual(worktree)
+  })
+
   it('no longer counts a repository taken off the list', async () => {
     const { gm, step, ended } = await start()
     void gm.fetchAll()
@@ -144,6 +166,23 @@ describe('fetching every repository while one is open', () => {
     expect(gm.status.value).toBe(BEING_FETCHED)
     ended('inventory')
     expect(gm.remoteButtons.value.fetch.available).toBe(true)
+  })
+
+  it('holds them back in an open worktree while its repository is being fetched, and reads the worktree again after it', async () => {
+    const { gm, mock, step, ended, rowOf } = await start()
+    await gm.selectRepository('buildtools-gradle')
+    const getBranches = vi.spyOn(mock, 'getBranches')
+    void gm.fetchAll()
+    step('waiting', 'buildtools')
+    expect(gm.remoteButtons.value.fetch.note).not.toBe(BEING_FETCHED)
+    for (const kind of ['fetching', 'signing-in'] as const) {
+      step(kind, 'buildtools')
+      expect(gm.remoteButtons.value.fetch).toMatchObject({ available: false, note: BEING_FETCHED })
+    }
+    ended('buildtools', {}, [rowOf('buildtools-gradle')])
+    await settle()
+    expect(gm.remoteButtons.value.fetch.available).toBe(true)
+    expect(getBranches.mock.calls).toEqual([['buildtools-gradle']])
   })
 
   it('reads the open one again without emptying anything, keeping what is selected, and its row agrees with its branches', async () => {

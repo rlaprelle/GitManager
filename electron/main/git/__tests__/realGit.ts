@@ -284,11 +284,14 @@ export const realGitSubjects: ContractSubjects = {
     const { folder: working, name } = await checkoutRepository()
     const { folder: failing, name: failingName } = await checkoutRepository()
     const withoutRemote = await createScratchRepository(fixtures, `${name}-without-remote`)
+    const worktree = `${name}-worktree`
+    await gitInFixture(fixtures, working, 'worktree', 'add', '--quiet', '-b', 'beside', join(fixtures.root, worktree))
     await gitInFixture(fixtures, failing, 'remote', 'set-url', 'origin', join(fixtures.root, 'no-such-origin.git'))
     const repositories = { working, failing, withoutRemote }
     return {
       source: sourceFor(...Object.entries(repositories).map(([id, path]) => ({ id, path }))),
       working: 'working',
+      worktree,
       remoteBranch: 'origin/feature/remote',
       failing: 'failing',
       mend: async () => {

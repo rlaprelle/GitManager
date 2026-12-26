@@ -225,7 +225,7 @@ export interface Repository {
   problem: string | null
   /**
    * Why the repository wasn't fetched the last time every repository was; null when it was, and again once it has been
-   * fetched since, here or in a terminal. Kept only while the app runs.
+   * fetched since, here or in a terminal. Kept only while the app runs. A worktree's repository has it, not the worktree.
    */
   fetchProblem: string | null
 }
@@ -233,18 +233,20 @@ export interface Repository {
 /** One step of fetching every repository: what is happening to one now, or the repository as its fetch left it. */
 export type FetchAllStep =
   | { kind: 'waiting' | 'fetching' | 'signing-in'; repoId: string }
-  /** Fetched, or, with a `fetchProblem`, not. */
-  | { kind: 'ended'; repository: Repository }
+  /** Fetched, or, with a `fetchProblem`, not. Its worktrees share what was fetched, so they were read again after it. */
+  | { kind: 'ended'; repository: Repository; worktrees: Repository[] }
 
 /** How fetching every repository ended. */
 export interface FetchAllResult {
   /** The user stopped it: what had been fetched by then stays, and the rest wasn't. */
   cancelled: boolean
-  /** The repositories there were to fetch: those in the list that can be read and have a remote. 0 when it was stopped before it knew them. */
+  /** The repositories there were to fetch, a repository and its worktrees being one: those in the list that can be read and have a remote. 0 when it was stopped before it knew them. */
   total: number
   /** Those that were fetched or failed, as their steps said. */
   ended: Repository[]
-  /** Stopped when only some of their remotes had been fetched: as they are now, with what those brought. */
+  /** The worktrees of those in `ended`, as the same steps said. */
+  worktrees: Repository[]
+  /** Stopped when only some of their remotes had been fetched: as they are now, worktrees too, with what those brought. */
   partlyFetched: Repository[]
 }
 

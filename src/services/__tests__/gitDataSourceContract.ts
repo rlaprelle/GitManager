@@ -209,6 +209,8 @@ export interface FetchAllSubject {
   source: GitDataSource
   /** Can be fetched, and has a branch checked out. */
   working: string
+  /** A worktree of `working` that can be read, by its name. */
+  worktree: string
   /** A remote branch of `working` ('origin/…'). */
   remoteBranch: string
   /** Can't be fetched, though no sign-in would help; `mend` makes it possible again. */
@@ -1802,6 +1804,32 @@ function describeFetchingAllRules(name: string, createSubject: () => Promise<Fet
       expect((await repositoryOf(subject, withoutRemote)).fetchProblem).toBeNull()
     })
 
+    it('fetches a repository once whatever worktrees it has, holding them back meanwhile, and then reads their rows again', async () => {
+      const subject = await createSubject()
+      const { source, working } = subject
+      const before = await source.listRepositories()
+      const worktree = before.find((repo) => repo.name === subject.worktree)!
+      expect(worktree).toMatchObject({ worktreeOf: working, problem: null })
+      const started = Date.now() - 2000
+      const { steps, result } = await whileWorkingIsFetched(subject, async () => {
+        await expect(source.fetch(worktree.id)).rejects.toThrow(BEING_FETCHED)
+      })
+
+      const repositories = new Set(before.filter(({ worktreeOf }) => worktreeOf === null).map(({ id }) => id))
+      const told = steps.flatMap((step) => (step.kind === 'ended' ? [] : [step]))
+      expect(told.every(({ repoId }) => repositories.has(repoId))).toBe(true)
+      expect(told.filter(({ kind, repoId }) => kind === 'fetching' && repoId === working)).toHaveLength(1)
+      expect(result.total).toBe(new Set(told.map(({ repoId }) => repoId)).size)
+      expect(result.ended.every(({ id }) => repositories.has(id))).toBe(true)
+
+      const ended = steps.flatMap((step) => (step.kind === 'ended' ? [step] : []))
+      const { repository, worktrees } = ended.find((step) => step.repository.id === working)!
+      expect(Date.parse(repository.lastFetch!)).toBeGreaterThanOrEqual(started)
+      expect(worktrees.map(({ id, lastFetch }) => [id, lastFetch])).toEqual([[worktree.id, repository.lastFetch]])
+      expect(worktrees).toEqual((await source.listRepositories()).filter(({ worktreeOf }) => worktreeOf === working))
+      expect(result.worktrees).toEqual(ended.flatMap((step) => step.worktrees))
+    })
+
     it('forgets why one couldn’t be fetched once it has been, by itself or with the others', async () => {
       const subject = await createSubject()
       await subject.source.fetchAll(() => {})
@@ -1857,7 +1885,7 @@ function describeFetchingAllRules(name: string, createSubject: () => Promise<Fet
       const steps: FetchAllStep[] = []
       const run = subject.source.fetchAll((step) => steps.push(step))
       await subject.source.cancelFetchAll()
-      expect(await run).toEqual({ cancelled: true, total: 0, ended: [], partlyFetched: [] })
+      expect(await run).toEqual({ cancelled: true, total: 0, ended: [], worktrees: [], partlyFetched: [] })
       expect(steps).toEqual([])
       expect((await repositoryOf(subject, subject.working)).lastFetch).toBe(lastFetch)
     })

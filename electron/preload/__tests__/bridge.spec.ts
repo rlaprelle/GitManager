@@ -229,13 +229,13 @@ describe('fetching every repository over the bridge', () => {
     ]
     source.fetchAll = async (onStep) => {
       steps.forEach(onStep)
-      return { cancelled: false, total: 1, ended: [], partlyFetched: [] }
+      return { cancelled: false, total: 1, ended: [], worktrees: [], partlyFetched: [] }
     }
     const { bridge } = connectedBridge(source)
     const heard: FetchAllStep[] = []
     const stopListening = bridge.git.onFetchAllStep((step) => heard.push(step))
 
-    expect(await bridge.git.fetchAll()).toEqual({ cancelled: false, total: 1, ended: [], partlyFetched: [] })
+    expect(await bridge.git.fetchAll()).toEqual({ cancelled: false, total: 1, ended: [], worktrees: [], partlyFetched: [] })
     expect(heard).toEqual(steps)
 
     stopListening()

@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join, normalize } from 'node:path'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { folderKey } from '../../folders'
 import { commitInFixture, createScratchRepository, createStagingRepository, gitInFixture } from './fixtures'
 import { GitRemotes } from '../parts/GitRemotes'
 import { choosing, fixtures, folderAt, placed, sourceFor, useMadeUpHost, useRealGit, working } from './realGit'
@@ -24,8 +25,8 @@ describe('GitCliDataSource with repositories on two hosts', () => {
     const away = await createScratchRepository(fixtures, 'away-turn')
     const here = await createScratchRepository(fixtures, 'here-turn')
     const remotes = new GitRemotes()
-    expect(normalize(await remotes.turnOf(folderAt(away)))).toBe(join(placed(away), '.git'))
-    expect(normalize(await remotes.turnOf(folderAt(here)))).toBe(join(here, '.git'))
+    expect(await remotes.turnOf(folderAt(away), null)).toBe(folderKey(join(placed(away), '.git')))
+    expect(await remotes.turnOf(folderAt(here), null)).toBe(folderKey(join(here, '.git')))
   })
 
   it('says which folder of the other host’s has a branch checked out, by the path the app knows it by', async () => {

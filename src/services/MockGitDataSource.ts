@@ -895,7 +895,7 @@ export class MockGitDataSource implements GitDataSource {
     },
     read: async (repoId) => {
       const repo = this.listed().find(({ id }) => id === repoId)
-      return repo ? this.summaryOf(rowOf(repo)) : null
+      return repo ? this.rowsOf(repo).map((row) => this.summaryOf(row)) : null
     },
     listed: async () => new Set(this.listed().map(({ id }) => id)),
   }

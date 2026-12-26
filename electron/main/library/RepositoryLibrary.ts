@@ -172,7 +172,7 @@ export class RepositoryLibrary {
    * The rows of each repository something saved belongs to, where the first of its folders was saved; what hasn't been
    * read yet is a row by itself. A listing under way when a repository was removed thus can't bring it back.
    */
-  private async known(): Promise<ListedFolder[]> {
+  async known(): Promise<ListedFolder[]> {
     const saved = await this.catalog.list()
     const rows = this.remembered
     const repositoryOf = new Map(rows.map((row) => [row.id, repositoryIdOf(row)]))

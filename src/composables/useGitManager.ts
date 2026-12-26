@@ -1986,7 +1986,9 @@ function checkedOutBranch(repo: Repository): string {
  */
 function afterFetch(listed: Repository, fetched: Repository | undefined): Repository {
   if (fetched?.id !== listed.id) return listed
-  const { lastFetch, fetchProblem } = fetched
+  const { fetchProblem } = fetched
+  // One that could no longer be read has none, which isn't to say that it was never fetched.
+  const lastFetch = fetched.problem === null ? fetched.lastFetch : listed.lastFetch
   const sync = fetched.currentBranch === listed.currentBranch ? fetched.sync : listed.sync
   return { ...listed, lastFetch, fetchProblem, sync }
 }

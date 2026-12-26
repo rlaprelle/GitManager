@@ -77,16 +77,24 @@ describeGitDataSourceContract('MockGitDataSource', {
     }
   },
   // theme-tokens fails only when it is fetched with the others, so there is nothing to mend.
-  fetchAll: async () => ({
-    // Its fetches take some steps, long enough for what a test does meanwhile, which takes no time at all.
-    source: new MockGitDataSource(undefined, 5),
-    working: 'inventory',
-    remoteBranch: 'origin/release/2.4',
-    failing: 'tokens',
-    mend: async () => {},
-    withoutRemote: 'dotfiles',
-    hold: async () => async () => {},
-  }),
+  fetchAll: async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const worktree = 'inventory-service-main'
+    repositories.find((repo) => repo.id === 'inventory')!.worktrees = [
+      { id: worktree, name: worktree, path: `C:\\dev\\${worktree}`, currentBranch: 'main', workingTree: [] },
+    ]
+    return {
+      // Its fetches take some steps, long enough for what a test does meanwhile, which takes no time at all.
+      source: new MockGitDataSource(repositories, 5),
+      working: 'inventory',
+      worktree,
+      remoteBranch: 'origin/release/2.4',
+      failing: 'tokens',
+      mend: async () => {},
+      withoutRemote: 'dotfiles',
+      hold: async () => async () => {},
+    }
+  },
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
   merge: async () => {
     const source = new MockGitDataSource()

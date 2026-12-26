@@ -3,15 +3,17 @@ import { describe, expect, it } from 'vitest'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { notSignedIn } from '../../../../src/lib/fetchAll'
 import { BEING_FETCHED } from '../../../../src/lib/remoteButtons'
 import type { FetchAllStep, Repository } from '../../../../src/types/git'
-import type { GitCliDataSource } from '../GitCliDataSource'
+import { RepositoryLibrary, type StoredRepository } from '../../library/RepositoryLibrary'
+import { GitCliDataSource } from '../GitCliDataSource'
+import { gitParts } from '../gitParts'
 import { cloneOriginInFixture, commitInFixture, createScratchRepository, gitInFixture, originOf } from './fixtures'
 import type { GitHost } from '../host/GitHost'
 import { GitRemotes } from '../parts/GitRemotes'
-import { checkoutRepository, fixtures, holdFetching, onThisComputer, sourceFor, useRealGit } from './realGit'
+import { checkoutRepository, fixtures, holdFetching, memoryCatalog, onThisComputer, sourceFor, useRealGit } from './realGit'
 
 // Fetching every repository with real git, beyond the rules of the contract: whether git and ssh were allowed to ask, which
 // remotes of a repository are fetched, and what its reasons say. The order of it all has its tests in src/lib/fetchAll.
@@ -139,6 +141,8 @@ describe('fetching every repository with real git: what it fetches', () => {
   it('cancelled halfway through a repository’s remotes, answers it as it is now, with what had been fetched', async () => {
     const { folder, name } = await repositoryBehind()
     await gitInFixture(fixtures, folder, 'remote', 'add', 'slow', originOf(fixtures, name))
+    const worktree = join(fixtures.root, `${name}-halfway`)
+    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', '--track', '-b', 'halfway', worktree, 'origin/main')
     const release = await holdFetching(folder, 'slow')
     try {
       const source = sourceFor({ id: 'repo', path: folder })
@@ -148,8 +152,8 @@ describe('fetching every repository with real git: what it fetches', () => {
       await source.cancelFetchAll()
       const result = await run
       expect(result).toMatchObject({ cancelled: true, total: 1, ended: [] })
-      expect(result.partlyFetched).toEqual([(await source.listRepositories())[0]])
-      expect(result.partlyFetched[0]).toMatchObject({ sync: { behind: 1 }, fetchProblem: null })
+      expect(result.partlyFetched).toEqual(await source.listRepositories())
+      expect(result.partlyFetched).toMatchObject(Array(2).fill({ sync: { behind: 1 }, fetchProblem: null }))
     } finally {
       await release()
     }
@@ -188,25 +192,114 @@ describe('fetching every repository with real git: what it fetches', () => {
     expect(result).toMatchObject({ cancelled: false, total: 1 })
     expect(result.ended.map(({ id }) => id)).toEqual(['repo'])
   })
+})
 
-  it('doesn’t touch a worktree of a repository while the repository is being fetched', async () => {
-    const { folder } = await repositoryBehind()
-    const worktree = path('fetch-all-worktree')
-    await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', '-b', 'beside', worktree)
-    const source = sourceFor({ id: 'repo', path: folder }, { id: 'worktree', path: worktree })
-    await source.listRepositories()
+describe('fetching every repository with real git: worktrees', () => {
+  /** A repository a commit behind its remote, with worktrees on branches that track the same one. */
+  async function behindWithWorktrees(count: number) {
+    const { folder, name } = await repositoryBehind()
+    const worktrees = Array.from({ length: count }, (_, i) => join(fixtures.root, `${name}-beside-${i + 1}`))
+    for (const worktree of worktrees) {
+      await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', '--track', '-b', basename(worktree), worktree, 'origin/main')
+    }
+    return { folder, worktrees }
+  }
+
+  /** A source whose git runs through `run`, for what it starts and when. */
+  function sourceThrough(run: (args: string[], start: () => Promise<string>) => Promise<string>, ...saved: StoredRepository[]) {
+    const { host } = onThisComputer(fixtures.root)
+    const watched: GitHost = { ...host, run: (path, args, options) => run(args, () => host.run(path, args, options)) }
+    const library = new RepositoryLibrary(memoryCatalog(saved), { chooseFolder: async () => null }, () => watched)
+    return new GitCliDataSource(library, gitParts())
+  }
+
+  it('doesn’t touch a worktree of a repository while the repository is being fetched, though both were added', async () => {
+    const { folder, worktrees: [worktree] } = await behindWithWorktrees(1)
+    const source = sourceFor({ id: 'worktree', path: worktree! }, { id: 'repo', path: folder })
     const release = await holdFetching(folder)
     const begun: string[] = []
     let whileHeld: Promise<string[]> | undefined
-    const { ended } = await source.fetchAll((step) => {
+    // Nothing has been listed yet: which folders are one repository's is found out first.
+    const result = await source.fetchAll((step) => {
       if (step.kind !== 'fetching') return
       begun.push(step.repoId)
       whileHeld ??= expect(source.fetch('worktree')).rejects.toThrow(BEING_FETCHED).then(() => [...begun]).finally(release)
     })
     expect(await whileHeld).toEqual(['repo'])
-    expect(begun).toEqual(['repo', 'worktree'])
-    expect(ended.map(({ id, fetchProblem }) => [id, fetchProblem])).toEqual([['repo', null], ['worktree', null]])
-    expect(ended.map(({ worktreeOf }) => worktreeOf)).toEqual([null, 'repo'])
+    expect(begun).toEqual(['repo'])
+    expect(result.total).toBe(1)
+    expect(result.ended).toMatchObject([{ id: 'repo', worktreeOf: null, fetchProblem: null, sync: { behind: 1 } }])
+    expect(result.worktrees).toMatchObject([{ id: 'worktree', worktreeOf: 'repo', fetchProblem: null, sync: { behind: 1 } }])
+  })
+
+  it('waits for a fetch begun in a worktree before anything had been listed', async () => {
+    const { folder, worktrees: [worktree] } = await behindWithWorktrees(1)
+    const source = sourceFor({ id: 'worktree', path: worktree! }, { id: 'repo', path: folder })
+    const release = await holdFetching(folder)
+    const events: string[] = []
+    const alone = source.fetch('worktree')
+    // Its turn is taken once git has been asked whose it is.
+    await expect.poll(() => source['turns']['taken'].size, { timeout: 20_000 }).toBe(1)
+    const run = source.fetchAll((step) => {
+      events.push(step.kind)
+      // Long enough for a fetch that didn't wait to begin.
+      if (step.kind === 'waiting') setTimeout(() => (events.push('released'), void release()), 500)
+    })
+    await Promise.all([alone, run])
+    expect(events).toEqual(['waiting', 'released', 'fetching', 'ended'])
+  })
+
+  it('gives a repository one turn at the network from any of its folders, however its git folder is written', async () => {
+    const { folder, worktrees: [worktree] } = await behindWithWorktrees(1)
+    const remotes = new GitRemotes()
+    const turn = await remotes.turnOf(onThisComputer(folder), null)
+    const commonDir = join(folder, '.git')
+    expect(await remotes.turnOf(onThisComputer(worktree!), null)).toBe(turn)
+    for (const written of [commonDir, commonDir.toUpperCase(), `${commonDir.replaceAll(sep, '/')}/`]) {
+      expect(await remotes.turnOf(onThisComputer(folder), written), written).toBe(turn)
+    }
+    const other = await createScratchRepository(fixtures, 'another-turn')
+    expect(await remotes.turnOf(onThisComputer(other), null)).not.toBe(turn)
+  })
+
+  it('fetches a listed repository without worktrees with no process more than its remotes and its row take', async () => {
+    const { folder } = await repositoryBehind()
+    const started: string[] = []
+    const source = sourceThrough((args, start) => (started.push(args[0]!), start()), { id: 'repo', path: folder })
+    await source.listRepositories()
+    started.length = 0
+    expect(await source.fetchAll(() => {})).toMatchObject({ total: 1, worktrees: [] })
+    // What there is to fetch, the fetch (and where it is recorded), and the row: its status, its remotes and its latest commit.
+    expect(started.sort()).toEqual(['config', 'fetch', 'log', 'remote', 'remote', 'rev-parse', 'status'])
+  })
+
+  it('reads no more than eight rows at once after it, whichever repositories they are of', async () => {
+    const [one, two] = [await behindWithWorktrees(6), await behindWithWorktrees(6)]
+    let toFetch = 2
+    let bothFetched = () => {}
+    const whenBothFetched = new Promise<void>((resolve) => (bothFetched = resolve))
+    let reading = 0
+    let most = 0
+    const source = sourceThrough(
+      async (args, start) => {
+        if (args[0] === 'fetch') {
+          const answer = await start()
+          if (--toFetch === 0) bothFetched()
+          await whenBothFetched
+          return answer
+        }
+        // One for each row that is read. They last long enough for all that may be read at once to begin.
+        if (args[0] !== 'status') return start()
+        most = Math.max(most, ++reading)
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        return start().finally(() => reading--)
+      },
+      { id: 'one', path: one.folder },
+      { id: 'two', path: two.folder },
+    )
+    const { worktrees } = await source.fetchAll(() => {})
+    expect(worktrees).toHaveLength(12)
+    expect(most).toBe(8)
   })
 })
 
