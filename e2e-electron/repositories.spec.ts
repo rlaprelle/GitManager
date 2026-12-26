@@ -237,6 +237,8 @@ test('pins and the order of the list are kept, and by the latest commit a reposi
   await sidebar().getByRole('button', { name: /^old/ }).click()
   await expect(window.getByTestId('header-repo')).toHaveText('old')
   await expectOrder('sample', 'web', 'old')
+  // A refresh asked for while a repository opens is skipped. Its diff is read last, once the rest is there.
+  await expect(window.getByTestId('unified-diff')).toContainText('3')
 
   // Made outside the app, and so found by a refresh. A commit in the same second as web's goes first by name.
   await commitInFixture(fixtures, old, 'later.txt', 'later\n', 'Later')
