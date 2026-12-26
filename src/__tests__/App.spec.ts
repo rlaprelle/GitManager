@@ -1156,7 +1156,7 @@ describe('App', () => {
       await buttonByText(wrapper, 'Checkout').trigger('click')
       expect(statusText(wrapper)).toBe(`${held}, and a branch can be checked out in only one folder at a time`)
       await deleteButton(wrapper, 'spike/gradle-9').trigger('click')
-      expect(statusText(wrapper)).toBe(`${held}: check out another branch there to delete it`)
+      expect(statusText(wrapper)).toBe(`${held}: check out another branch there to delete it, or run “git worktree prune” if that folder has gone`)
       expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('main')
       expect(branchRow(wrapper, 'spike/gradle-9')).toBeDefined()
     })

@@ -129,7 +129,7 @@ test.describe('checking out branches', () => {
     // aria-disabled, so it is pressed with the keyboard, which can reach it.
     await sidebar().getByRole('button', { name: 'Delete feature/local' }).focus()
     await window.keyboard.press('Enter')
-    await expect(status()).toHaveText(`feature/local is checked out in ${worktree}: check out another branch there to delete it`)
+    await expect(status()).toHaveText(`feature/local is checked out in ${worktree}: check out another branch there to delete it, or run “git worktree prune” if that folder has gone`)
     await checkoutButton().focus()
     await window.keyboard.press('Enter')
     await expect(status()).toHaveText(`feature/local is checked out in ${worktree}, and a branch can be checked out in only one folder at a time`)

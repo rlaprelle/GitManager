@@ -37,4 +37,4 @@ export const checkoutHeldRefusal = (branch: string, folder: string) =>
 
 /** Why a branch another folder has checked out can't be deleted; follows "Failed: ". */
 export const deleteHeldRefusal = (branch: string, folder: string) =>
-  `${branch} is checked out in ${folder}: check out another branch there to delete it`
+  `${branch} is checked out in ${folder}: check out another branch there to delete it, or run “git worktree prune” if that folder has gone`

@@ -535,7 +535,7 @@ describe('GitCliDataSource deleting branches', () => {
     const { source, folder } = await checkoutRepository()
     const { tipHash } = await source.previewDelete('repo', local('feature/local'))
     const worktree = await worktreeHolding(folder, 'feature/local')
-    const refusal = `feature/local is checked out in ${worktree}: check out another branch there to delete it`
+    const refusal = `feature/local is checked out in ${worktree}: check out another branch there to delete it, or run “git worktree prune” if that folder has gone`
     expect(deleteHeldRefusal('feature/local', worktree)).toBe(refusal)
     await expect(source.previewDelete('repo', local('feature/local'))).rejects.toThrow(refusal)
     await expect(source.deleteBranch('repo', { branch: local('feature/local'), tipHash })).rejects.toThrow(refusal)

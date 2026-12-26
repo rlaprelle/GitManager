@@ -9,7 +9,7 @@ describe('a branch another folder has checked out', () => {
       'hotfix is checked out in /dev/app-hotfix, and a branch can be checked out in only one folder at a time',
     )
     expect(deleteHeldRefusal('hotfix', '/dev/app-hotfix')).toBe(
-      'hotfix is checked out in /dev/app-hotfix: check out another branch there to delete it',
+      'hotfix is checked out in /dev/app-hotfix: check out another branch there to delete it, or run “git worktree prune” if that folder has gone',
     )
   })
 })

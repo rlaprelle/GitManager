@@ -81,7 +81,7 @@ The app reads only what's on screen (a repository's branches, a page of history,
 - **Renamed files** show as one change ("renamed from …", or "moved from …" when only the folder changed), diffed against their old version.
 - **Not tried yet:** submodules (a merge that moves one goes ahead as git's would, leaving the submodule's own checkout as it is) and Git LFS (an LFS checkout that needs to sign in will fail).
 - **A branch checked out in another worktree** has a small icon on its row, and hovering over the row says which folder has it. Git allows a branch in one folder at a time, so it can't be checked out here, or deleted: both buttons are dimmed and say why, on hover or when you press them. To work on it, open that worktree.
-- **Worktrees of a bare repository** (one with no files of its own) are listed as repositories, each on its own row, since there is no repository to put them under. A bare repository itself can't be added.
+- **Worktrees of a bare repository** (one with no files of its own) that you add are listed as repositories, each on its own row, since there is no repository to put them under. A bare repository itself can't be added.
 - **No menu.** In the installed app Ctrl+R and Ctrl+Shift+I do nothing, and F5 refreshes; `npm run dev:app` keeps both for development.
 
 ## Quick start

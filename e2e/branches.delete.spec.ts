@@ -164,7 +164,7 @@ test.describe('deleting a branch', () => {
     await sidebar(page).getByRole('button', { name: /^build-tools on/ }).click()
     await sidebar(page).getByRole('button', { name: /^spike\/gradle-9(\s|$)/ }).click()
     const bin = deleteButton(page, 'spike/gradle-9')
-    const why = 'spike/gradle-9 is checked out in C:\\dev\\build-tools-gradle: check out another branch there to delete it'
+    const why = 'spike/gradle-9 is checked out in C:\\dev\\build-tools-gradle: check out another branch there to delete it, or run “git worktree prune” if that folder has gone'
     await expect(bin).toHaveAttribute('aria-disabled', 'true')
     await expect(bin).toHaveAttribute('title', why)
     await bin.focus()
