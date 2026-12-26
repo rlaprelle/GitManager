@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { h, nextTick, ref } from 'vue'
 import { sampleRepositories } from '@/data/sampleRepositories'
-import { type RepositoryFilter, filterCountsOf, matchesFilter } from '@/lib/repositoryFilter'
-import { type RepositoryView, matching } from '@/lib/repositoryList'
+import { isFinding } from '@/lib/find'
+import { type RepositoryFilter, filterCountsOf } from '@/lib/repositoryFilter'
+import type { RepositoryView } from '@/lib/repositoryList'
+import { foldedRows, narrowedRows } from '@/lib/repositoryRows'
 import type { Repository } from '@/types/git'
 import RepositoryList from '../RepositoryList.vue'
 
@@ -14,11 +17,24 @@ const listed: Repository[] = sampleRepositories.slice(0, 5).map((repo) => ({
   latestCommit: null,
   sync: null,
   problem: null,
+  worktreeOf: null,
   fetchProblem: null,
 }))
 
+/** The first, with two worktrees after it, one of them missing. */
+const withWorktrees: Repository[] = [
+  listed[0]!,
+  { ...listed[0]!, id: 'fix', name: 'hotfix', worktreeOf: 'inventory', changedFileCount: 1 },
+  { ...listed[0]!, id: 'old', name: 'old-spike', worktreeOf: 'inventory', currentBranch: null, problem: 'Folder not found' },
+  ...listed.slice(1),
+]
+
+/** The rows the list is given for these, the worktrees of those in `unfolded` in sight. */
+const rowsOf = (repositories: readonly Repository[], unfolded: string[] = [], openId?: string) => foldedRows(repositories, new Set(unfolded), openId)
+const foundIn = (all: readonly Repository[], text: string) => narrowedRows(all, { text, filter: null, keptId: undefined })
+
 function mountList(selectedId = 'inventory', repositories = listed, view: RepositoryView = 'detailed') {
-  return mount(RepositoryList, { props: { repositories, selectedId, view } })
+  return mount(RepositoryList, { props: { rows: rowsOf(repositories), selectedId, view } })
 }
 
 function rows(wrapper: ReturnType<typeof mountList>) {
@@ -27,7 +43,7 @@ function rows(wrapper: ReturnType<typeof mountList>) {
 
 describe('RepositoryList', () => {
   it('scrolls its rows under the heading, which keeps its buttons out of what scrolls', () => {
-    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', canClone: true } })
+    const wrapper = mount(RepositoryList, { props: { rows: rowsOf(listed), selectedId: 'inventory', canClone: true } })
     const scroller = wrapper.get('[role="grid"]').element.closest('.overflow-auto')
     expect(scroller).not.toBeNull()
     for (const fixed of ['h2', 'button[aria-label="Add repository"]', 'button[aria-label="Clone repository"]']) {
@@ -131,7 +147,7 @@ describe('RepositoryList', () => {
     const wrapper = mountList()
     await wrapper.get('button[aria-label="Clone repository"]').trigger('click')
     expect(wrapper.emitted('clone')).toHaveLength(1)
-    const noClone = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', canClone: false } })
+    const noClone = mount(RepositoryList, { props: { rows: rowsOf(listed), selectedId: 'inventory', canClone: false } })
     expect(noClone.find('button[aria-label="Clone repository"]').exists()).toBe(false)
   })
 })
@@ -175,7 +191,7 @@ describe('RepositoryList in sight', () => {
     const shown = recordScrolling()
     const wrapper = mountList('dotfiles')
     await vi.waitFor(() => expect(shown).toHaveLength(1))
-    await wrapper.setProps({ repositories: listed.map((repo) => ({ ...repo })).reverse() })
+    await wrapper.setProps({ rows: rowsOf(listed.map((repo) => ({ ...repo })).reverse()) })
     await wrapper.vm.$nextTick()
     await wrapper.vm.$nextTick()
     expect(shown).toHaveLength(1)
@@ -184,7 +200,7 @@ describe('RepositoryList in sight', () => {
 
 describe('RepositoryList view', () => {
   it('is compact unless told otherwise, and passes on the view picked in its menu', async () => {
-    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory' } })
+    const wrapper = mount(RepositoryList, { props: { rows: rowsOf(listed), selectedId: 'inventory' } })
     expect(wrapper.get('[role="grid"]').text()).not.toContain('C:\\dev')
     await wrapper.get('button[aria-label="List options"]').trigger('click')
     await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Detailed')!.trigger('click')
@@ -196,12 +212,127 @@ describe('RepositoryList view', () => {
 
   it('draws a line between the pinned repositories and the rest, only when there are both', () => {
     const lines = (pinned: string[]) =>
-      mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory', pinned } })
+      mount(RepositoryList, { props: { rows: rowsOf(listed), selectedId: 'inventory', pinned } })
         .findAll('[role="row"]')
         .map((row) => row.classes().some((name) => name.startsWith('before:')))
     expect(lines(['inventory', 'pricing'])).toEqual([false, false, true, false, false])
     expect(lines([])).not.toContain(true)
     expect(lines(listed.map((repo) => repo.id))).not.toContain(true)
+  })
+})
+
+describe('RepositoryList with worktrees', () => {
+  const FOLD = 'button[aria-label="Worktrees of inventory-service"]'
+  const mountWorktrees = (props: { unfolded?: string[]; openId?: string; pinned?: string[] } = {}) => {
+    const { unfolded = [], openId = 'inventory', pinned = [] } = props
+    return mount(RepositoryList, { props: { rows: rowsOf(withWorktrees, unfolded, openId), selectedId: openId, pinned }, attachTo: document.body })
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('has a button on a repository with worktrees that folds them away and shows them, without opening it', async () => {
+    const wrapper = mountWorktrees()
+    expect(wrapper.findAll('button[aria-expanded][aria-label^="Worktrees of"]')).toHaveLength(1)
+    const fold = wrapper.get<HTMLElement>(FOLD)
+    fold.element.focus()
+    await fold.trigger('click')
+    expect(wrapper.emitted('toggleFold')).toEqual([['inventory']])
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await wrapper.setProps({ rows: rowsOf(withWorktrees, ['inventory'], 'inventory') })
+    expect(rows(wrapper)).toHaveLength(7)
+    expect(fold.attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(fold.element)
+    await wrapper.setProps({ rows: rowsOf(withWorktrees, [], 'inventory') })
+    expect(rows(wrapper)).toHaveLength(5)
+    expect(document.activeElement).toBe(fold.element)
+  })
+
+  it('says whose a worktree is, with neither Pin nor Remove of its own', () => {
+    const wrapper = mountWorktrees({ unfolded: ['inventory'] })
+    const worktree = wrapper.findAll('[role="row"]')[1]!
+    expect(worktree.findAll('button')).toHaveLength(1)
+    expect(worktree.get('button').attributes('aria-label')).toBe('hotfix on feature/stock-reservations, 1 changed, worktree of inventory-service')
+  })
+
+  it('draws the line under the pinned repositories after the worktrees of the last', () => {
+    const lines = (pinned: string[]) =>
+      mountWorktrees({ unfolded: ['inventory'], pinned })
+        .findAll('[role="row"]')
+        .map((row) => row.classes().includes('mt-3'))
+    expect(lines(['inventory'])).toEqual([false, false, false, true, false, false, false])
+    expect(lines(['inventory', 'pricing'])).toEqual([false, false, false, false, true, false, false])
+  })
+
+  describe('when a refresh takes away the row with the focus', () => {
+    /** The missing worktree has the focus, and a refresh no longer finds it: git was told to forget it. */
+    async function pruneFocused(openId?: string) {
+      const wrapper = mountWorktrees({ unfolded: ['inventory'], openId: 'pricing' })
+      const missing = rows(wrapper)[2]!.element
+      missing.focus()
+      await wrapper.vm.$nextTick()
+      expect(missing.tabIndex).toBe(0)
+      const left = withWorktrees.filter(({ id }) => id !== 'old')
+      return { wrapper, prune: () => wrapper.setProps({ rows: rowsOf(left, ['inventory'], openId), selectedId: openId }) }
+    }
+
+    it('goes on from the open repository’s row, which is the Tab stop', async () => {
+      const { wrapper, prune } = await pruneFocused('pricing')
+      await prune()
+      await wrapper.vm.$nextTick()
+      const open = rows(wrapper)[2]!
+      expect(open.attributes('aria-pressed')).toBe('true')
+      expect(document.activeElement).toBe(open.element)
+      expect(wrapper.findAll('[role="grid"] button[tabindex="0"]')[0]!.element).toBe(open.element)
+    })
+
+    it('leaves the focus on what took it as the row went, such as a dialog', async () => {
+      const asked = ref(false)
+      const wrapper = mount(
+        () => [
+          // By its ref, which is set before the list's own `onUpdated` runs.
+          asked.value && h('input', { ref: (input) => (input as HTMLElement | null)?.focus() }),
+          h(RepositoryList, { rows: rowsOf(withWorktrees, asked.value ? [] : ['inventory'], 'pricing'), selectedId: 'pricing' }),
+        ],
+        { attachTo: document.body },
+      )
+      wrapper.findAll<HTMLElement>('[role="grid"] button[aria-pressed]')[2]!.element.focus()
+      await nextTick()
+      asked.value = true
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.get('input').element)
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.get('input').element)
+    })
+
+    it('goes to the first row with no repository open, or with the open one hidden by what is typed', async () => {
+      const { wrapper, prune } = await pruneFocused()
+      await prune()
+      expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+
+      const hidden = await pruneFocused('pricing')
+      await hidden.wrapper.setProps({ rows: foundIn(withWorktrees, 'hotfix'), findText: 'hotfix' })
+      expect(rows(hidden.wrapper)).toHaveLength(2)
+      expect(document.activeElement).toBe(rows(hidden.wrapper)[0]!.element)
+    })
+
+    it('has nowhere to go when no row is left', async () => {
+      const { wrapper } = await pruneFocused('pricing')
+      await wrapper.setProps({ rows: [] })
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('stays on the row of a repository whose last worktree went, with the button that showed them', async () => {
+      const wrapper = mountWorktrees({ openId: 'pricing' })
+      wrapper.get<HTMLElement>(FOLD).element.focus()
+      await wrapper.vm.$nextTick()
+      await wrapper.setProps({ rows: rowsOf(listed, [], 'pricing') })
+      expect(wrapper.find(FOLD).exists()).toBe(false)
+      expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+      expect(rows(wrapper)[0]!.attributes('aria-pressed')).toBe('false')
+    })
   })
 })
 
@@ -213,7 +344,7 @@ describe('RepositoryList with the keyboard', () => {
   /** Mounted in the document, where focus is real. The third repository's folder has gone. */
   function mountInDocument(selectedId = 'inventory') {
     const repositories = listed.map((repo, index) => (index === 2 ? { ...repo, problem: 'Folder not found' } : repo))
-    return mount(RepositoryList, { props: { repositories, selectedId }, attachTo: document.body })
+    return mount(RepositoryList, { props: { rows: rowsOf(repositories), selectedId }, attachTo: document.body })
   }
 
   const removeOf = (wrapper: ReturnType<typeof mountList>, name: string) =>
@@ -295,7 +426,7 @@ describe('RepositoryList with the keyboard', () => {
     const pin = wrapper.get<HTMLElement>('button[aria-label="Pin dotfiles"]').element
     for (const order of [['dotfiles', 'inventory', 'pricing', 'storefront', 'buildtools'], ['buildtools', 'pricing', 'storefront', 'inventory', 'dotfiles']]) {
       pin.focus()
-      await wrapper.setProps({ repositories: order.map((id) => listed.find((repo) => repo.id === id)!) })
+      await wrapper.setProps({ rows: rowsOf(order.map((id) => listed.find((repo) => repo.id === id)!)) })
       expect(document.activeElement).toBe(pin)
       expect(tabStops(wrapper)).toEqual(['row', 'Pin dotfiles', 'Remove dotfiles from the list'])
     }
@@ -303,11 +434,11 @@ describe('RepositoryList with the keyboard', () => {
 
   it('keeps the Tab stop on the row with the focus when another row moves past it', async () => {
     const wrapper = mountInDocument()
-    const inOrder = (...ids: string[]) => ids.map((id) => listed.find((repo) => repo.id === id)!)
-    await wrapper.setProps({ repositories: inOrder('pricing', 'dotfiles'), selectedId: 'dotfiles' })
+    const inOrder = (...ids: string[]) => rowsOf(ids.map((id) => listed.find((repo) => repo.id === id)!))
+    await wrapper.setProps({ rows: inOrder('pricing', 'dotfiles'), selectedId: 'dotfiles' })
     for (const order of [['dotfiles', 'pricing'], ['pricing', 'dotfiles']]) {
       wrapper.get<HTMLElement>('button[aria-label="Pin pricing-api"]').element.focus()
-      await wrapper.setProps({ repositories: inOrder(...order) })
+      await wrapper.setProps({ rows: inOrder(...order) })
       await wrapper.vm.$nextTick()
       expect(focusedLabel()).toBe('Pin pricing-api')
       expect(tabStops(wrapper), order.join()).toEqual(['row', 'Pin pricing-api', 'Remove pricing-api from the list'])
@@ -344,14 +475,15 @@ describe('RepositoryList finding a repository', () => {
   function mountFinding(selectedId = 'inventory', all = listed, { kept, filter = null }: { kept?: string; filter?: RepositoryFilter | null } = {}) {
     // Kept here, as App keeps them: hiding the box changes both before the list is given either.
     const looked = { text: '', on: filter }
-    const found = () => matching(all, looked.text).filter((repo) => repo.id === kept || matchesFilter(repo, looked.on))
+    const found = () =>
+      isFinding(looked.text) || looked.on !== null ? narrowedRows(all, { text: looked.text, filter: looked.on, keptId: kept }) : rowsOf(all, [], selectedId)
     const look = (change: Partial<typeof looked>): void => {
       Object.assign(looked, change)
-      void wrapper.setProps({ findText: looked.text, filter: looked.on, repositories: found() })
+      void wrapper.setProps({ findText: looked.text, filter: looked.on, rows: found() })
     }
     const wrapper = mount(RepositoryList, {
       props: {
-        repositories: found(),
+        rows: found(),
         selectedId,
         pinned: ['inventory'],
         filter,
@@ -431,7 +563,7 @@ describe('RepositoryList finding a repository', () => {
   })
 
   it('shows its box with the text still typed when it is drawn again (after the merge screen), never a hidden box narrowing it', () => {
-    const wrapper = mount(RepositoryList, { props: { repositories: matching(listed, 'front'), selectedId: 'inventory', findText: 'front' } })
+    const wrapper = mount(RepositoryList, { props: { rows: foundIn(listed, 'front'), selectedId: 'inventory', findText: 'front' } })
     expect(wrapper.get<HTMLInputElement>('input[aria-label="Find a repository"]').element.value).toBe('front')
   })
 
@@ -586,7 +718,7 @@ describe('RepositoryList finding a repository', () => {
   const said = (wrapper: Finding) => wrapper.get('[data-testid="find-result"]').text()
 
   it('shows the filters with the box, with no filter on and nothing counted until told', async () => {
-    const wrapper = mount(RepositoryList, { props: { repositories: listed, selectedId: 'inventory' } })
+    const wrapper = mount(RepositoryList, { props: { rows: rowsOf(listed), selectedId: 'inventory' } })
     expect(wrapper.find('[role="group"]').exists()).toBe(false)
     await wrapper.get('button[aria-label="Find or filter repositories"]').trigger('click')
     const filters = wrapper.get('[role="group"]')
@@ -658,6 +790,27 @@ describe('RepositoryList finding a repository', () => {
       expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
       wrapper.unmount()
     }
+  })
+
+  it('opens the worktree that matches with Enter, or goes to it with Down, not its repository above it', async () => {
+    for (const [key, event] of [['Enter', 'select'], ['ArrowDown', 'move']] as const) {
+      const wrapper = mountFinding('pricing', withWorktrees)
+      await find(wrapper, 'hotfix')
+      expect(names(wrapper)).toEqual(['inventory-service', 'hotfix'])
+      await press(wrapper, key)
+      expect(wrapper.emitted(event)).toEqual([['fix']])
+      wrapper.unmount()
+    }
+  })
+
+  it('goes to the open repository when Esc on a row folds that row away', async () => {
+    const wrapper = mountFinding('pricing', withWorktrees)
+    await find(wrapper, 'old-spike')
+    rows(wrapper)[1]!.element.focus()
+    await press(wrapper, 'Escape')
+    expect(names(wrapper)).toHaveLength(5)
+    expect(document.activeElement).toBe(rows(wrapper)[1]!.element)
+    expect(names(wrapper)[1]).toBe('pricing-api')
   })
 
   it('takes away the text, then the filter, then the box, with Esc in the box or on a filter', async () => {

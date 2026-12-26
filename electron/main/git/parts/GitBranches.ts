@@ -4,6 +4,7 @@ import { splitRemoteBranch } from '../../../../src/lib/refs'
 import { branchNameProblem, createdBranchMessage } from '../../../../src/lib/newBranch'
 import type { OverwrittenFiles } from '../../../../src/lib/overwrite'
 import { keptStashResult, withStashedChanges } from '../../../../src/lib/stash'
+import { checkoutHeldRefusal } from '../../../../src/lib/worktrees'
 import type { BranchStart, BranchLists, Branches, CheckoutOptions, CheckoutResult, CheckoutTarget, CreateBranchRequest, DeleteBranchRequest, DeletePreview, ListedBranch, OperationResult } from '../../../../src/types/git'
 import { type DeleteContext, deleteBranch, previewDelete } from '../deleteBranch'
 import { type BranchToFetch, isFetchedInto, whileFetching } from '../fetchRefspecs'
@@ -12,14 +13,14 @@ import { withChangesStashed } from '../stash'
 import { readWorkingTree } from '../workingTree'
 import { REMOTE_BRANCH_PREFIX, checkoutRefusal, localBranchRef, overwrittenFiles } from '../parse'
 import { GitError, gitMessage } from '../host/runGit'
-import { branchesAt, checkedOutBranch, git, hasBranchNamed, hasCommits, remotesOf } from '../refs'
+import { branchesAt, branchesWithHolders, checkedOutBranch, git, hasBranchNamed, hasCommits, remotesOf } from '../refs'
 import { checkedHash, explainRefusal, whenGitFails } from '../checks'
 import { type GitFolder } from '../host/GitHost'
 
 /** The Branches part on real git: listing, checking out, creating and deleting branches. */
 export class GitBranches {
   async getBranches(folder: GitFolder): Promise<Branches> {
-    const [lists, remotes] = await Promise.all([branchesAt(folder), remotesOf(folder)])
+    const [lists, remotes] = await Promise.all([branchesWithHolders(folder), remotesOf(folder)])
     return { ...lists, remotes }
   }
 
@@ -30,7 +31,7 @@ export class GitBranches {
    * unless `options.stash` says to stash them first (`carry` pops them back; `keep` leaves them stashed).
    */
   async checkout(folder: GitFolder, target: CheckoutTarget, options: CheckoutOptions = {}): Promise<CheckoutResult> {
-    const plan = await switchPlan(folder, await branchesAt(folder), target)
+    const plan = await switchPlan(folder, await branchesWithHolders(folder), target)
     if (!options.leaveCommits) {
       const commitsLeft = await commitsOnlyOnDetachedHead(folder)
       if (commitsLeft > 0) return { kind: 'confirm', commitsLeft }
@@ -90,7 +91,7 @@ export class GitBranches {
 
   private async deleteContext(folder: GitFolder): Promise<DeleteContext> {
     const [branches, currentBranch, headHasCommits] = await Promise.all([
-      branchesAt(folder),
+      branchesWithHolders(folder),
       checkedOutBranch(folder),
       hasCommits(folder),
     ])
@@ -115,7 +116,9 @@ async function switchPlan(folder: GitFolder, branches: BranchLists, target: Chec
 }
 
 function localSwitchPlan(branches: BranchLists, name: string): SwitchPlan {
-  if (!hasBranchNamed(branches.local, name)) throw new GitError(`Unknown branch: ${name}`)
+  const listed = branches.local.find((branch) => branch.name === name)
+  if (!listed) throw new GitError(`Unknown branch: ${name}`)
+  if (listed.checkedOutIn !== undefined) throw new GitError(checkoutHeldRefusal(name, listed.checkedOutIn))
   // --no-guess: never create a branch from a remote one of the same name; only a remote target does that.
   return { args: ['--no-guess', name], branch: name, ref: localBranchRef(name) }
 }

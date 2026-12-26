@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BranchSync, Repository } from '@/types/git'
+import { FOLDER_NOT_FOUND, missingWorktreeHint } from '../worktrees'
 import {
   type ListRecord,
   NO_LIST_RECORD,
@@ -17,7 +18,7 @@ import {
 } from '../repositoryList'
 
 function repository(id: string, more: Partial<Repository> = {}): Repository {
-  return { id, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
+  return { id, worktreeOf: null, name: id, path: `C:\\dev\\${id}`, currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
 }
 
 describe('parseListRecord', () => {
@@ -85,6 +86,35 @@ describe('arrange', () => {
     expect(ids(arrange(list, { order: 'name', pinned: ['1', 'gone', '2'] }))).toEqual(['2', '1', '3', '4'])
     expect(ids(arrange(committed, { order: 'commit', pinned: ['none', 'old'] }))).toEqual(['old', 'none', 'new', 'same', 'also-none'])
   })
+
+  describe('with worktrees', () => {
+    const worktree = (id: string, worktreeOf: string, more: Partial<Repository> = {}) => repository(id, { worktreeOf, ...more })
+    // As a source never lists them: the order has to come from here.
+    const mixed = [
+      worktree('web-b', 'web', { latestCommit: '2026-03-04T10:00:00Z' }),
+      repository('web', { latestCommit: '2026-03-02T10:00:00Z' }),
+      worktree('web-a', 'web'),
+      repository('api', { latestCommit: '2026-03-01T10:00:00Z' }),
+      worktree('api-10', 'api'),
+      worktree('api-9', 'api'),
+    ]
+
+    it('puts them after their repository, by name whichever order the list has', () => {
+      expect(ids(arrange(mixed, NO_LIST_RECORD))).toEqual(['api', 'api-9', 'api-10', 'web', 'web-a', 'web-b'])
+      expect(ids(arrange(mixed, { order: 'commit', pinned: [] }))).toEqual(['web', 'web-a', 'web-b', 'api', 'api-9', 'api-10'])
+    })
+
+    it('takes them along when their repository is pinned, and lifts none for a pin of its own', () => {
+      expect(ids(arrange(mixed, { order: 'name', pinned: ['web', 'api-10'] }))).toEqual(['web', 'web-a', 'web-b', 'api', 'api-9', 'api-10'])
+    })
+
+    it('leaves one whose repository isn’t listed by itself, where its name goes, pinned or not', () => {
+      const alone = [...mixed, worktree('lost', 'gone')]
+      const expected = ['api', 'api-9', 'api-10', 'lost', 'web', 'web-a', 'web-b']
+      expect(ids(arrange(alone, NO_LIST_RECORD))).toEqual(expected)
+      expect(ids(arrange(alone, { order: 'name', pinned: ['lost'] }))).toEqual(expected)
+    })
+  })
 })
 
 describe('matching', () => {
@@ -111,6 +141,23 @@ describe('matching', () => {
   it('finds by a display name its folder doesn’t have', () => {
     expect(matching([repository('a', { name: 'Shop', path: 'C:\\dev\\a' })], 'shop dev')).toHaveLength(1)
   })
+
+  describe('with worktrees', () => {
+    const app = inFolder('app', 'C:\\git\\app')
+    const inApp = (name: string) => repository(name, { worktreeOf: 'app', path: `C:\\git\\app\\.claude\\worktrees\\${name}` })
+    const all = [app, inApp('git-fix'), inApp('sync'), inFolder('git-tools', 'C:\\work\\git-tools'), inFolder('notes', 'C:\\git\\notes')]
+    const names = (text: string) => matching(all, text).map((repo) => repo.name)
+
+    it('finds one by its name alone, never its folder, which is often its repository’s', () => {
+      expect(names('sync')).toEqual(['sync'])
+      expect(names('app')).toEqual(['app'])
+      expect(names('claude')).toEqual([])
+    })
+
+    it('puts repositories found by name first, then those with a worktree found so, then those only the folder finds', () => {
+      expect(names('git')).toEqual(['git-tools', 'app', 'git-fix', 'notes'])
+    })
+  })
 })
 
 describe('a repository in words', () => {
@@ -135,7 +182,7 @@ describe('a repository in words', () => {
   it('names a failed fetch before the counts, and what is happening to it in their place while it is fetched', () => {
     const notFetched = { ...changed, sync: AHEAD_AND_BEHIND, fetchProblem: 'no such host' }
     expect(repositoryRowName(notFetched)).toBe('web on develop, couldn’t be fetched, 2 ahead, 1 behind, 7 changed')
-    expect(repositoryRowName(notFetched, 'waiting')).toBe('web on develop, waiting, 7 changed')
+    expect(repositoryRowName(notFetched, { fetching: 'waiting' })).toBe('web on develop, waiting, 7 changed')
     expect(repositoryDetails(notFetched)).toContain('\nCouldn’t be fetched: no such host\n')
   })
 
@@ -163,6 +210,23 @@ describe('a repository in words', () => {
     expect(repositoryDetails(repository('api', { sync: LEVEL }))).toBe('C:\\dev\\api\nOn main\nNot fetched since it was cloned or added')
     const alone = repository('api', { sync: { tracking: { kind: 'no-remote' }, ahead: 0, behind: 0 } })
     expect(repositoryDetails(alone)).toBe('C:\\dev\\api\nOn main\nThis repository has no remote')
+  })
+
+  it('says whose worktree a row is, or how many it has, last', () => {
+    const hotfix = repository('hotfix', { worktreeOf: 'app', changedFileCount: 2 })
+    expect(repositoryRowName(hotfix, { repositoryName: 'GitManager' })).toBe('hotfix on main, 2 changed, worktree of GitManager')
+    expect(repositoryRowName(changed, { worktreeCount: 16 })).toBe('web on develop, 7 changed, 16 worktrees')
+    expect(repositoryRowName(changed, { worktreeCount: 1, fetching: 'waiting' })).toBe('web on develop, waiting, 7 changed, 1 worktree')
+    expect(repositoryRowName(changed, { worktreeCount: 0 })).toBe('web on develop, 7 changed')
+  })
+
+  it('describes a worktree by its repository too, and says how to clear one whose folder has gone', () => {
+    const hotfix = repository('hotfix', { worktreeOf: 'app' })
+    const lines = (repo: Repository) => repositoryDetails(repo, { repositoryName: 'GitManager' }).split('\n')
+    expect(lines(hotfix).slice(0, 3)).toEqual(['C:\\dev\\hotfix', 'Worktree of GitManager', 'On main'])
+    expect(lines({ ...hotfix, problem: FOLDER_NOT_FOUND })).toEqual(['C:\\dev\\hotfix', 'Worktree of GitManager', FOLDER_NOT_FOUND, missingWorktreeHint])
+    expect(lines({ ...hotfix, problem: 'git status failed' })).not.toContain(missingWorktreeHint)
+    expect(missingWorktreeHint).toBe('If it isn’t coming back, run “git worktree prune” in its repository to clear it.')
   })
 
   it('says what was done with a repository, and where it is', () => {

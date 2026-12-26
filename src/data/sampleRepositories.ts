@@ -1,6 +1,6 @@
 import type { ConflictFile, TrackedBranch } from '@/types/git'
-import type { SampleCommit, SampleFileChange, SampleRepository } from './sampleTypes'
-import { CART_DRAWER_ON_REDESIGN, storefrontWorkingTree } from './sampleWorkingTree'
+import type { SampleCommit, SampleFileChange, SampleRepository, SampleWorktree } from './sampleTypes'
+import { CART_DRAWER_ON_REDESIGN, buildToolsReleaseWorkingTree, storefrontWorkingTree } from './sampleWorkingTree'
 import {
   checkoutServiceDiff,
   ciCacheDiff,
@@ -436,6 +436,32 @@ const GENERATED_CLIENT_FILES: SampleFileChange[] = [
   ),
 ]
 
+/** One with nothing uncommitted, one whose folder has gone, and one with a change. */
+const buildToolsWorktrees: SampleWorktree[] = [
+  {
+    id: 'buildtools-gradle',
+    name: 'build-tools-gradle',
+    path: 'C:\\dev\\build-tools-gradle',
+    currentBranch: 'spike/gradle-9',
+    workingTree: [],
+  },
+  {
+    id: 'buildtools-old',
+    name: 'build-tools-old',
+    path: 'C:\\dev\\build-tools-old',
+    currentBranch: 'spike/bazel',
+    workingTree: [],
+    missing: true,
+  },
+  {
+    id: 'buildtools-release',
+    name: 'build-tools-release',
+    path: 'C:\\dev\\build-tools-release',
+    currentBranch: 'release/2.6',
+    workingTree: buildToolsReleaseWorkingTree,
+  },
+]
+
 const buildTools: SampleRepository = {
   id: 'buildtools',
   name: 'build-tools',
@@ -443,7 +469,13 @@ const buildTools: SampleRepository = {
   currentBranch: 'main',
   workingTree: [],
   lastFetch: minutesAgo(12),
-  localBranches: [{ name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: origin('main') }],
+  worktrees: buildToolsWorktrees,
+  localBranches: [
+    { name: 'main', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: origin('main') },
+    { name: 'release/2.6', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: null },
+    { name: 'spike/bazel', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: null },
+    { name: 'spike/gradle-9', ahead: 0, behind: 0, tipHash: '4c6b9e2', upstream: null },
+  ],
   remoteBranches: [{ name: 'origin/main', tipHash: '4c6b9e2', isDefault: true }],
   commits: linearHistory([
     {
@@ -451,7 +483,7 @@ const buildTools: SampleRepository = {
       message: 'Cache Maven dependencies in CI',
       author: 'M. Okafor',
       date: daysAgo(6, '11:02'),
-      refs: ['main', 'origin/main'],
+      refs: ['main', 'release/2.6', 'spike/bazel', 'spike/gradle-9', 'origin/main'],
       files: [{ path: '.github/workflows/build.yml', status: 'M', hunks: ciCacheDiff }],
     },
     {

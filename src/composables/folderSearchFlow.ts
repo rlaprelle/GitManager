@@ -25,7 +25,7 @@ export interface FolderSearchHost {
    * a refresh already going. Does nothing while another operation runs.
    */
   runAdding(work: (refreshed: Promise<void>) => Promise<void>): Promise<void>
-  /** Puts added repositories on the list, and opens the first when none is open. */
+  /** Puts added repositories, with their worktrees, on the list, and opens the first when none is open. */
   listAdded(added: Repository[]): Promise<void>
 }
 
@@ -106,7 +106,7 @@ export function useFolderSearchFlow({ source, report, runAdding, listAdded }: Fo
         const added = await source.addFoundRepositories(wanted)
         folderSearch.value = null
         await listAdded(added)
-        report.info(repositoriesAddedMessage(added.length))
+        report.info(repositoriesAddedMessage(added.filter((repo) => repo.worktreeOf === null).length))
       } catch (error) {
         search.error = errorMessage(error)
         report.failure(`Failed: ${search.error}`, { alreadyShown: true })

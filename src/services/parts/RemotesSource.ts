@@ -13,6 +13,7 @@ export interface RemotesSource {
    * ended. First whatever needs no sign-in, with no window; then the user is asked for the rest, one window at a time.
    * One that fails doesn't stop the others, and has a `fetchProblem` until it is next fetched. Meanwhile the repository
    * being fetched refuses everything else that uses the network, and one where that is under way waits its turn.
+   * A repository and its worktrees are fetched once, as one, and are refused and waited for as one.
    */
   fetchAll(onStep: (step: FetchAllStep) => void): Promise<FetchAllResult>
   /** Stops `fetchAll`, keeping what was fetched, and resolves once nothing of it runs any more; nothing when none does. */

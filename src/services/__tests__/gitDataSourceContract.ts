@@ -14,6 +14,7 @@ import {
 import { ALREADY_FETCHING_ALL } from '@/lib/fetchAll'
 import { BEING_FETCHED, divergedPushRefusal } from '@/lib/remoteButtons'
 import { syncOf } from '@/lib/tracking'
+import { FOLDER_NOT_FOUND, WORKTREE_STAYS_LISTED, checkoutHeldRefusal, deleteHeldRefusal } from '@/lib/worktrees'
 import { changesInsideSubmodule, halfIn, nothingToStage, nothingToUnstage, stagedStateOf } from '@/lib/staging'
 import { changeRuns, noRunsIn, notARun, runChanged, runCount, runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
 import { NO_PATHS } from '@/lib/staging'
@@ -99,10 +100,26 @@ export interface CloneSubject {
 /**
  * A source for the rules of adding a folder of repositories: a fresh one per call, whose addRepository picks a folder
  * in no repository. Under it are a repository the source lists, at least two it doesn't (one of them not directly in
- * the folder), and a worktree it doesn't list of a repository it finds.
+ * the folder), and a worktree of one it doesn't list, found right after it.
  */
 export interface FolderSearchSubject {
   source: GitDataSource
+}
+
+/**
+ * A repository with worktrees, for the rules about them: a fresh one per call. It has a branch checked out, a changed
+ * file it could stash, and at least these two worktrees.
+ */
+export interface WorktreesSubject {
+  source: GitDataSource
+  repoId: string
+  /** A worktree that can be read, and the branch it has checked out, which can be deleted once nothing holds it. */
+  worktree: { name: string; branch: string }
+  /** One whose folder has gone, and the branch it still holds. */
+  missing: { name: string; branch: string }
+  /** Adds a worktree, on a new branch, or removes one, as `git worktree` in a terminal would. */
+  addOutside(name: string): Promise<void>
+  removeOutside(name: string): Promise<void>
 }
 
 /** A repository for the merge rules: a fresh one per call, with a branch checked out. */
@@ -192,6 +209,8 @@ export interface FetchAllSubject {
   source: GitDataSource
   /** Can be fetched, and has a branch checked out. */
   working: string
+  /** A worktree of `working` that can be read, by its name. */
+  worktree: string
   /** A remote branch of `working` ('origin/…'). */
   remoteBranch: string
   /** Can't be fetched, though no sign-in would help; `mend` makes it possible again. */
@@ -207,6 +226,7 @@ export interface ContractSubjects {
   checkout: () => Promise<CheckoutSubject>
   clone: () => Promise<CloneSubject>
   folderSearch: () => Promise<FolderSearchSubject>
+  worktrees: () => Promise<WorktreesSubject>
   fetchAll: () => Promise<FetchAllSubject>
   merge: () => Promise<MergeSubject>
   staging: (options: StagingOptions) => Promise<StagingSubject>
@@ -1071,8 +1091,9 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
   describe(`${name} follows the GitDataSource contract for adding a folder of repositories`, () => {
     const listedPaths = async (source: GitDataSource) => (await source.listRepositories()).map((repo) => repo.path)
 
-    /** Has a folder picked and searched to the end. */
+    /** Has a folder picked and searched to the end, with the list read before, as the app has by then. */
     async function searched(source: GitDataSource) {
+      await source.listRepositories()
       const { folderToSearch } = await source.addRepository()
       const found: FoundRepository[] = []
       const result = await source.findRepositories((some) => found.push(...some))
@@ -1082,7 +1103,7 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
     it('adds nothing for a folder in no repository, and answers the folder to search', async () => {
       const { source } = await createSubject()
       const before = await listedPaths(source)
-      expect(await source.addRepository()).toEqual({ repository: null, message: '', folderToSearch: expect.any(String) })
+      expect(await source.addRepository()).toEqual({ repository: null, listed: [], message: '', folderToSearch: expect.any(String) })
       expect(await listedPaths(source)).toEqual(before)
     })
 
@@ -1099,8 +1120,8 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
       expect(found.some((repo) => repo.listed)).toBe(true)
       expect(found.some((repo) => repo.inside !== '')).toBe(true)
       const worktrees = found.filter((repo) => repo.worktreeOf !== null)
-      expect(worktrees).toHaveLength(1)
-      expect(found.map((repo) => repo.name)).toContain(worktrees[0]!.worktreeOf)
+      expect(worktrees.some((repo) => !repo.listed)).toBe(true)
+      for (const { name: worktree, worktreeOf } of worktrees) expect(found.map((repo) => repo.name), worktree).toContain(worktreeOf)
       expect(new Set(found.map((repo) => repo.id)).size).toBe(found.length)
     })
 
@@ -1119,13 +1140,25 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
     it('finds what it added as listed the next time, and adding it again lists it once', async () => {
       const { source } = await createSubject()
       const { unlisted } = await searched(source)
-      const [first] = await source.addFoundRepositories([unlisted[0]!.id])
+      const added = await source.addFoundRepositories([unlisted[0]!.id])
       const { found } = await searched(source)
-      const again = found.find((repo) => repo.path === first!.path)!
+      const again = found.find((repo) => repo.path === added[0]!.path)!
       expect(again.listed).toBe(true)
       const listed = await listedPaths(source)
-      expect(await source.addFoundRepositories([again.id])).toEqual([first])
+      expect(await source.addFoundRepositories([again.id])).toEqual(added)
       expect(await listedPaths(source)).toEqual(listed)
+    })
+
+    it('adds the repository of a worktree found, and answers both once, however many of them are asked for', async () => {
+      const { source } = await createSubject()
+      const { unlisted } = await searched(source)
+      const before = await listedPaths(source)
+      const worktree = unlisted.find((repo) => repo.worktreeOf !== null)!
+      const main = unlisted.find((repo) => repo.name === worktree.worktreeOf)!
+      const added = await source.addFoundRepositories([worktree.id, main.id])
+      expect(added.map(({ path }) => path)).toEqual([main.path, worktree.path])
+      expect(added.map(({ worktreeOf }) => worktreeOf)).toEqual([null, added[0]!.id])
+      expect(await listedPaths(source)).toEqual([...before, main.path, worktree.path])
     })
 
     it('refuses an id the latest search didn’t give, and adds none of the others', async () => {
@@ -1156,6 +1189,123 @@ function describeFindingRepositoriesRules(name: string, createSubject: () => Pro
     it('does nothing when asked to stop with no search running', async () => {
       const { source } = await createSubject()
       await expect(source.stopFinding()).resolves.toBeUndefined()
+    })
+  })
+}
+
+function describeWorktreesRules(name: string, createSubject: () => Promise<WorktreesSubject>): void {
+  describe(`${name} follows the GitDataSource contract for worktrees`, () => {
+    const rowNamed = async ({ source }: WorktreesSubject, wanted: string) =>
+      (await source.listRepositories()).find((repo) => repo.name === wanted)
+    const local = (branch: string) => ({ kind: 'local', name: branch }) as const
+    const localNames = async ({ source }: WorktreesSubject, id: string) => (await source.getBranches(id)).local.map((branch) => branch.name)
+
+    it('lists them right after their repository, each by its own name and branch', async () => {
+      const subject = await createSubject()
+      const { source, repoId, worktree } = subject
+      const rows = await source.listRepositories()
+      const at = rows.findIndex((repo) => repo.id === repoId)
+      const ofRepository = rows.filter((repo) => repo.worktreeOf === repoId)
+      expect(rows[at]!.worktreeOf).toBeNull()
+      expect(rows.slice(at + 1, at + 1 + ofRepository.length)).toEqual(ofRepository)
+      expect(ofRepository.map((repo) => repo.name)).toEqual(expect.arrayContaining([worktree.name, subject.missing.name]))
+      expect(await rowNamed(subject, worktree.name)).toMatchObject({ worktreeOf: repoId, currentBranch: worktree.branch, problem: null })
+    })
+
+    it('gives them the same ids each time', async () => {
+      const { source } = await createSubject()
+      const ids = async () => (await source.listRepositories()).map((repo) => repo.id)
+      expect(await ids()).toEqual(await ids())
+    })
+
+    it('says when a worktree’s folder has gone, and refuses what is asked of it', async () => {
+      const subject = await createSubject()
+      const { source, repoId } = subject
+      const missing = (await rowNamed(subject, subject.missing.name))!
+      expect(missing).toMatchObject({ worktreeOf: repoId, problem: FOLDER_NOT_FOUND, currentBranch: null, changedFileCount: 0, stashCount: 0, sync: null })
+      const refusal = `${FOLDER_NOT_FOUND}: ${missing.path}`
+      await expect(source.getBranches(missing.id)).rejects.toThrow(refusal)
+      await expect(source.getWorkingTreeFiles(missing.id)).rejects.toThrow(refusal)
+      await expect(source.checkout(missing.id, { local: subject.missing.branch })).rejects.toThrow(refusal)
+    })
+
+    it('follows one added or removed outside the app at the next listing', async () => {
+      const subject = await createSubject()
+      const { source, repoId } = subject
+      expect(await rowNamed(subject, 'added-outside')).toBeUndefined()
+      await subject.addOutside('added-outside')
+      const added = (await rowNamed(subject, 'added-outside'))!
+      expect(added).toMatchObject({ worktreeOf: repoId, problem: null })
+      expect(await localNames(subject, added.id)).toContain(added.currentBranch)
+      await subject.removeOutside('added-outside')
+      expect(await rowNamed(subject, 'added-outside')).toBeUndefined()
+      await expect(source.getBranches(added.id)).rejects.toThrow('Unknown repository')
+    })
+
+    it('says which other folder has a branch checked out, and refuses to check it out or delete it', async () => {
+      const subject = await createSubject()
+      const { source, repoId, worktree, missing } = subject
+      const { local: before } = await source.getBranches(repoId)
+      const own = (await source.listRepositories()).find((repo) => repo.id === repoId)!
+      for (const { name: folder, branch } of [worktree, missing]) {
+        const { path } = (await rowNamed(subject, folder))!
+        const held = before.find((candidate) => candidate.name === branch)!
+        expect(held.checkedOutIn, branch).toBe(path)
+        await expect(source.checkout(repoId, { local: branch })).rejects.toThrow(checkoutHeldRefusal(branch, path))
+        await expect(source.checkout(repoId, { local: branch }, { stash: 'carry' })).rejects.toThrow(checkoutHeldRefusal(branch, path))
+        await expect(source.previewDelete(repoId, local(branch))).rejects.toThrow(deleteHeldRefusal(branch, path))
+        await expect(source.deleteBranch(repoId, { branch: local(branch), tipHash: held.tipHash })).rejects.toThrow(deleteHeldRefusal(branch, path))
+      }
+      expect((await source.getBranches(repoId)).local).toEqual(before)
+      expect(await source.getStashes(repoId)).toEqual([])
+      // Only another folder's hold is said: not the repository's own of its branch, but that one in the worktree.
+      expect(before.find((branch) => branch.name === own.currentBranch)).not.toHaveProperty('checkedOutIn')
+      const fromWorktree = (await source.getBranches((await rowNamed(subject, worktree.name))!.id)).local
+      expect(fromWorktree.find((branch) => branch.name === own.currentBranch)!.checkedOutIn).toBe(own.path)
+      expect(fromWorktree.find((branch) => branch.name === worktree.branch)).not.toHaveProperty('checkedOutIn')
+    })
+
+    it('lets go of a branch once its worktree has checked out another', async () => {
+      const subject = await createSubject()
+      const { source, repoId, worktree } = subject
+      const { id } = (await rowNamed(subject, worktree.name))!
+      await source.createBranch(id, { name: 'moved-on', start: local(worktree.branch), checkout: true })
+      expect(await rowNamed(subject, worktree.name)).toMatchObject({ currentBranch: 'moved-on' })
+      const { branch, tipHash } = await source.previewDelete(repoId, local(worktree.branch))
+      await source.deleteBranch(repoId, { branch, tipHash })
+      expect(await localNames(subject, id)).not.toContain(worktree.branch)
+    })
+
+    it('shares stashes and branches between a repository and its worktrees, but not uncommitted changes', async () => {
+      const subject = await createSubject()
+      const { source, repoId, worktree } = subject
+      const { id } = (await rowNamed(subject, worktree.name))!
+      const changesBefore = await source.getWorkingTreeFiles(id)
+      expect(await source.getStashes(id)).toEqual([])
+      await source.createStash(repoId, { message: 'From the repository', includeUntracked: true })
+      expect(await source.getStashes(id)).toEqual(await source.getStashes(repoId))
+      expect(await source.getStashes(id)).toMatchObject([{ message: 'From the repository' }])
+      expect(await source.getWorkingTreeFiles(repoId)).toEqual([])
+      expect(await source.getWorkingTreeFiles(id)).toEqual(changesBefore)
+
+      await source.createBranch(id, { name: 'from-worktree', start: local(worktree.branch), checkout: false })
+      await source.createBranch(repoId, { name: 'from-repository', start: local(worktree.branch), checkout: false })
+      expect(await localNames(subject, repoId)).toContain('from-worktree')
+      expect(await localNames(subject, id)).toContain('from-repository')
+    })
+
+    it('takes them off the list with their repository, never one by itself', async () => {
+      const subject = await createSubject()
+      const { source, repoId } = subject
+      const before = await source.listRepositories()
+      const worktrees = before.filter((repo) => repo.worktreeOf === repoId)
+      expect(worktrees.length).toBeGreaterThan(0)
+      for (const { id } of worktrees) await expect(source.removeRepository(id)).rejects.toThrow(WORKTREE_STAYS_LISTED)
+      expect(await source.listRepositories()).toEqual(before)
+
+      await source.removeRepository(repoId)
+      expect(await source.listRepositories()).toEqual(before.filter((repo) => repo.id !== repoId && repo.worktreeOf !== repoId))
+      for (const { id } of worktrees) await expect(source.getBranches(id)).rejects.toThrow('Unknown repository')
     })
   })
 }
@@ -1654,6 +1804,32 @@ function describeFetchingAllRules(name: string, createSubject: () => Promise<Fet
       expect((await repositoryOf(subject, withoutRemote)).fetchProblem).toBeNull()
     })
 
+    it('fetches a repository once whatever worktrees it has, holding them back meanwhile, and then reads their rows again', async () => {
+      const subject = await createSubject()
+      const { source, working } = subject
+      const before = await source.listRepositories()
+      const worktree = before.find((repo) => repo.name === subject.worktree)!
+      expect(worktree).toMatchObject({ worktreeOf: working, problem: null })
+      const started = Date.now() - 2000
+      const { steps, result } = await whileWorkingIsFetched(subject, async () => {
+        await expect(source.fetch(worktree.id)).rejects.toThrow(BEING_FETCHED)
+      })
+
+      const repositories = new Set(before.filter(({ worktreeOf }) => worktreeOf === null).map(({ id }) => id))
+      const told = steps.flatMap((step) => (step.kind === 'ended' ? [] : [step]))
+      expect(told.every(({ repoId }) => repositories.has(repoId))).toBe(true)
+      expect(told.filter(({ kind, repoId }) => kind === 'fetching' && repoId === working)).toHaveLength(1)
+      expect(result.total).toBe(new Set(told.map(({ repoId }) => repoId)).size)
+      expect(result.ended.every(({ id }) => repositories.has(id))).toBe(true)
+
+      const ended = steps.flatMap((step) => (step.kind === 'ended' ? [step] : []))
+      const { repository, worktrees } = ended.find((step) => step.repository.id === working)!
+      expect(Date.parse(repository.lastFetch!)).toBeGreaterThanOrEqual(started)
+      expect(worktrees.map(({ id, lastFetch }) => [id, lastFetch])).toEqual([[worktree.id, repository.lastFetch]])
+      expect(worktrees).toEqual((await source.listRepositories()).filter(({ worktreeOf }) => worktreeOf === working))
+      expect(result.worktrees).toEqual(ended.flatMap((step) => step.worktrees))
+    })
+
     it('forgets why one couldn’t be fetched once it has been, by itself or with the others', async () => {
       const subject = await createSubject()
       await subject.source.fetchAll(() => {})
@@ -1709,7 +1885,7 @@ function describeFetchingAllRules(name: string, createSubject: () => Promise<Fet
       const steps: FetchAllStep[] = []
       const run = subject.source.fetchAll((step) => steps.push(step))
       await subject.source.cancelFetchAll()
-      expect(await run).toEqual({ cancelled: true, total: 0, ended: [], partlyFetched: [] })
+      expect(await run).toEqual({ cancelled: true, total: 0, ended: [], worktrees: [], partlyFetched: [] })
       expect(steps).toEqual([])
       expect((await repositoryOf(subject, subject.working)).lastFetch).toBe(lastFetch)
     })
@@ -2159,12 +2335,17 @@ function describeReadingCompareRules(name: string, createSubject: () => Promise<
   })
 }
 
-/** Runs `check` on every repository the subject lists. */
+/** Runs `check` on every repository the subject lists: all can be read but a worktree whose folder has gone. */
 async function eachRepository(createSubject: () => Promise<ContractSubject>, check: (source: GitDataSource, repo: Repository) => Promise<void>) {
   const { source } = await createSubject()
   const repositories = await source.listRepositories()
-  expect(repositories.length).toBeGreaterThan(0)
-  for (const repo of repositories) await check(source, repo)
+  const isGone = ({ worktreeOf, problem }: Repository) => worktreeOf !== null && problem === FOLDER_NOT_FOUND
+  const readable = repositories.filter((repo) => !isGone(repo))
+  expect(readable.length).toBeGreaterThan(0)
+  for (const repo of readable) {
+    expect(repo.problem, repo.name).toBeNull()
+    await check(source, repo)
+  }
 }
 
 /** Runs `check` on the first commits of every repository's history. */
@@ -2186,6 +2367,7 @@ export const CONTRACT_GROUPS = {
   merging: (name: string, subjects: ContractSubjects) => describeMergingRules(name, subjects.merge),
   clone: (name: string, subjects: ContractSubjects) => describeCloneRules(name, subjects.clone),
   findingRepositories: (name: string, subjects: ContractSubjects) => describeFindingRepositoriesRules(name, subjects.folderSearch),
+  worktrees: (name: string, subjects: ContractSubjects) => describeWorktreesRules(name, subjects.worktrees),
   checkout: (name: string, subjects: ContractSubjects) => describeCheckoutRules(name, subjects.checkout),
   creatingBranch: (name: string, subjects: ContractSubjects) => describeCreatingBranchRules(name, subjects.checkout),
   deletingBranch: (name: string, subjects: ContractSubjects) => describeDeletingBranchRules(name, subjects.checkout),
@@ -2211,7 +2393,7 @@ export type ContractGroup = keyof typeof CONTRACT_GROUPS
  * pull, merge), all of which reach the same stashing: it is listed with Branches, whose checkout it was written for.
  */
 export const CONTRACT_PARTS = {
-  library: ['readingLibrary', 'clone', 'findingRepositories'],
+  library: ['readingLibrary', 'clone', 'findingRepositories', 'worktrees'],
   history: ['readingHistory'],
   branches: ['readingBranches', 'checkout', 'creatingBranch', 'deletingBranch', 'changesInTheWay'],
   workingTree: ['readingWorkingTree', 'staging', 'discarding'],

@@ -383,14 +383,20 @@ describe('IpcGitDataSource', () => {
 
   it('tells of a repository whose last step didn’t arrive before the answer', async () => {
     const { bridge, stepListeners } = recordingBridge()
-    const [first, second] = await new MockGitDataSource(undefined, 0).listRepositories()
+    const listed = await new MockGitDataSource(undefined, 0).listRepositories()
+    const [first, second] = ['inventory', 'buildtools'].map((id) => listed.find((repo) => repo.id === id)!)
+    const worktrees = listed.filter(({ worktreeOf }) => worktreeOf === 'buildtools')
+    expect(worktrees).not.toHaveLength(0)
     bridge.fetchAll = async () => {
-      stepListeners.forEach((listener) => listener({ kind: 'ended', repository: first! }))
-      return { cancelled: false, total: 2, ended: [first!, second!], partlyFetched: [] }
+      stepListeners.forEach((listener) => listener({ kind: 'ended', repository: first!, worktrees: [] }))
+      return { cancelled: false, total: 2, ended: [first!, second!], worktrees, partlyFetched: [] }
     }
     const steps: FetchAllStep[] = []
     await new IpcGitDataSource(bridge).fetchAll((step) => steps.push(step))
-    expect(steps).toEqual([first, second].map((repository) => ({ kind: 'ended', repository })))
+    expect(steps).toEqual([
+      { kind: 'ended', repository: first, worktrees: [] },
+      { kind: 'ended', repository: second, worktrees },
+    ])
   })
 
   it('hands what a search finds to its caller, stops listening when the search ends, and adds by plain ids', async () => {

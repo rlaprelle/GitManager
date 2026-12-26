@@ -7,32 +7,32 @@ const ended = (problems: Record<string, string | null>) =>
 
 describe('fetchAllOutcome', () => {
   it('is only commentary when everything was fetched', () => {
-    expect(fetchAllOutcome({ cancelled: false, total: 2, ended: ended({ a: null, b: null }), partlyFetched: [] })).toEqual({ level: 'info', text: 'Fetched 2 repositories' })
-    expect(fetchAllOutcome({ cancelled: false, total: 0, ended: [], partlyFetched: [] })).toEqual({ level: 'info', text: 'No repository here has a remote to fetch from' })
+    expect(fetchAllOutcome({ cancelled: false, total: 2, ended: ended({ a: null, b: null }), worktrees: [], partlyFetched: [] })).toEqual({ level: 'info', text: 'Fetched 2 repositories' })
+    expect(fetchAllOutcome({ cancelled: false, total: 0, ended: [], worktrees: [], partlyFetched: [] })).toEqual({ level: 'info', text: 'No repository here has a remote to fetch from' })
   })
 
   it('names what wasn’t fetched and why, those with one reason together, and counts the others', () => {
     const problems = { api: 'no such host', web: 'not signed in to example.com', fine: null, docs: 'not signed in to example.com', tools: 'not signed in to example.com' }
-    expect(fetchAllOutcome({ cancelled: false, total: 5, ended: ended(problems), partlyFetched: [] })).toEqual({
+    expect(fetchAllOutcome({ cancelled: false, total: 5, ended: ended(problems), worktrees: [], partlyFetched: [] })).toEqual({
       level: 'failure',
       text: 'Couldn’t fetch api: no such host. Couldn’t fetch web, docs and tools: not signed in to example.com. The other one was fetched.',
     })
-    expect(fetchAllOutcome({ cancelled: false, total: 3, ended: ended({ a: 'gone', b: null, c: null }), partlyFetched: [] }).text).toBe(
+    expect(fetchAllOutcome({ cancelled: false, total: 3, ended: ended({ a: 'gone', b: null, c: null }), worktrees: [], partlyFetched: [] }).text).toBe(
       'Couldn’t fetch a: gone. The other 2 were fetched.',
     )
-    expect(fetchAllOutcome({ cancelled: false, total: 2, ended: ended({ a: 'gone', b: 'gone' }), partlyFetched: [] }).text).toBe('Couldn’t fetch a and b: gone.')
+    expect(fetchAllOutcome({ cancelled: false, total: 2, ended: ended({ a: 'gone', b: 'gone' }), worktrees: [], partlyFetched: [] }).text).toBe('Couldn’t fetch a and b: gone.')
   })
 
   it('counts nothing when it was cancelled before there was anything to count', () => {
-    expect(fetchAllOutcome({ cancelled: true, total: 0, ended: [], partlyFetched: [] })).toEqual({ level: 'info', text: 'Fetching was cancelled before it began' })
+    expect(fetchAllOutcome({ cancelled: true, total: 0, ended: [], worktrees: [], partlyFetched: [] })).toEqual({ level: 'info', text: 'Fetching was cancelled before it began' })
   })
 
   it('never calls a cancel a failure, and still names what failed before it', () => {
-    expect(fetchAllOutcome({ cancelled: true, total: 7, ended: ended({ a: null, b: null }), partlyFetched: [] })).toEqual({
+    expect(fetchAllOutcome({ cancelled: true, total: 7, ended: ended({ a: null, b: null }), worktrees: [], partlyFetched: [] })).toEqual({
       level: 'info',
       text: 'Fetching was cancelled. 2 of 7 were fetched before that.',
     })
-    expect(fetchAllOutcome({ cancelled: true, total: 7, ended: ended({ a: null, b: 'gone' }), partlyFetched: [] })).toEqual({
+    expect(fetchAllOutcome({ cancelled: true, total: 7, ended: ended({ a: null, b: 'gone' }), worktrees: [], partlyFetched: [] })).toEqual({
       level: 'warn',
       text: 'Fetching was cancelled. 1 of 7 was fetched before that. Couldn’t fetch b: gone.',
     })

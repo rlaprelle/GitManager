@@ -21,7 +21,9 @@ const NUL = '\0'
 const UNIT = '\x1f'
 
 describe('parseBranches', () => {
-  // Format: %(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream), one ref per line.
+  // Format: %(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)%00%(HEAD)%00%(worktreepath),
+  // one ref per line.
+  const asPrinted = (path: string) => path
   const output = [
     ['refs/heads/main', 'a'.repeat(40), 'ahead 2, behind 1', '', 'refs/remotes/origin/main'],
     ['refs/heads/feature/x', 'b'.repeat(40), '', '', ''],
@@ -34,7 +36,7 @@ describe('parseBranches', () => {
     .join('\n')
 
   it('splits local and remote branches, with what each local branch tracks and how far it is from that', () => {
-    expect(parseBranches(output + '\n')).toEqual({
+    expect(parseBranches(output + '\n', asPrinted)).toEqual({
       local: [
         { name: 'main', ahead: 2, behind: 1, tipHash: 'a'.repeat(40), upstream: { name: 'origin/main', kind: 'remote', gone: false } },
         { name: 'feature/x', ahead: 0, behind: 0, tipHash: 'b'.repeat(40), upstream: null },
@@ -48,7 +50,7 @@ describe('parseBranches', () => {
   it('still says a branch tracks a remote’s branch that is kept outside refs/remotes, naming it by its ref', () => {
     // remote.origin.fetch = +refs/heads/*:refs/mirror/origin/*
     const line = ['refs/heads/odd', 'a'.repeat(40), 'behind 1', '', 'refs/mirror/origin/odd'].join(NUL)
-    expect(parseBranches(line).local).toEqual([
+    expect(parseBranches(line, asPrinted).local).toEqual([
       { name: 'odd', ahead: 0, behind: 1, tipHash: 'a'.repeat(40), upstream: { name: 'mirror/origin/odd', kind: 'remote', gone: false } },
     ])
   })
@@ -62,13 +64,25 @@ describe('parseBranches', () => {
       ['refs/remotes/origin/dev', 'c'.repeat(40), '', ''],
       ['refs/remotes/origin/main', 'd'.repeat(40), '', ''],
     ].map((fields) => fields.join(NUL))
-    const { local, remote } = parseBranches(lines.join('\n'))
+    const { local, remote } = parseBranches(lines.join('\n'), asPrinted)
     expect(local.map((branch) => branch.name)).toEqual(['topic/HEAD'])
     expect(remote.filter((branch) => branch.isDefault).map((branch) => branch.name)).toEqual(['origin/dev'])
   })
 
+  it('says which folder has a branch checked out, as an app path, unless it is the one git ran in', () => {
+    const lines = [
+      ['refs/heads/here', 'a'.repeat(40), '', '', '', '*', '/repo'],
+      ['refs/heads/there', 'b'.repeat(40), '', '', '', ' ', '/repo-hotfix'],
+      ['refs/heads/nowhere', 'c'.repeat(40), '', '', '', ' ', ''],
+    ].map((fields) => fields.join(NUL))
+    const { local } = parseBranches(lines.join('\n'), (printed) => `app:${printed}`)
+    expect(local.map((branch) => branch.checkedOutIn)).toEqual([undefined, 'app:/repo-hotfix', undefined])
+    // Absent, not undefined: the branches are compared and sent as plain objects.
+    expect(local.map((branch) => 'checkedOutIn' in branch)).toEqual([false, true, false])
+  })
+
   it('reads an empty listing as no branches', () => {
-    expect(parseBranches('')).toEqual({ local: [], remote: [] })
+    expect(parseBranches('', asPrinted)).toEqual({ local: [], remote: [] })
   })
 })
 

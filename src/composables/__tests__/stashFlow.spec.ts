@@ -76,6 +76,30 @@ describe('going to another repository while one with a stash is being read', () 
   })
 })
 
+describe('the stashes a repository’s worktrees share', () => {
+  it('are counted on every row of it that can be read, before the list is read again', async () => {
+    const held = heldSource(new MockGitDataSource())
+    const gm = useGitManager(held.source, { comparePaths: { ...SAMPLE_COMPARE_PATHS } })
+    await gm.load()
+    await gm.selectRepository('buildtools-release')
+    const counts = () => gm.repositories.value.filter((repo) => repo.stashCount > 0).map((repo) => [repo.id, repo.stashCount])
+    const ofOthers = counts()
+    await gm.createStash({ message: 'Half a release', includeUntracked: true })
+    const withStash = counts()
+    expect(withStash).toEqual(expect.arrayContaining([['buildtools', 1], ['buildtools-gradle', 1], ['buildtools-release', 1]]))
+    expect(withStash).toHaveLength(ofOthers.length + 3)
+
+    held.hold('listRepositories')
+    gm.askDropStash(gm.stashes.value[0]!)
+    const dropping = gm.confirmDropStash()
+    await vi.waitFor(() => expect(held.callsTo('listRepositories')).toHaveLength(1))
+    expect(counts()).toEqual(ofOthers)
+    await held.callsTo('listRepositories')[0]!.release()
+    await dropping
+    expect(counts()).toEqual(ofOthers)
+  })
+})
+
 describe('making a stash', () => {
   it('takes the changes off the working tree into a new stash, which the repository list counts', async () => {
     const gm = await onStorefront()

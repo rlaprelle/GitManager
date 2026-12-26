@@ -4,7 +4,7 @@ import { FILTERS, attentionOf, filterCountsOf, filterName, matchesFilter, noMatc
 import { repositoryMark } from '../tracking'
 
 function repository(more: Partial<Repository> = {}): Repository {
-  return { id: 'a', name: 'a', path: 'C:\\dev\\a', currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
+  return { id: 'a', worktreeOf: null, name: 'a', path: 'C:\\dev\\a', currentBranch: 'main', changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: null, fetchProblem: null, ...more }
 }
 
 const usual: Tracking = { kind: 'usual', upstream: 'origin/main' }

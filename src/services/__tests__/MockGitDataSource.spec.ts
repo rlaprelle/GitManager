@@ -7,9 +7,10 @@ import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 import { NO_COMMIT_YET } from '@/lib/commit'
 import { NOTHING_TO_STASH, NO_COMMIT_TO_STASH, STASH_LIST_CHANGED, unfinishedStashReason } from '@/lib/stash'
-import { NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
+import { BEING_FETCHED, NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
 import { unfinishedReason } from '@/lib/unfinished'
-import type { FoundRepository } from '@/types/git'
+import { FOLDER_NOT_FOUND } from '@/lib/worktrees'
+import type { CompareSide, FoundRepository, StashEntry } from '@/types/git'
 
 /** home.txt moved to moved.txt and staged, with a new home.txt in its place. */
 const MOVED_AND_REPLACED: SampleWorkingTreeChange[] = [
@@ -55,17 +56,44 @@ describeGitDataSourceContract('MockGitDataSource', {
   // The samples live in the folder the mock "picks", so their names are taken.
   clone: async () => ({ source: new MockGitDataSource(undefined, 0), url: 'https://example.com/team/tools.git', takenName: 'pricing-api' }),
   folderSearch: async () => ({ source: new MockGitDataSource(undefined, 0) }),
+  // build-tools, with a change of its own to stash: the one its release worktree has.
+  worktrees: async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const repo = repositories.find((candidate) => candidate.id === 'buildtools')!
+    repo.workingTree = structuredClone(repo.worktrees!.find((worktree) => worktree.name === 'build-tools-release')!.workingTree)
+    return {
+      source: new MockGitDataSource(repositories),
+      repoId: 'buildtools',
+      worktree: { name: 'build-tools-gradle', branch: 'spike/gradle-9' },
+      missing: { name: 'build-tools-old', branch: 'spike/bazel' },
+      addOutside: async (name) => {
+        repo.localBranches.push({ name, ahead: 0, behind: 0, tipHash: repo.commits[0]!.hash, upstream: null })
+        repo.worktrees!.push({ id: name, name, path: `C:\\dev\\${name}`, currentBranch: name, workingTree: [] })
+      },
+      removeOutside: async (name) => {
+        repo.worktrees = repo.worktrees!.filter((worktree) => worktree.name !== name)
+      },
+    }
+  },
   // theme-tokens fails only when it is fetched with the others, so there is nothing to mend.
-  fetchAll: async () => ({
-    // Its fetches take some steps, long enough for what a test does meanwhile, which takes no time at all.
-    source: new MockGitDataSource(undefined, 5),
-    working: 'inventory',
-    remoteBranch: 'origin/release/2.4',
-    failing: 'tokens',
-    mend: async () => {},
-    withoutRemote: 'dotfiles',
-    hold: async () => async () => {},
-  }),
+  fetchAll: async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const worktree = 'inventory-service-main'
+    repositories.find((repo) => repo.id === 'inventory')!.worktrees = [
+      { id: worktree, name: worktree, path: `C:\\dev\\${worktree}`, currentBranch: 'main', workingTree: [] },
+    ]
+    return {
+      // Its fetches take some steps, long enough for what a test does meanwhile, which takes no time at all.
+      source: new MockGitDataSource(repositories, 5),
+      working: 'inventory',
+      worktree,
+      remoteBranch: 'origin/release/2.4',
+      failing: 'tokens',
+      mend: async () => {},
+      withoutRemote: 'dotfiles',
+      hold: async () => async () => {},
+    }
+  },
   // inventory-service: main clashes with the checked-out feature branch, and already contains the bugfix branch.
   merge: async () => {
     const source = new MockGitDataSource()
@@ -196,6 +224,115 @@ describe('MockGitDataSource clone', () => {
       'A clone is already running',
     )
     await first
+  })
+})
+
+describe('MockGitDataSource worktrees', () => {
+  const rowsOf = async (source: MockGitDataSource, id: string) =>
+    (await source.listRepositories()).filter((repo) => repo.id === id || repo.worktreeOf === id).map((repo) => repo.name)
+
+  const searched = async (source: MockGitDataSource) => {
+    const found: FoundRepository[] = []
+    await source.addRepository()
+    await source.findRepositories((some) => void found.push(...some))
+    return found
+  }
+
+  const cloneAs = async (source: MockGitDataSource, name: string) => {
+    await source.chooseCloneFolder()
+    return (await source.cloneRepository({ url: 'https://example.com/tools.git', name })).repository!
+  }
+
+  it('finds build-tools’ worktrees that are there with it, and brings all back for one of them once it was removed', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    const found = async () => (await searched(source)).filter(({ name }) => name.startsWith('build-tools'))
+    const rows = ['build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release']
+    expect((await found()).map(({ name, worktreeOf, listed }) => [name, worktreeOf, listed])).toEqual([
+      ['build-tools', null, true],
+      ['build-tools-gradle', 'build-tools', true],
+      ['build-tools-release', 'build-tools', true],
+    ])
+    await source.removeRepository('buildtools')
+    expect(await rowsOf(source, 'buildtools')).toEqual([])
+    const again = await found()
+    expect(again.map(({ listed }) => listed)).toEqual([false, false, false])
+    const added = await source.addFoundRepositories([again[1]!.id])
+    expect(added.map(({ name }) => name)).toEqual(rows)
+    expect(await rowsOf(source, 'buildtools')).toEqual(rows)
+  })
+
+  it('gives a found worktree to the repository already cloned where its own is', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    const clone = await cloneAs(source, 'api-gateway')
+    const hotfix = async () => (await searched(source)).find(({ name }) => name === 'api-gateway-hotfix')!
+    const added = await source.addFoundRepositories([(await hotfix()).id])
+    expect(added.map(({ name, id, worktreeOf }) => [name, worktreeOf ?? id])).toEqual([
+      ['api-gateway', clone.id],
+      ['api-gateway-hotfix', clone.id],
+    ])
+    expect((await source.listRepositories()).filter(({ path }) => path === clone.path)).toHaveLength(1)
+    // Once: a second search finds it listed.
+    await source.addFoundRepositories([(await hotfix()).id])
+    expect(await rowsOf(source, clone.id)).toEqual(['api-gateway', 'api-gateway-hotfix'])
+  })
+
+  it('tells a stash by its own folder’s last commit, whatever another folder has committed since', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const repo = repositories.find(({ id }) => id === 'buildtools')!
+    repo.workingTree = structuredClone(repo.worktrees!.find(({ id }) => id === 'buildtools-release')!.workingTree)
+    const source = new MockGitDataSource(repositories, 0, { name: 'Ada', email: 'ada@example.com' })
+    const stashIt = async () => {
+      await source.createStash('buildtools', { message: '', includeUntracked: true })
+      const [{ index, hash, message }] = (await source.getStashes('buildtools')) as [StashEntry]
+      return { ref: { index, hash }, message }
+    }
+    const { ref, message } = await stashIt()
+    const { onto } = await source.previewStash('buildtools', ref)
+
+    await source.stage('buildtools-release', ['pom.xml'])
+    await source.commit('buildtools-release', { message: 'Release it', branch: 'release/2.6' })
+    expect((await source.previewStash('buildtools', ref)).onto).toBe(onto)
+    await source.popStash('buildtools', ref)
+    expect((await stashIt()).message).toBe(message)
+    // The samples don't say where a detached HEAD is, so it stands for the newest commit.
+    repo.currentBranch = null
+    await source.popStash('buildtools', (await source.getStashes('buildtools'))[0]!)
+    expect((await stashIt()).message).toMatch(/ Release it$/)
+  })
+
+  it('says a remote branch’s local copy is checked out when a worktree has it, and counts nothing lost', async () => {
+    const source = new MockGitDataSource()
+    await source.push('buildtools', 'spike/gradle-9')
+    const { localCopy } = await source.previewDelete('buildtools', { kind: 'remote', name: 'origin/spike/gradle-9' })
+    expect(localCopy).toMatchObject({ name: 'spike/gradle-9', checkedOut: true, commitsLost: 0 })
+  })
+
+  it('finds no difference between a branch’s file asked for in the repository and in its worktree', async () => {
+    const side = (repoId: string): CompareSide => ({ kind: 'repository', repoId, branch: 'main', path: 'pom.xml' })
+    expect(await new MockGitDataSource().compareFiles(side('buildtools'), side('buildtools-gradle'))).toEqual([])
+  })
+
+  it('refuses to push from a worktree while its repository is being fetched with the others', async () => {
+    const source = new MockGitDataSource(undefined, 1)
+    let pushing: Promise<unknown> | undefined
+    const asked = new Set<string>()
+    await source.fetchAll((step) => {
+      if (step.kind !== 'fetching') return
+      asked.add(step.repoId)
+      if (step.repoId === 'buildtools') pushing = source.push('buildtools-gradle', 'spike/gradle-9').catch((error: Error) => error.message)
+    })
+    expect(await pushing).toBe(BEING_FETCHED)
+    expect([...asked].filter((id) => id.startsWith('buildtools'))).toEqual(['buildtools'])
+  })
+
+  it('won’t clone over a worktree, but gives a clone the row of one that has gone', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    await expect(cloneAs(source, 'build-tools-gradle')).rejects.toThrow('already exists and isn’t empty')
+    const clone = await cloneAs(source, 'build-tools-old')
+    expect(clone).toMatchObject({ worktreeOf: null, problem: null })
+    expect(await rowsOf(source, 'buildtools')).toEqual(['build-tools', 'build-tools-gradle', 'build-tools-release'])
+    await source.removeRepository(clone.id)
+    expect((await source.listRepositories()).find((repo) => repo.name === 'build-tools-old')).toMatchObject({ worktreeOf: 'buildtools', problem: FOLDER_NOT_FOUND })
   })
 })
 

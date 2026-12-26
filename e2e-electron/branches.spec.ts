@@ -121,6 +121,22 @@ test.describe('checking out branches', () => {
     ])
   })
 
+  test('a branch another worktree has checked out says which folder has it when Checkout or Delete is pressed', async () => {
+    const worktree = `${repo}-worktree`
+    await gitInFixture(fixtures, repo, 'worktree', 'add', '--quiet', worktree, 'feature/local')
+    await launch([{ id: 'repo', path: repo }])
+    await branchRow('feature/local').click()
+    // aria-disabled, so it is pressed with the keyboard, which can reach it.
+    await sidebar().getByRole('button', { name: 'Delete feature/local' }).focus()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText(`feature/local is checked out in ${worktree}: check out another branch there to delete it, or run “git worktree prune” if that folder has gone`)
+    await checkoutButton().focus()
+    await window.keyboard.press('Enter')
+    await expect(status()).toHaveText(`feature/local is checked out in ${worktree}, and a branch can be checked out in only one folder at a time`)
+    expect(await headInGit()).not.toBe('feature/local')
+    expect(await gitInFixture(fixtures, repo, 'branch', '--list', 'feature/local')).toContain('feature/local')
+  })
+
   test('asks before leaving a detached HEAD’s commits behind; Esc keeps them, Switch anyway leaves', async () => {
     await gitInFixture(fixtures, repo, 'switch', '--quiet', '--detach', 'main')
     await commitInFixture(fixtures, repo, 'a.txt', 'a\n', 'Detached one')

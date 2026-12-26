@@ -51,16 +51,21 @@ import type {
   UnfinishedOperation,
   WorkingTreeChange,
 } from '../../../src/types/git'
-import { mapAtMost } from '../../../src/lib/atMost'
-import type { RepositoryLibrary, StoredRepository } from '../library/RepositoryLibrary'
+import { AtMost } from '../../../src/lib/atMost'
+import { repositoryIdOf } from '../../../src/lib/worktrees'
+import { folderKey } from '../folders'
+import type { ListedFolder } from '../library/listedFolders'
+import type { FolderToAdd, RepositoryLibrary, StoredRepository } from '../library/RepositoryLibrary'
 import type { GitParts } from './gitParts'
 import type { GitFolder } from './host/GitHost'
 import { GitError } from './host/runGit'
+import type { SharedReading } from './parts/GitRepositories'
+import type { RepositoryFamily } from './worktrees'
 
 /**
- * How many repositories the list reads at a time, each with several git processes. Windows starts a process on the main
- * process's own thread: reading 210 repositories all at once froze the app for 8 s, and 8 at a time, which takes half
- * as long in all, for less than a tenth of one.
+ * How many repositories and worktrees are read at a time, each with several git processes. Windows starts a process on
+ * the main process's own thread: reading 210 repositories all at once froze the app for 8 s, and 8 at a time, which
+ * takes half as long in all, for less than a tenth of one.
  */
 const READ_AT_ONCE = 8
 
@@ -78,27 +83,35 @@ export class GitCliDataSource implements GitDataSource {
 
   private readonly fetchProblems = new FetchProblems()
 
+  /** Every reading of a folder has its place here: several repositories may end their fetches while the list is read. */
+  private readonly reading = new AtMost(READ_AT_ONCE)
+
   constructor(
     private readonly library: RepositoryLibrary,
     private readonly parts: GitParts,
   ) {}
 
   async listRepositories(): Promise<Repository[]> {
-    return this.summarizeAll(await this.library.list())
+    const reading = await this.library.beginReading()
+    return this.summarizeAll(await this.library.showing(reading, await this.familiesOf(reading.saved)))
   }
 
   /**
-   * Adds the repository the chosen folder belongs to, by its top folder, so a subfolder works too. A folder in none is
-   * one to search for repositories.
+   * Adds the repository the chosen folder belongs to, by its top folder, so a subfolder works too; for a worktree's, the
+   * repository it is of, answering the worktree. A folder in none is one to search for repositories.
    */
   async addRepository(): Promise<AddRepositoryResult> {
     const chosen = await this.library.chooseFolderToAdd()
-    if (chosen === null) return { repository: null, message: '' }
+    if (chosen === null) return { repository: null, listed: [], message: '' }
     const topFolder = await this.parts.repositories.topFolderOf(this.library.at(chosen))
-    if (topFolder === null) return { repository: null, message: '', folderToSearch: await this.library.searchIn(chosen) }
-    const { repository: stored, added } = await this.library.add(topFolder)
-    const repository = await this.summarize(stored)
-    return { repository, message: added ? repositoryMessage('Added', repository) : `${repository.name} is already in the list` }
+    if (topFolder === null) return { repository: null, listed: [], message: '', folderToSearch: await this.library.searchIn(chosen) }
+    const { listed, isNew } = await this.addWithWorktrees([await this.mainFolderOf(topFolder)])
+    const [main] = listed
+    // Removed again while it was being added: there is nothing to show.
+    if (!main) return { repository: null, listed, message: '' }
+    // Git goes on listing a worktree moved by hand where it was: then there is no row for the folder chosen.
+    const repository = listed.find(({ path }) => folderKey(path) === folderKey(topFolder)) ?? main
+    return { repository, listed, message: isNew ? repositoryMessage('Added', main) : `${main.name} is already in the list` }
   }
 
   findRepositories(onFound: (found: FoundRepository[]) => void): Promise<FolderSearchResult> {
@@ -110,8 +123,8 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   async addFoundRepositories(ids: string[]): Promise<Repository[]> {
-    const added = await this.library.addFound(ids)
-    return this.summarizeAll(added.map(({ repository }) => repository))
+    const folders = await this.reading.map(this.library.foundFolders(ids), (folder) => this.mainFolderOf(folder))
+    return (await this.addWithWorktrees(folders)).listed
   }
 
   chooseCloneFolder(): Promise<string | null> {
@@ -121,8 +134,10 @@ export class GitCliDataSource implements GitDataSource {
   /** Clones into the folder chooseCloneFolder remembered (see `cloneInto.ts`), then lists and summarizes the clone. */
   async cloneRepository(request: CloneRequest, onProgress?: (progress: CloneProgress) => void): Promise<AddRepositoryResult> {
     const stored = await this.library.clone((parent, signal) => this.parts.repositories.clone(parent, request, signal, onProgress))
-    const repository = await this.summarize(stored)
-    return { repository, message: repositoryMessage('Cloned', repository) }
+    await this.readAgain([stored.id])
+    const listed = await this.summarizeAll(await this.library.rowsOf(stored.id))
+    const [clone] = listed
+    return { repository: clone!, listed, message: repositoryMessage('Cloned', clone!) }
   }
 
   async cancelClone(): Promise<void> {
@@ -271,14 +286,12 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   async deleteBranch(repoId: string, request: DeleteBranchRequest): Promise<OperationResult> {
-    const folder = await this.folderOf(repoId)
-    const work = () => this.parts.branches.deleteBranch(folder, request)
-    return request.branch.kind === 'remote' ? this.inItsTurn(folder, work) : work()
+    const work = (folder: GitFolder) => this.parts.branches.deleteBranch(folder, request)
+    return request.branch.kind === 'remote' ? this.inItsTurn(repoId, work) : work(await this.folderOf(repoId))
   }
 
   async fetch(repoId: string): Promise<OperationResult> {
-    const folder = await this.folderOf(repoId)
-    return this.inItsTurn(folder, () => this.parts.remotes.fetch(folder))
+    return this.inItsTurn(repoId, (folder) => this.parts.remotes.fetch(folder))
   }
 
   fetchAll(onStep: (step: FetchAllStep) => void): Promise<FetchAllResult> {
@@ -294,13 +307,11 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   async pull(repoId: string, branch: string, options?: PullOptions): Promise<OperationResult> {
-    const folder = await this.folderOf(repoId)
-    return this.inItsTurn(folder, () => this.parts.remotes.pull(folder, branch, options))
+    return this.inItsTurn(repoId, (folder) => this.parts.remotes.pull(folder, branch, options))
   }
 
   async push(repoId: string, branch: string): Promise<OperationResult> {
-    const folder = await this.folderOf(repoId)
-    return this.inItsTurn(folder, () => this.parts.remotes.push(folder, branch))
+    return this.inItsTurn(repoId, (folder) => this.parts.remotes.push(folder, branch))
   }
 
   async getUnfinishedOperation(repoId: string): Promise<UnfinishedOperation | null> {
@@ -321,10 +332,7 @@ export class GitCliDataSource implements GitDataSource {
 
   /** How every repository is fetched; `FetchAll` says which when. */
   private readonly fetchAllWork: FetchAllWork = {
-    repositories: async (signal) => {
-      const toFetch = await mapAtMost(READ_AT_ONCE, await this.library.list(), async (stored) => (signal.aborted ? null : this.whatToFetchIn(stored)))
-      return toFetch.filter((repo) => repo !== null)
-    },
+    repositories: (signal) => this.repositoriesToFetch(signal),
     fetch: async (repoId, remote, how) => {
       // Taken off the list, or its folder gone, since the run began: it can't be fetched, and that is the answer.
       const folder = await this.folderOf(repoId).catch((error: unknown) => errorMessage(error))
@@ -332,35 +340,46 @@ export class GitCliDataSource implements GitDataSource {
       return this.parts.remotes.fetchRemote(folder, remote.name, how)
     },
     ended: async (repoId, problem) => {
-      const repository = await this.fetchAllWork.read(repoId)
-      if (repository === null) return null
+      const [repository, ...worktrees] = (await this.fetchAllWork.read(repoId)) ?? []
+      if (!repository) return null
       this.fetchProblems.note(repository, problem)
-      return { ...repository, fetchProblem: problem }
+      return [{ ...repository, fetchProblem: problem }, ...worktrees]
     },
     read: async (repoId) => {
-      const stored = await this.library.stored(repoId).catch(() => null)
-      return stored && this.summarize(stored)
+      const rows = await this.library.rowsIfListed(repoId)
+      return rows.length > 0 ? this.summarizeAll(rows) : null
     },
-    listed: async () => new Set((await this.library.list()).map(({ id }) => id)),
+    listed: () => this.library.listedIds(),
+  }
+
+  /** Asks git which folders a repository has only where that isn't known: what it said of the others is what the list shows. */
+  private async repositoriesToFetch(signal: AbortSignal): Promise<RepositoryToFetch[]> {
+    const unread = (await this.library.known()).filter(({ commonDir }) => commonDir === null)
+    if (unread.length > 0) await this.readSaved(new Set(unread.map(({ id }) => id)), signal)
+    const repositories = (await this.library.known()).filter(({ worktreeOf }) => worktreeOf === null)
+    const toFetch = await this.reading.map(repositories, async (row) => (signal.aborted ? null : this.whatToFetchIn(row)))
+    return toFetch.filter((repo) => repo !== null)
   }
 
   /** Null for a repository with no remote to fetch, and for one that can't be read: its row already says why. */
-  private async whatToFetchIn({ id, path }: StoredRepository): Promise<RepositoryToFetch | null> {
-    const folder = this.library.at(path)
+  private async whatToFetchIn({ id, commonDir }: ListedFolder): Promise<RepositoryToFetch | null> {
+    if (commonDir === null) return null
     try {
-      const [turn, remotes] = await Promise.all([this.parts.remotes.turnOf(folder), this.parts.remotes.remotesToFetch(folder)])
+      const folder = await this.folderOf(id)
+      const [turn, remotes] = await Promise.all([this.parts.remotes.turnOf(folder, commonDir), this.parts.remotes.remotesToFetch(folder)])
       return remotes.length > 0 ? { id, turn, remotes } : null
     } catch {
       return null
     }
   }
 
-  /** Runs work that talks to a remote, unless the repository is being fetched with all the others just then. */
-  private async inItsTurn<T>(folder: GitFolder, work: () => Promise<T>): Promise<T> {
-    const endTurn = this.turns.take(await this.parts.remotes.turnOf(folder))
+  /** Runs work that talks to a remote in a row's folder, unless the repository is being fetched with all the others just then. */
+  private async inItsTurn<T>(repoId: string, work: (folder: GitFolder) => Promise<T>): Promise<T> {
+    const { folder, commonDir } = await this.library.openRow(repoId)
+    const endTurn = this.turns.take(await this.parts.remotes.turnOf(folder, commonDir))
     if (endTurn === null) throw new GitError(BEING_FETCHED)
     try {
-      return await work()
+      return await work(folder)
     } finally {
       endTurn()
     }
@@ -370,12 +389,70 @@ export class GitCliDataSource implements GitDataSource {
     return this.library.folderOf(repoId)
   }
 
-  private summarizeAll(stored: readonly StoredRepository[]): Promise<Repository[]> {
-    return mapAtMost(READ_AT_ONCE, stored, (repo) => this.summarize(repo))
+  /** The main folder of the repository a folder is of; the folder itself where git names none, or can't read it. */
+  private async mainFolderOf(path: string): Promise<FolderToAdd> {
+    const family = await this.familyIn(path)
+    return { path: family?.main ?? path, commonDir: family?.commonDir ?? null }
   }
 
-  private async summarize({ id, path }: StoredRepository): Promise<Repository> {
-    const summary = { id, ...(await this.parts.repositories.summarize(this.library.at(path))) }
+  /** Null for a folder git can't read: its row says why. */
+  private familyIn(path: string): Promise<RepositoryFamily | null> {
+    return this.parts.repositories.familyOf(this.library.at(path)).catch(() => null)
+  }
+
+  /** Once `signal` aborts, git is asked about no more of them, and the answer is of no use. */
+  private async familiesOf(saved: readonly StoredRepository[], signal?: AbortSignal): Promise<Map<string, RepositoryFamily | null>> {
+    return new Map(await this.reading.map(saved, async ({ id, path }) => [id, signal?.aborted ? null : await this.familyIn(path)] as const))
+  }
+
+  /**
+   * Adds these repositories, and answers each once, in this order, with its worktrees after it; `isNew` when one wasn't on
+   * the list. Those on it are read again first: one shown only because of a saved worktree goes when that worktree can't
+   * be read any more, and is then new.
+   */
+  private async addWithWorktrees(folders: readonly FolderToAdd[]): Promise<{ listed: Repository[]; isNew: boolean }> {
+    await this.readAgain((await this.library.shownAt(folders.map(({ path }) => path))).map(({ id }) => id))
+    const added = await this.library.addRepositories(folders)
+    const fresh = added.filter((one) => one.added).map(({ repository }) => repository.id)
+    await this.readAgain(fresh)
+    const rows = await Promise.all(added.map(({ repository }) => this.library.rowsIfListed(repository.id)))
+    const once = [...new Map(rows.flat().map((row) => [row.id, row])).values()]
+    return { listed: await this.summarizeAll(once), isNew: fresh.length > 0 }
+  }
+
+  /** Asks git again which folders the repositories of these rows have, for the library to remember. */
+  private async readAgain(repoIds: readonly string[]): Promise<void> {
+    const rows = await Promise.all(repoIds.map((repoId) => this.library.rowsIfListed(repoId)))
+    await this.readSaved(new Set(rows.flat().map(({ id }) => id)))
+  }
+
+  /** The same for the saved folders with these ids; aborting `signal` ends it early, with nothing remembered. */
+  private async readSaved(ids: ReadonlySet<string>, signal?: AbortSignal): Promise<void> {
+    const reading = await this.library.beginReading()
+    const families = await this.familiesOf(reading.saved.filter(({ id }) => ids.has(id)), signal)
+    // Git goes on listing a worktree whose folder another repository has since taken: what is saved there says whose it is.
+    const worktrees = new Set([...families.values()].flatMap((family) => family?.worktrees ?? []).map(folderKey))
+    const alsoSaved = reading.saved.filter(({ id, path }) => !families.has(id) && worktrees.has(folderKey(path)))
+    const alsoRead = await this.familiesOf(alsoSaved, signal)
+    if (!signal?.aborted) this.library.alsoShowing(reading, new Map([...families, ...alsoRead]))
+  }
+
+  /** Reads each row, and what a repository's folders share only once: in its own folder, or in the row's when that isn't among them. */
+  private summarizeAll(rows: readonly ListedFolder[]): Promise<Repository[]> {
+    const readings = new Map<string, Promise<SharedReading>>()
+    const sharedOf = (row: ListedFolder): Promise<SharedReading> => {
+      const repoId = repositoryIdOf(row)
+      const { path, commonDir } = rows.find(({ id }) => id === repoId) ?? row
+      const reading = readings.get(repoId) ?? this.parts.repositories.readShared(this.library.at(path), commonDir)
+      readings.set(repoId, reading)
+      return reading
+    }
+    return this.reading.map(rows, (row) => this.summarize(row, () => sharedOf(row)))
+  }
+
+  private async summarize({ id, path, worktreeOf }: ListedFolder, shared: () => Promise<SharedReading>): Promise<Repository> {
+    const read = await this.parts.repositories.summarize(this.library.at(path), { shared, isWorktree: worktreeOf !== null })
+    const summary = { id, worktreeOf, ...read }
     return { ...summary, fetchProblem: this.fetchProblems.of(summary) }
   }
 }

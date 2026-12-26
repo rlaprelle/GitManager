@@ -15,6 +15,8 @@ class PretendRemotes implements FetchAllWork {
   /** 'tools/origin', or 'tools/origin asking' when a window was allowed, in the order they began. */
   readonly asked: string[] = []
   readonly removed = new Set<string>()
+  /** The worktrees of a repository, by its id. */
+  readonly worktrees = new Map<string, string[]>()
   /** Those read again without having ended. */
   readonly readAgain: string[] = []
   readonly signals: AbortSignal[] = []
@@ -57,7 +59,9 @@ class PretendRemotes implements FetchAllWork {
   }
 
   async ended(id: string, fetchProblem: string | null) {
-    return this.removed.has(id) ? null : ({ id, name: id, fetchProblem } as Repository)
+    if (this.removed.has(id)) return null
+    const worktrees = (this.worktrees.get(id) ?? []).map((worktree) => ({ id: worktree, name: worktree, worktreeOf: id, fetchProblem: null }))
+    return [{ id, name: id, worktreeOf: null, fetchProblem }, ...worktrees] as Repository[]
   }
 }
 
@@ -88,6 +92,19 @@ describe('FetchAll', () => {
     expect(steps).toEqual(['one waiting', 'two waiting', 'one fetching', 'two fetching', 'one fetched', 'two fetched'])
   })
 
+  it('answers a repository’s worktrees with it, counting only the repository', async () => {
+    remotes.add('tools').add('alone')
+    remotes.worktrees.set('tools', ['tools-hotfix', 'tools-spike'])
+    const ended: Record<string, string[]> = {}
+    const result = await all.run(remotes, (step) => {
+      if (step.kind === 'ended') ended[step.repository.id] = step.worktrees.map(({ id }) => id)
+    })
+    expect(ended).toEqual({ tools: ['tools-hotfix', 'tools-spike'], alone: [] })
+    expect(result.total).toBe(2)
+    expect(result.ended.map(({ id }) => id)).toEqual(['tools', 'alone'])
+    expect(result.worktrees.map(({ id }) => id)).toEqual(['tools-hotfix', 'tools-spike'])
+  })
+
   it('goes on past a failure, and says why each failed', async () => {
     remotes.add('broken').add('fine')
     remotes.answers.set('broken/origin', () => failed('no such host'))
@@ -95,7 +112,7 @@ describe('FetchAll', () => {
   })
 
   it('has nothing to do for a list with nothing to fetch', async () => {
-    expect(await run()).toEqual({ cancelled: false, total: 0, ended: [], partlyFetched: [] })
+    expect(await run()).toEqual({ cancelled: false, total: 0, ended: [], worktrees: [], partlyFetched: [] })
   })
 
   it('never fetches more than so many at once', async () => {
@@ -264,6 +281,7 @@ describe('FetchAll', () => {
 
     it('answers, apart, the repositories some of whose remotes had been fetched, as they are now', async () => {
       remotes.add('half', { origin: 'example.com', upstream: 'example.org' }).add('failed', { origin: 'example.com', upstream: 'example.org' })
+      remotes.worktrees.set('half', ['half-worktree'])
       remotes.answers.set('failed/origin', () => failed('gone'))
       for (const id of ['half', 'failed']) {
         remotes.answers.set(`${id}/upstream`, async () => {
@@ -273,7 +291,7 @@ describe('FetchAll', () => {
       }
       const result = await run()
       expect(result).toMatchObject({ cancelled: true, total: 2, ended: [] })
-      expect(result.partlyFetched.map(({ id }) => id)).toEqual(['half'])
+      expect(result.partlyFetched.map(({ id }) => id)).toEqual(['half', 'half-worktree'])
       expect(remotes.readAgain).toEqual(['half'])
     })
 
@@ -292,7 +310,7 @@ describe('FetchAll', () => {
         void all.cancel()
         return remotes.list
       }
-      expect(await run()).toEqual({ cancelled: true, total: 0, ended: [], partlyFetched: [] })
+      expect(await run()).toEqual({ cancelled: true, total: 0, ended: [], worktrees: [], partlyFetched: [] })
       expect(given?.aborted).toBe(true)
       expect(steps).toEqual([])
       expect(remotes.asked).toEqual([])
@@ -314,7 +332,7 @@ describe('FetchAll', () => {
         return WANTS_SIGN_IN
       })
       remotes.private('b')
-      expect(await run()).toEqual({ cancelled: true, total: 2, ended: [], partlyFetched: [] })
+      expect(await run()).toEqual({ cancelled: true, total: 2, ended: [], worktrees: [], partlyFetched: [] })
       expect(remotes.asked).not.toContain('b/origin asking')
     })
 
@@ -324,7 +342,7 @@ describe('FetchAll', () => {
       const running = run()
       await expect.poll(() => steps).toEqual(['busy waiting'])
       await all.cancel()
-      expect(await running).toEqual({ cancelled: true, total: 1, ended: [], partlyFetched: [] })
+      expect(await running).toEqual({ cancelled: true, total: 1, ended: [], worktrees: [], partlyFetched: [] })
     })
 
     // Closing the app cancels a run and quits again once cancelling is over, which must then find nothing running.

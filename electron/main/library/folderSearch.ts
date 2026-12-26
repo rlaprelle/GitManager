@@ -3,7 +3,8 @@ import { basename, dirname, relative } from 'node:path'
 import { NO_FOLDER_CHOSEN, NOT_FOUND_BY_SEARCH } from '../../../src/lib/addFolder'
 import type { FolderSearchResult, FoundRepository } from '../../../src/types/git'
 import { folderKey } from '../folders'
-import { findRepositories } from './findRepositories'
+import { type FoundFolder, findRepositories } from './findRepositories'
+import type { ListedFolder } from './listedFolders'
 
 /**
  * The folder picked to be searched for repositories, and what was found in it. The renderer never names a folder: it
@@ -16,8 +17,8 @@ export class FolderSearch {
   /** Counts on through every search, so an id from an earlier one never means something in a later one. */
   private finds = 0
 
-  /** `listed` answers the folders of the repositories already on the list. */
-  constructor(private readonly listed: () => Promise<string[]>) {}
+  /** `listed` answers the rows already on the list. */
+  constructor(private readonly listed: () => Promise<ListedFolder[]>) {}
 
   /** Remembers the folder to search, as the disk names it: git names repositories that way, and so does the list. */
   async choose(folder: string): Promise<string> {
@@ -34,18 +35,23 @@ export class FolderSearch {
     const search = new AbortController()
     this.running = search
     this.found = new Map()
-    const listed = new Set((await this.listed()).map(folderKey))
+    const rows = new Map((await this.listed()).map((row) => [folderKey(row.path), row]))
+    // A repository of its own where another's worktree used to be is listed only as that worktree, and can be added.
+    const isListed = ({ path, worktreeOf }: FoundFolder) => {
+      const row = rows.get(folderKey(path))
+      return row !== undefined && (row.worktreeOf === null || worktreeOf !== null)
+    }
     return findRepositories(folder, {
       signal: search.signal,
       onFound: (folders) =>
         onFound(
-          folders.map(({ path, worktreeOf }) => ({
-            id: this.remember(path),
-            name: basename(path),
-            path,
-            inside: relative(folder, dirname(path)),
-            listed: listed.has(folderKey(path)),
-            worktreeOf,
+          folders.map((one) => ({
+            id: this.remember(one.path),
+            name: basename(one.path),
+            path: one.path,
+            inside: relative(folder, dirname(one.path)),
+            listed: isListed(one),
+            worktreeOf: one.worktreeOf,
           })),
         ),
     })

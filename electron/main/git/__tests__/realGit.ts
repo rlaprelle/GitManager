@@ -89,10 +89,11 @@ export async function failingPostCheckoutHook(folder: string, ...lines: string[]
 /** The repository list in memory, behaving like RepositoryStore (which has its own tests). */
 export function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
   let repositories = [...initial]
+  let ids = initial.length
   const addNow = (path: string): AddedRepository => {
     const existing = repositories.find((repo) => repo.path.toLowerCase() === path.toLowerCase())
     if (existing) return { repository: existing, added: false }
-    const repository = { id: `added-${repositories.length}`, path }
+    const repository = { id: `added-${ids++}`, path }
     repositories = [...repositories, repository]
     return { repository, added: true }
   }
@@ -100,8 +101,8 @@ export function memoryCatalog(initial: StoredRepository[]): RepositoryCatalog {
     list: async () => repositories,
     add: async (path) => addNow(path),
     addAll: async (paths) => paths.map(addNow),
-    remove: async (id) => {
-      repositories = repositories.filter((repo) => repo.id !== id)
+    remove: async (removed) => {
+      repositories = repositories.filter((repo) => !removed.includes(repo.id))
     },
   }
 }
@@ -252,20 +253,45 @@ export const realGitSubjects: ContractSubjects = {
     await mkdir(join(folder, 'further', 'down'), { recursive: true })
     const inFolder = (name: string) => createScratchRepository(fixtures, join(basename(folder), name))
     const api = await inFolder('api')
-    await inFolder('tools')
+    const tools = await inFolder('tools')
     await inFolder(join('further', 'down', 'buried'))
-    await gitInFixture(fixtures, api, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
+    await gitInFixture(fixtures, tools, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'tools-hotfix'))
     return { source: choosing(folder, { id: 'api', path: api }) }
+  },
+  worktrees: async () => {
+    const name = `with-worktrees-${++repositoriesWithWorktrees}`
+    const folder = await createScratchRepository(fixtures, name)
+    const at = (worktree: string) => join(fixtures.root, `${name}-folders`, worktree)
+    const addOutside = async (worktree: string) => {
+      await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', '-b', `on-${worktree}`, at(worktree))
+    }
+    await addOutside('there')
+    await addOutside('gone')
+    await rm(at('gone'), { recursive: true, maxRetries: 5 })
+    await writeFile(join(folder, 'README.md'), 'edited\n')
+    return {
+      source: sourceFor({ id: 'other', path: fixtures.sample }, { id: 'repo', path: folder }),
+      repoId: 'repo',
+      worktree: { name: 'there', branch: 'on-there' },
+      missing: { name: 'gone', branch: 'on-gone' },
+      addOutside,
+      removeOutside: async (worktree) => {
+        await gitInFixture(fixtures, folder, 'worktree', 'remove', at(worktree))
+      },
+    }
   },
   fetchAll: async () => {
     const { folder: working, name } = await checkoutRepository()
     const { folder: failing, name: failingName } = await checkoutRepository()
     const withoutRemote = await createScratchRepository(fixtures, `${name}-without-remote`)
+    const worktree = `${name}-worktree`
+    await gitInFixture(fixtures, working, 'worktree', 'add', '--quiet', '-b', 'beside', join(fixtures.root, worktree))
     await gitInFixture(fixtures, failing, 'remote', 'set-url', 'origin', join(fixtures.root, 'no-such-origin.git'))
     const repositories = { working, failing, withoutRemote }
     return {
       source: sourceFor(...Object.entries(repositories).map(([id, path]) => ({ id, path }))),
       working: 'working',
+      worktree,
       remoteBranch: 'origin/feature/remote',
       failing: 'failing',
       mend: async () => {
@@ -412,6 +438,8 @@ export const ON_EVERY_HOST = (group: ContractGroup): boolean => group !== 'findi
 let cloneSetups = 0
 
 let foldersToSearch = 0
+
+let repositoriesWithWorktrees = 0
 
 /** A bare origin to clone over file:// (the smart transport, so git reports progress) and an empty folder to clone into. */
 export async function cloneSetup(): Promise<{ parent: string; url: string }> {
