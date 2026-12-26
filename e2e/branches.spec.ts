@@ -48,6 +48,14 @@ test('a branch another worktree has checked out is marked, and Checkout says fro
   await expect(status(page)).toHaveText(why)
   await expect(header(page).getByTestId('header-branch')).toHaveText('main')
 
+  // Beside the buttons there is no room for the icon as well as the name; the tooltip and the name still say it.
+  await expect(row.getByTestId('branch-held')).toBeHidden()
+  await expect(row).toHaveAccessibleName(/\. Checked out in C:\\dev\\build-tools-gradle$/)
+  const bazel = sidebar(page).getByRole('button', { name: /^spike\/bazel(\s|$)/ })
+  await bazel.click()
+  await expect(checkout).toHaveAttribute('aria-disabled', 'true')
+  expect(await bazel.getByText('spike/bazel', { exact: true }).evaluate((name) => name.scrollWidth - name.clientWidth)).toBe(0)
+
   // In that worktree it is the checked-out one, and the repository's own is the one held.
   await sidebar(page).getByRole('button', { name: 'Worktrees of build-tools' }).click()
   await sidebar(page).getByRole('button', { name: /^build-tools-gradle on/ }).click()

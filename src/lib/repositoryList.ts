@@ -121,10 +121,10 @@ export interface RepositoryWithWorktrees {
 
 /** Each repository with its worktrees, all in the order given. A worktree whose repository isn't there stands alone. */
 export function withWorktrees(repositories: readonly Repository[]): RepositoryWithWorktrees[] {
-  const ids = new Set(repositories.map(({ id }) => id))
-  return repositories
-    .filter(({ worktreeOf }) => worktreeOf === null || !ids.has(worktreeOf))
-    .map((repository) => ({ repository, worktrees: repositories.filter(({ worktreeOf }) => worktreeOf === repository.id) }))
+  const worktreesOf = new Map(repositories.map(({ id }) => [id, [] as Repository[]]))
+  const standsAlone = (repo: Repository) => repo.worktreeOf === null || !worktreesOf.has(repo.worktreeOf)
+  for (const repo of repositories) if (!standsAlone(repo)) worktreesOf.get(repo.worktreeOf!)!.push(repo)
+  return repositories.filter(standsAlone).map((repository) => ({ repository, worktrees: worktreesOf.get(repository.id)! }))
 }
 
 /**

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitCliDataSource } from '../GitCliDataSource'
+import { gitParts } from '../gitParts'
 import { cloneOriginInFixture, commitInFixture, fixtureGit, gitInFixture, originOf } from './fixtures'
 import { checkoutRepository, failingPostCheckoutHook, fixtures, onThisComputer, sourceFor, useRealGit } from './realGit'
 import { checkoutHeldRefusal, deleteHeldRefusal } from '../../../../src/lib/worktrees'
@@ -60,6 +61,29 @@ describe('GitCliDataSource listing branches that worktrees have checked out', ()
     const source = sourceFor({ id: 'repo', path: first })
     expect(await heldIn(source)).toEqual({ main: undefined, 'feature/local': undefined, 'feature/remote': second })
     expect(await source.checkout('repo', { local: 'main' })).toMatchObject({ kind: 'switched', branch: 'main' })
+  })
+
+  it('looks for a bare repository only where who has a branch checked out matters', async () => {
+    const { folder } = await checkoutRepository()
+    await worktreeHolding(folder, 'feature/local')
+    const { host } = onThisComputer(folder)
+    const commands: string[] = []
+    const heard = { path: folder, host: { ...host, run: (...asked: Parameters<typeof host.run>) => (commands.push(asked[1].slice(0, 2).join(' ')), host.run(...asked)) } }
+    const lookedDuring = async (work: (git: ReturnType<typeof gitParts>) => Promise<unknown>) => {
+      commands.length = 0
+      await work(gitParts())
+      expect(commands.some((command) => command.startsWith('for-each-ref'))).toBe(true)
+      return commands.includes('worktree list')
+    }
+    const remote = { kind: 'remote', name: 'origin/feature/remote' } as const
+    expect(await lookedDuring((git) => git.branches.getBranches(heard))).toBe(true)
+    expect(await lookedDuring((git) => git.branches.previewDelete(heard, remote))).toBe(true)
+    expect(await lookedDuring((git) => git.history.getHistory(heard, 10))).toBe(false)
+    expect(await lookedDuring((git) => git.merging.previewMerge(heard, 'feature/local'))).toBe(false)
+    expect(await lookedDuring((git) => git.compare.listBranchFiles(heard, 'main'))).toBe(false)
+    expect(await lookedDuring((git) => git.remotes.fetch(heard))).toBe(false)
+    const newBranch = { name: 'new', start: { kind: 'local', name: 'main' }, checkout: false } as const
+    expect(await lookedDuring((git) => git.branches.createBranch(heard, newBranch))).toBe(false)
   })
 })
 
@@ -515,6 +539,9 @@ describe('GitCliDataSource deleting branches', () => {
     expect(deleteHeldRefusal('feature/local', worktree)).toBe(refusal)
     await expect(source.previewDelete('repo', local('feature/local'))).rejects.toThrow(refusal)
     await expect(source.deleteBranch('repo', { branch: local('feature/local'), tipHash })).rejects.toThrow(refusal)
+    // Git keeps it for a worktree whose folder has gone too, until that is pruned.
+    await rm(worktree, { recursive: true, maxRetries: 5 })
+    await expect(source.previewDelete('repo', local('feature/local'))).rejects.toThrow(refusal)
     expect(await refsIn(folder, 'refs/heads/feature/local')).toHaveLength(1)
   })
 

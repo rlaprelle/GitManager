@@ -2335,12 +2335,17 @@ function describeReadingCompareRules(name: string, createSubject: () => Promise<
   })
 }
 
-/** Runs `check` on every repository the subject lists that can be read. */
+/** Runs `check` on every repository the subject lists: all can be read but a worktree whose folder has gone. */
 async function eachRepository(createSubject: () => Promise<ContractSubject>, check: (source: GitDataSource, repo: Repository) => Promise<void>) {
   const { source } = await createSubject()
   const repositories = await source.listRepositories()
-  expect(repositories.length).toBeGreaterThan(0)
-  for (const repo of repositories.filter(({ problem }) => problem === null)) await check(source, repo)
+  const isGone = ({ worktreeOf, problem }: Repository) => worktreeOf !== null && problem === FOLDER_NOT_FOUND
+  const readable = repositories.filter((repo) => !isGone(repo))
+  expect(readable.length).toBeGreaterThan(0)
+  for (const repo of readable) {
+    expect(repo.problem, repo.name).toBeNull()
+    await check(source, repo)
+  }
 }
 
 /** Runs `check` on the first commits of every repository's history. */

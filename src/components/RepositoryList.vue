@@ -155,12 +155,11 @@ async function showTop(): Promise<void> {
 
 async function focusRow(id: string | undefined): Promise<void> {
   await nextTick()
-  focusDrawnRow(id)
+  focusDrawn(rowOf(id))
 }
 
 /** The same for a row that is drawn already, at once: whatever takes the focus after it keeps it. */
-function focusDrawnRow(id: string | undefined): void {
-  const row = rowOf(id)
+function focusDrawn(row: Element | null | undefined): void {
   row?.scrollIntoView?.({ block: 'nearest' })
   row?.querySelector('button')?.focus({ preventScroll: true })
 }
@@ -199,22 +198,29 @@ function togglePin(id: string): void {
   void show(id)
 }
 
-// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. A row that goes
-// (a worktree git was told to forget, or one that was only found) takes the button too: the focus goes on from the open
-// repository. Losing it can update the list again before `onUpdated` runs, so the button is forgotten only there, not when
-// nothing has the focus.
+// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. A button can go
+// from a row that stays (the one that folds worktrees away, with the last of them): the focus stays on the row. A row that
+// goes (a worktree git was told to forget, or one that was only found) takes the button too: the focus goes on from the
+// open repository, or from the first row when that one has none. Losing the focus can update the list again before
+// `onUpdated` runs, so the button is forgotten only there, not when nothing has the focus.
 let focusedBefore: HTMLElement | null = null
+let rowBefore: Element | null = null
 onBeforeUpdate(() => {
   const focused = document.activeElement
-  if (focused instanceof HTMLElement && scroller.value?.contains(focused)) focusedBefore = focused
+  if (focused instanceof HTMLElement && scroller.value?.contains(focused)) {
+    focusedBefore = focused
+    rowBefore = focused.closest('[data-list-row]')
+  }
 })
 onUpdated(() => {
   // Only a focus that went nowhere: one that has gone to something else, such as a dialog, is wanted there.
   if (focusedBefore && document.activeElement === document.body) {
     if (focusedBefore.isConnected) focusedBefore.focus({ preventScroll: true })
-    else focusDrawnRow(props.selectedId)
+    else if (rowBefore?.isConnected) focusDrawn(rowBefore)
+    else focusDrawn(rowOf(props.selectedId) ?? rowOf(props.rows[0]?.repository.id))
   }
   focusedBefore = null
+  rowBefore = null
 })
 
 /** For a worktree's row, the name of the repository it is listed under. */

@@ -9,8 +9,8 @@ export interface RepositoryFamily {
   /** The git folder they share, as an app path. */
   commonDir: string
   /**
-   * The main working folder; null when git names none: asked from a worktree of a bare repository, or of a submodule
-   * (git names only its git folder).
+   * The main working folder; null when git names none: asked from a worktree of a bare repository, or of one whose git
+   * folder is kept elsewhere (a submodule, or `--separate-git-dir`), where git names only that folder.
    */
   main: string | null
   /** The linked worktrees, there or not; [] when `main` is null. */

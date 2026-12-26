@@ -40,9 +40,17 @@ export function hasBranchNamed(branches: { name: string }[], name: string): bool
   return branches.some((branch) => branch.name === name)
 }
 
-/** The repository's local and remote branches, as `for-each-ref` lists them. */
-export async function branchesAt(folder: GitFolder): Promise<BranchLists> {
-  const branches = await listBranches(folder, BRANCH_REFS)
+/**
+ * The repository's local and remote branches, as `for-each-ref` lists them. Not for `checkedOutIn`, which names a bare
+ * repository's folder too: `branchesWithHolders` is.
+ */
+export function branchesAt(folder: GitFolder): Promise<BranchLists> {
+  return listBranches(folder, BRANCH_REFS)
+}
+
+/** The same, each branch with the other working folder that has it checked out: one more process where one has. */
+export async function branchesWithHolders(folder: GitFolder): Promise<BranchLists> {
+  const branches = await branchesAt(folder)
   if (branches.local.every(({ checkedOutIn }) => checkedOutIn === undefined)) return branches
   const bare = await bareRepositoryOf(folder)
   return bare === null ? branches : { ...branches, local: branches.local.map((branch) => releasedBy(bare, branch)) }

@@ -7,11 +7,10 @@ import { MockGitDataSource } from '../MockGitDataSource'
 import { describeGitDataSourceContract } from './gitDataSourceContract'
 import { NO_COMMIT_YET } from '@/lib/commit'
 import { NOTHING_TO_STASH, NO_COMMIT_TO_STASH, STASH_LIST_CHANGED, unfinishedStashReason } from '@/lib/stash'
-import { NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
+import { BEING_FETCHED, NO_BRANCH_CHECKED_OUT } from '@/lib/remoteButtons'
 import { unfinishedReason } from '@/lib/unfinished'
-import { BEING_FETCHED } from '@/lib/remoteButtons'
 import { FOLDER_NOT_FOUND } from '@/lib/worktrees'
-import type { CompareSide, FoundRepository } from '@/types/git'
+import type { CompareSide, FoundRepository, StashEntry } from '@/types/git'
 
 /** home.txt moved to moved.txt and staged, with a new home.txt in its place. */
 const MOVED_AND_REPLACED: SampleWorkingTreeChange[] = [
@@ -260,6 +259,45 @@ describe('MockGitDataSource worktrees', () => {
     const added = await source.addFoundRepositories([again[1]!.id])
     expect(added.map(({ name }) => name)).toEqual(rows)
     expect(await rowsOf(source, 'buildtools')).toEqual(rows)
+  })
+
+  it('gives a found worktree to the repository already cloned where its own is', async () => {
+    const source = new MockGitDataSource(undefined, 0)
+    const clone = await cloneAs(source, 'api-gateway')
+    const hotfix = async () => (await searched(source)).find(({ name }) => name === 'api-gateway-hotfix')!
+    const added = await source.addFoundRepositories([(await hotfix()).id])
+    expect(added.map(({ name, id, worktreeOf }) => [name, worktreeOf ?? id])).toEqual([
+      ['api-gateway', clone.id],
+      ['api-gateway-hotfix', clone.id],
+    ])
+    expect((await source.listRepositories()).filter(({ path }) => path === clone.path)).toHaveLength(1)
+    // Once: a second search finds it listed.
+    await source.addFoundRepositories([(await hotfix()).id])
+    expect(await rowsOf(source, clone.id)).toEqual(['api-gateway', 'api-gateway-hotfix'])
+  })
+
+  it('tells a stash by its own folder’s last commit, whatever another folder has committed since', async () => {
+    const repositories = structuredClone(sampleRepositories)
+    const repo = repositories.find(({ id }) => id === 'buildtools')!
+    repo.workingTree = structuredClone(repo.worktrees!.find(({ id }) => id === 'buildtools-release')!.workingTree)
+    const source = new MockGitDataSource(repositories, 0, { name: 'Ada', email: 'ada@example.com' })
+    const stashIt = async () => {
+      await source.createStash('buildtools', { message: '', includeUntracked: true })
+      const [{ index, hash, message }] = (await source.getStashes('buildtools')) as [StashEntry]
+      return { ref: { index, hash }, message }
+    }
+    const { ref, message } = await stashIt()
+    const { onto } = await source.previewStash('buildtools', ref)
+
+    await source.stage('buildtools-release', ['pom.xml'])
+    await source.commit('buildtools-release', { message: 'Release it', branch: 'release/2.6' })
+    expect((await source.previewStash('buildtools', ref)).onto).toBe(onto)
+    await source.popStash('buildtools', ref)
+    expect((await stashIt()).message).toBe(message)
+    // The samples don't say where a detached HEAD is, so it stands for the newest commit.
+    repo.currentBranch = null
+    await source.popStash('buildtools', (await source.getStashes('buildtools'))[0]!)
+    expect((await stashIt()).message).toMatch(/ Release it$/)
   })
 
   it('says a remote branch’s local copy is checked out when a worktree has it, and counts nothing lost', async () => {

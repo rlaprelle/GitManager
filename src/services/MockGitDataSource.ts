@@ -125,7 +125,7 @@ import { FetchAll, type FetchAllWork, type RemoteFetched } from '@/lib/fetchAll'
 import { FetchProblems } from '@/lib/fetchProblems'
 import { NetworkTurns } from '@/lib/networkTurns'
 import type { GitDataSource } from './GitDataSource'
-import { filesNow, inTheWayOf, sampleReturn, settledChanges, stashedChanges } from './mockStash'
+import { checkedOutCommit, filesNow, inTheWayOf, sampleReturn, settledChanges, stashedChanges } from './mockStash'
 import { commitSample, discardSample, discardSampleRun, moveSampleRun, sampleDiffOf, stageSample, unstageSample } from './mockWorkingTree'
 
 /** The sample repositories have this remote or none, and every branch that tracks anything tracks one of its branches. */
@@ -277,16 +277,18 @@ export class MockGitDataSource implements GitDataSource {
     return [...repositories].flatMap((repo) => this.rowsOf(repo)).map((row) => this.summaryOf(row))
   }
 
-  /** Puts on the list the repository found, or the one the worktree found is of. */
+  /** Puts on the list the repository found, or the one the worktree found is of, with the worktrees found of it. */
   private addFound(found: FoundRepository): SampleRepository {
-    const known = this.repositories.find((repo) => foldersThere(repo).some(({ path }) => path === found.path))
-    if (known) {
-      this.removed.delete(known.id)
-      return known
-    }
     const { name, path } = this.found.find((one) => one.name === (found.worktreeOf ?? found.name))!
+    const repo = this.repositories.find((known) => known.path === path) ?? this.addCopy(name, path)
+    this.removed.delete(repo.id)
+    const there = new Set(foldersThere(repo).map((folder) => folder.path))
+    for (const worktree of this.found.filter((one) => one.worktreeOf === name && !there.has(one.path))) addWorktree(repo, worktree)
+    return repo
+  }
+
+  private addCopy(name: string, path: string): SampleRepository {
     const added = copyOfSample({ id: `added-${name}`, name, path, lastFetch: null })
-    for (const worktree of this.found.filter(({ worktreeOf }) => worktreeOf === name)) addWorktree(added, worktree)
     this.repositories.push(added)
     return added
   }
@@ -488,7 +490,7 @@ export class MockGitDataSource implements GitDataSource {
 
     const trimmed = message.trim()
     const hash = `57a50${String(++this.stashesMade).padStart(35, '0')}`
-    const head = repo.commits[0]!
+    const head = checkedOutCommit(repo)!
     const defaultMessage = `${head.hash.slice(0, 7)} ${head.message}`
     const files: SampleFileChange[] = toStash.flatMap((change) => stashFilesFromChange(change))
     const created: SampleStash = {

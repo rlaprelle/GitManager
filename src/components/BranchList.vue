@@ -147,8 +147,8 @@ const remoteHeading = computed(() => {
 
 /**
  * Each local branch with what its row says about tracking: a mark where its counts would be ('local only'),
- * or a second line for what takes a branch's name to say ('tracks team/main'). The sentences are the one behind either,
- * and where the branch is checked out when that is another folder.
+ * or a second line for what takes a branch's name to say ('tracks team/main'). `sentences` says the same in full, and
+ * names the other folder that has the branch checked out.
  */
 const localRows = computed(() =>
   found.value.local.map((branch) => {
@@ -172,8 +172,11 @@ const rowTitle = (name: string, sentences: string[]) => [name, ...sentences].joi
  */
 const hashLabel = 'flex-none font-mono text-[11px] text-gm-subtle'
 
+/** What a row leaves out where its buttons squeeze it: its hash, and the icon of a branch checked out elsewhere, which its Checkout says. */
+const hiddenWhereNarrow = '@max-[160px]:hidden'
+
 /** The checked-out branch's row has its badge and sync state to fit in too, so its hash goes sooner. */
-const hashGivesWay = (name: string) => (name === props.currentBranch ? '@max-[220px]:hidden' : '@max-[160px]:hidden')
+const hashGivesWay = (name: string) => (name === props.currentBranch ? '@max-[220px]:hidden' : hiddenWhereNarrow)
 
 /**
  * The hash is the button's description, not part of its name: the name stays the branch (plus HEAD and
@@ -365,7 +368,7 @@ const deleteCell = 'mr-1 flex flex-none'
                   >
                     HEAD
                   </span>
-                  <GmIcon v-if="branch.checkedOutIn !== undefined" name="worktree" :size="13" class="flex-none text-gm-muted" data-testid="branch-held" />
+                  <GmIcon v-if="branch.checkedOutIn !== undefined" name="worktree" :size="13" class="flex-none text-gm-muted" :class="hiddenWhereNarrow" data-testid="branch-held" />
                 </span>
                 <span
                   v-if="mark"
@@ -450,7 +453,7 @@ const deleteCell = 'mr-1 flex flex-none'
                 :id="hashId('remote', index)"
                 data-testid="branch-hash"
                 aria-hidden="true"
-                :class="[hashLabel, '@max-[160px]:hidden']"
+                :class="[hashLabel, hiddenWhereNarrow]"
                 class="ml-auto"
                 :title="branch.tipHash"
               >

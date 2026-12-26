@@ -86,11 +86,7 @@ export interface SampleWorktree {
   missing?: true
 }
 
-/**
- * Sample repositories are always readable, so they have no `problem`; the mock adds it (a worktree may be `missing`). Their `changedFileCount`
- * and `stashCount` are counted from their lists, `latestCommit` read from their branches' commits, and `sync` worked out
- * from their branches.
- */
+/** A sample repository, without what the mock works out for its row in the list. Only a worktree of one can have a `problem`. */
 export interface SampleRepository extends Omit<Repository, 'problem' | 'changedFileCount' | 'stashCount' | 'latestCommit' | 'sync' | 'fetchProblem' | 'worktreeOf'> {
   /** What differs from the last commit; empty when nothing does. */
   workingTree: SampleWorkingTreeChange[]

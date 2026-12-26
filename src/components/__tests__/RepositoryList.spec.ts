@@ -307,10 +307,31 @@ describe('RepositoryList with worktrees', () => {
       expect(document.activeElement).toBe(wrapper.get('input').element)
     })
 
-    it('has nowhere to go with no repository open', async () => {
-      const { prune } = await pruneFocused()
+    it('goes to the first row with no repository open, or with the open one hidden by what is typed', async () => {
+      const { wrapper, prune } = await pruneFocused()
       await prune()
+      expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+
+      const hidden = await pruneFocused('pricing')
+      await hidden.wrapper.setProps({ rows: foundIn(withWorktrees, 'hotfix'), findText: 'hotfix' })
+      expect(rows(hidden.wrapper)).toHaveLength(2)
+      expect(document.activeElement).toBe(rows(hidden.wrapper)[0]!.element)
+    })
+
+    it('has nowhere to go when no row is left', async () => {
+      const { wrapper } = await pruneFocused('pricing')
+      await wrapper.setProps({ rows: [] })
       expect(document.activeElement).toBe(document.body)
+    })
+
+    it('stays on the row of a repository whose last worktree went, with the button that showed them', async () => {
+      const wrapper = mountWorktrees({ openId: 'pricing' })
+      wrapper.get<HTMLElement>(FOLD).element.focus()
+      await wrapper.vm.$nextTick()
+      await wrapper.setProps({ rows: rowsOf(listed, [], 'pricing') })
+      expect(wrapper.find(FOLD).exists()).toBe(false)
+      expect(document.activeElement).toBe(rows(wrapper)[0]!.element)
+      expect(rows(wrapper)[0]!.attributes('aria-pressed')).toBe('false')
     })
   })
 })
