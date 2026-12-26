@@ -253,10 +253,32 @@ export const realGitSubjects: ContractSubjects = {
     await mkdir(join(folder, 'further', 'down'), { recursive: true })
     const inFolder = (name: string) => createScratchRepository(fixtures, join(basename(folder), name))
     const api = await inFolder('api')
-    await inFolder('tools')
+    const tools = await inFolder('tools')
     await inFolder(join('further', 'down', 'buried'))
-    await gitInFixture(fixtures, api, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'api-hotfix'))
+    await gitInFixture(fixtures, tools, 'worktree', 'add', '--quiet', '-b', 'hotfix', join(folder, 'tools-hotfix'))
     return { source: choosing(folder, { id: 'api', path: api }) }
+  },
+  worktrees: async () => {
+    const name = `with-worktrees-${++repositoriesWithWorktrees}`
+    const folder = await createScratchRepository(fixtures, name)
+    const at = (worktree: string) => join(fixtures.root, `${name}-folders`, worktree)
+    const addOutside = async (worktree: string) => {
+      await gitInFixture(fixtures, folder, 'worktree', 'add', '--quiet', '-b', `on-${worktree}`, at(worktree))
+    }
+    await addOutside('there')
+    await addOutside('gone')
+    await rm(at('gone'), { recursive: true, maxRetries: 5 })
+    await writeFile(join(folder, 'README.md'), 'edited\n')
+    return {
+      source: sourceFor({ id: 'other', path: fixtures.sample }, { id: 'repo', path: folder }),
+      repoId: 'repo',
+      worktree: { name: 'there', branch: 'on-there' },
+      missing: { name: 'gone', branch: 'on-gone' },
+      addOutside,
+      removeOutside: async (worktree) => {
+        await gitInFixture(fixtures, folder, 'worktree', 'remove', at(worktree))
+      },
+    }
   },
   fetchAll: async () => {
     const { folder: working, name } = await checkoutRepository()
@@ -413,6 +435,8 @@ export const ON_EVERY_HOST = (group: ContractGroup): boolean => group !== 'findi
 let cloneSetups = 0
 
 let foldersToSearch = 0
+
+let repositoriesWithWorktrees = 0
 
 /** A bare origin to clone over file:// (the smart transport, so git reports progress) and an empty folder to clone into. */
 export async function cloneSetup(): Promise<{ parent: string; url: string }> {

@@ -1,4 +1,4 @@
-import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, Repository, Signature, UnsurePlace, WorkingTreeChange } from '@/types/git'
+import type { Branches, Commit, ConflictFile, FileChange, FileDiff, Hunk, LocalBranch, Repository, Signature, UnsurePlace, WorkingTreeChange } from '@/types/git'
 
 // The sample data is stored whole, the way a design mock-up reads; MockGitDataSource
 // serves it piece by piece through the GitDataSource contract.
@@ -75,8 +75,19 @@ export interface SampleBlockedChanges {
   onReturn?: SampleReturn
 }
 
+/** Another folder of a sample repository, with a branch and changes of its own; everything else is the repository's. */
+export interface SampleWorktree {
+  id: string
+  name: string
+  path: string
+  currentBranch: string | null
+  workingTree: SampleWorkingTreeChange[]
+  /** Its folder has gone. */
+  missing?: true
+}
+
 /**
- * Sample repositories are always readable, so they have no `problem`; the mock adds it. Their `changedFileCount`
+ * Sample repositories are always readable, so they have no `problem`; the mock adds it (a worktree may be `missing`). Their `changedFileCount`
  * and `stashCount` are counted from their lists, `latestCommit` read from their branches' commits, and `sync` worked out
  * from their branches.
  */
@@ -85,7 +96,10 @@ export interface SampleRepository extends Omit<Repository, 'problem' | 'changedF
   workingTree: SampleWorkingTreeChange[]
   /** Stashes, newest first; absent or empty when none. */
   stashes?: SampleStash[]
-  localBranches: Branches['local']
+  /** Its other folders, in the order git lists them: by path. */
+  worktrees?: SampleWorktree[]
+  /** Without `checkedOutIn`: the mock works that out from what each folder has checked out. */
+  localBranches: Omit<LocalBranch, 'checkedOutIn'>[]
   remoteBranches: Branches['remote']
   /** No remote at all, rather than the one the samples have ('origin'). */
   withoutRemote?: true

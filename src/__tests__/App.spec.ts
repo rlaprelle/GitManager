@@ -40,6 +40,9 @@ function branchRow(wrapper: Awaited<ReturnType<typeof mountApp>>, name: string) 
   return wrapper.findAll('[role="grid"][aria-label$=" branches"] button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
 }
 
+/** How many rows the list has at first: the samples and their worktrees. */
+const LISTED = sampleRepositories.flatMap((repo) => [repo, ...(repo.worktrees ?? [])]).length
+
 // Checks the wiring between the composable and the components; behaviour details live in their own tests.
 describe('App', () => {
   it('shows a loading message until repositories arrive', () => {
@@ -658,13 +661,15 @@ describe('App', () => {
     expect(buttonByText(dialog, 'Add 13 repositories').exists()).toBe(true)
     const row = (name: string) => dialog.findAll('label').find((label) => label.text().startsWith(name))!
     await row('api-gateway').get('input').setValue(false)
+    // Its worktree alone would add it all the same.
+    await row('api-gateway-hotfix').get('input').setValue(false)
     await row('website').get('input').setValue(false)
-    await buttonByText(dialog, 'Add 11 repositories').trigger('click')
+    await buttonByText(dialog, 'Add 10 repositories').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('billing-service')
     expect(wrapper.find('button[aria-label="Remove website from the list"]').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="Remove search-index from the list"]').exists()).toBe(true)
-    expect(statusText(wrapper)).toBe('Added 11 repositories')
+    expect(statusText(wrapper)).toBe('Added 10 repositories')
   })
 
   it('stops looking in a folder, and closes adding nothing', async () => {
@@ -677,7 +682,7 @@ describe('App', () => {
     expect(dialog.text()).toContain('Stopped before the end')
     await buttonByText(dialog, 'Cancel').trigger('click')
     expect(dialog.props('search')).toBeNull()
-    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(sampleRepositories.length)
+    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(LISTED)
   })
 
   it('reports a failed add on the first-run screen', async () => {
@@ -865,11 +870,11 @@ describe('App', () => {
     const names = (wrapper: Awaited<ReturnType<typeof mountApp>>) =>
       wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
     const wrapper = await mountApp()
-    const byName = ['build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
+    const byName = ['build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
     expect(names(wrapper)).toEqual(byName)
     await wrapper.get('button[aria-label="List options"]').trigger('click')
     await wrapper.findAll('[role="menuitemradio"]').find((item) => item.text() === 'Latest commit')!.trigger('click')
-    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync']
+    const sorted = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'build-tools-gradle', 'build-tools-release', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync', 'build-tools-old']
     expect(names(wrapper)).toEqual(sorted)
 
     await wrapper.get('[aria-label="dotfiles on main, no remote"]').trigger('click')
@@ -884,7 +889,9 @@ describe('App', () => {
     await buttonByText(wrapper, 'Compare').trigger('click')
     await flushPromises()
     const options = wrapper.findAll('select').map((select) => select.findAll('option').map((option) => option.text()))
-    expect(options.some((texts) => byName.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
+    // A comparison can't take a file from the one whose folder has gone.
+    const readable = byName.filter((name) => name !== 'build-tools-old')
+    expect(options.some((texts) => readable.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
   })
 
   it('goes to the box that finds a repository with Ctrl+K, but not from a dialog, and opens what it finds', async () => {
@@ -918,7 +925,7 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('storefront-web')
     expect(findBox().exists()).toBe(false)
-    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(sampleRepositories.length)
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(LISTED)
     wrapper.unmount()
     expect(ctrlK()).toBe(false)
   })
@@ -928,7 +935,7 @@ describe('App', () => {
     const shown = () => wrapper.findAll('[role="grid"][aria-label="Repositories"] button[aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
     const filter = (name: string) => wrapper.find(`[role="group"][aria-label="Filter repositories"] button[aria-label^="${name}"]`)
     await wrapper.get('button[aria-label="Find or filter repositories"]').trigger('click')
-    expect(filter('Anything').attributes('aria-label')).toBe('Anything that needs attention: 4 repositories')
+    expect(filter('Anything').attributes('aria-label')).toBe('Anything that needs attention: 6 repositories')
     await filter('Commits to push').trigger('click')
     expect(filter('Commits to push').attributes('aria-pressed')).toBe('true')
     expect(shown()).toEqual(['inventory-service', 'storefront-web', 'warehouse-sync'])
@@ -943,7 +950,7 @@ describe('App', () => {
     expect(shown()).toEqual(['storefront-web', 'warehouse-sync'])
 
     await filter('Commits to push').trigger('click')
-    expect(shown()).toHaveLength(sampleRepositories.length)
+    expect(shown()).toHaveLength(LISTED)
   })
 
   it('shows the box that finds a branch with Ctrl+B, but not from a dialog, and selects what it finds without checking it out', async () => {

@@ -7,6 +7,9 @@ import { SMALLEST_DESKTOP, diffViewer, expectCommit, header, showDetailedReposit
 
 useBrowserApp()
 
+/** A repository's row button by its name, and not by the start of a longer one: build-tools, not build-tools-gradle. */
+const named = (name: string) => new RegExp(`^${name}(?!-)`)
+
 test('opens on the first repository, its newest commit and first file', async ({ page }) => {
   await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
   await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
@@ -112,9 +115,9 @@ test.describe('the two views of the list', () => {
 
 test.describe('how each repository stands with its remote', () => {
   const list = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
-  const row = (page: Page, name: string) => list(page).getByRole('row').filter({ has: page.getByRole('button', { name: new RegExp(`^${name}`) }) })
+  const row = (page: Page, name: string) => list(page).getByRole('row').filter({ has: page.getByRole('button', { name: named(name) }) })
   const mark = (page: Page, name: string) => row(page, name).getByTestId('sync-mark')
-  const own = (page: Page, name: string) => list(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const own = (page: Page, name: string) => list(page).getByRole('button', { name: named(name) })
 
   test('is marked on its row without opening it, the same in both views, and in words for a screen reader', async ({ page }) => {
     const marks = { 'inventory-service': '↑2', 'storefront-web': '↑1', 'warehouse-sync': '↑2 ↓1', 'theme-tokens': 'local only', dotfiles: 'no remote', 'support-portal': 'remote deleted' }
@@ -186,16 +189,16 @@ test.describe('how each repository stands with its remote', () => {
 
 test.describe('the order of the list', () => {
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
-  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
-  const expectOrder = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
+  const expectOrder = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map(named))
   /** The window loses the focus, as when the user goes to another app. */
   const leaveTheWindow = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('blur')))
 
   test('is by name, or by the latest commit, which opening a repository doesn’t change, and each row says when that was', async ({ page }) => {
-    await expectOrder(page, 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync')
+    await expectOrder(page, 'build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync')
     await sidebar(page).getByRole('button', { name: 'List options' }).click()
     await page.getByRole('menuitemradio', { name: 'Latest commit' }).click()
-    const byCommit = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync']
+    const byCommit = ['inventory-service', 'pricing-api', 'storefront-web', 'build-tools', 'build-tools-gradle', 'build-tools-release', 'dotfiles', 'support-portal', 'theme-tokens', 'warehouse-sync', 'build-tools-old']
     await expectOrder(page, ...byCommit)
     // The newest of build-tools' commits is 'Cache Maven dependencies in CI', six days ago at 11:02.
     await expect(row(page, 'build-tools')).toHaveAccessibleDescription(/Last commit \w{3} \d{1,2}, \d{4}, 11:02 Last fetched /)
@@ -203,13 +206,14 @@ test.describe('the order of the list', () => {
     await row(page, 'dotfiles').click()
     await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
     await page.keyboard.press('ArrowUp')
-    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
-    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools-release')
+    // Its history, not only its Uncommitted changes row: it counts as opened once that is read.
+    await expect(page.getByRole('option', { name: /Cache Maven dependencies in CI/ })).toBeVisible()
     await leaveTheWindow(page)
     await expectOrder(page, ...byCommit)
     await page.reload()
     await expectOrder(page, ...byCommit)
-    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools-release')
   })
 
   test('a pinned repository goes above a line at the top, with the keyboard still on its Pin, and stays there', async ({ page }) => {
@@ -218,15 +222,15 @@ test.describe('the order of the list', () => {
     await row(page, 'storefront-web').focus()
     await page.keyboard.press('ArrowRight')
     await page.keyboard.press('Enter')
-    await expectOrder(page, 'storefront-web', 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'support-portal', 'theme-tokens', 'warehouse-sync')
+    await expectOrder(page, 'storefront-web', 'build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles', 'inventory-service', 'pricing-api', 'support-portal', 'theme-tokens', 'warehouse-sync')
     await expect(rows(page).getByRole('button', { name: 'Unpin storefront-web' })).toBeFocused()
     expect(await lines()).toBe(1)
 
     await page.reload()
-    await expectOrder(page, 'storefront-web', 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'support-portal', 'theme-tokens', 'warehouse-sync')
+    await expectOrder(page, 'storefront-web', 'build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles', 'inventory-service', 'pricing-api', 'support-portal', 'theme-tokens', 'warehouse-sync')
     await rows(page).first().hover()
     await rows(page).getByRole('button', { name: 'Unpin storefront-web' }).click()
-    await expectOrder(page, 'build-tools', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync')
+    await expectOrder(page, 'build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync')
     expect(await lines()).toBe(0)
   })
 })
@@ -234,12 +238,12 @@ test.describe('the order of the list', () => {
 test.describe('finding a repository', () => {
   const box = (page: Page) => sidebar(page).getByRole('textbox', { name: 'Find a repository' })
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
-  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
   const pane = (page: Page) => sidebar(page).locator('section').first()
   const showBox = (page: Page) => sidebar(page).getByRole('button', { name: 'Find or filter repositories' }).click()
 
   test('Ctrl+K shows the box, typing leaves what matches, and Enter opens the first match among all the rest', async ({ page }) => {
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await expect(box(page)).toHaveCount(0)
     const closed = (await pane(page).boundingBox())!.height
     await page.keyboard.press('Control+k')
@@ -255,7 +259,7 @@ test.describe('finding a repository', () => {
     await page.keyboard.press('Enter')
     await expect(header(page).getByTestId('header-repo')).toHaveText('storefront-web')
     await expect(box(page)).toHaveCount(0)
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await expect(row(page, 'storefront-web')).toBeFocused()
     expect((await pane(page).boundingBox())!.height).toBe(closed)
   })
@@ -270,7 +274,7 @@ test.describe('finding a repository', () => {
     await button.click()
     await expect(box(page)).toHaveCount(0)
     await expect(button).toHaveAttribute('aria-expanded', 'false')
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
   })
 
   test('Down goes through the matches, Esc clears the text, and Esc again closes the box', async ({ page }) => {
@@ -278,19 +282,19 @@ test.describe('finding a repository', () => {
     await page.keyboard.type('dev')
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
-    await expect(row(page, 'dotfiles')).toBeFocused()
-    await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
+    await expect(row(page, 'build-tools-gradle')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools-gradle')
     await expect(box(page)).toHaveValue('dev')
 
     await box(page).fill('nothing like it')
     await expect(sidebar(page).getByRole('region', { name: 'Repositories' }).getByTestId('find-result')).toHaveText('No repositories match “nothing like it”')
-    await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools-gradle')
     await page.keyboard.press('Escape')
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await expect(box(page)).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(box(page)).toHaveCount(0)
-    await expect(row(page, 'dotfiles')).toBeFocused()
+    await expect(row(page, 'build-tools-gradle')).toBeFocused()
   })
 
   test('Esc on the button that clears the text leaves the keyboard in the box', async ({ page }) => {
@@ -308,12 +312,12 @@ test.describe('finding a repository', () => {
     await box(page).fill('pricing')
     await sidebar(page).getByRole('button', { name: 'Add repository' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add repositories' })
-    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     await page.keyboard.press('Control+k')
     await expect(box(page)).not.toBeFocused()
     await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
     await expect(box(page)).toHaveValue('')
-    await expect(rows(page)).toHaveCount(20)
+    await expect(rows(page)).toHaveCount(24)
   })
 })
 
@@ -324,8 +328,8 @@ test.describe('showing only the repositories that need attention', () => {
   const filters = (page: Page) => pane(page).getByRole('group', { name: 'Filter repositories' }).getByRole('button')
   const filter = (page: Page, name: string) => filters(page).and(page.getByRole('button', { name: new RegExp(`^${name}`) }))
   const rows = (page: Page) => pane(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
-  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
-  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
+  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map(named))
   const openOne = (page: Page) => header(page).getByTestId('header-repo')
   const said = (page: Page) => pane(page).getByTestId('find-result')
 
@@ -334,13 +338,13 @@ test.describe('showing only the repositories that need attention', () => {
     await search(page).click()
     await expect(box(page)).toBeFocused()
     const names = [
-      'Anything that needs attention: 4 repositories',
-      'Uncommitted changes: 1 repository',
+      'Anything that needs attention: 6 repositories',
+      'Uncommitted changes: 2 repositories',
       'Commits to push: 3 repositories',
       'Commits to pull: 1 repository',
-      'Problems: 1 repository',
+      'Problems: 2 repositories',
     ]
-    await expect(filters(page)).toHaveText(['Any 4', '1', '3', '1', '1'])
+    await expect(filters(page)).toHaveText(['Any 6', '2', '3', '1', '2'])
     for (const [index, name] of names.entries()) {
       await expect(filters(page).nth(index)).toHaveAccessibleName(name)
       await expect(filters(page).nth(index)).toHaveAttribute('title', name)
@@ -350,12 +354,12 @@ test.describe('showing only the repositories that need attention', () => {
     await filter(page, 'Commits to push').click()
     await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
     await filter(page, 'Problems').click()
-    await expectRows(page, 'support-portal')
+    await expectRows(page, 'build-tools-old', 'support-portal')
     await expect(filter(page, 'Commits to push')).toHaveAttribute('aria-pressed', 'false')
     // Branches stays where it is while the rows come and go.
     expect((await pane(page).boundingBox())!.height).toBe(height)
     await filter(page, 'Problems').click()
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await expect(filters(page)).toHaveCount(5)
   })
 
@@ -431,6 +435,10 @@ test.describe('showing only the repositories that need attention', () => {
   })
 
   test('the list says so when a filter’s last match goes, beside the row of the repository it went in', async ({ page }) => {
+    // Without build-tools, whose missing worktree is a problem too.
+    await pane(page).getByRole('button', { name: 'Remove build-tools from the list' }).click()
+    await page.keyboard.press('F5')
+    await expect(rows(page)).toHaveCount(7)
     await row(page, 'support-portal').click()
     await search(page).click()
     await filter(page, 'Problems').click()
@@ -478,7 +486,7 @@ test.describe('showing only the repositories that need attention', () => {
     await page.keyboard.press('Escape')
     await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
     await page.keyboard.press('Escape')
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await expect(box(page)).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(box(page)).toHaveCount(0)
@@ -489,25 +497,25 @@ test.describe('showing only the repositories that need attention', () => {
   test('hiding the box, and adding repositories, take the filter off', async ({ page }) => {
     await search(page).click()
     await filter(page, 'Problems').click()
-    await expect(rows(page)).toHaveCount(1)
+    await expect(rows(page)).toHaveCount(2)
     await search(page).click()
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await search(page).click()
     await expect(filter(page, 'Problems')).toHaveAttribute('aria-pressed', 'false')
 
     await filter(page, 'Problems').click()
     await pane(page).getByRole('button', { name: 'Add repository' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add repositories' })
-    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
-    await expect(rows(page)).toHaveCount(20)
+    await expect(rows(page)).toHaveCount(24)
     await expect(filter(page, 'Problems')).toHaveAttribute('aria-pressed', 'false')
   })
 })
 
 test.describe('moving through the repositories and the branches with the keyboard', () => {
   const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
-  const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: named(name) })
   const removeOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Remove ${name} from the list` })
   const pinOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Pin ${name}`, exact: true })
   const localBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Local branches' })
@@ -517,7 +525,7 @@ test.describe('moving through the repositories and the branches with the keyboar
   const focusInLists = (page: Page) => sidebar(page).locator('[role="grid"] :focus')
 
   test('the repositories are one Tab stop, and the arrow keys open the repository they stop on', async ({ page }) => {
-    await expect(repositories(page).getByRole('row')).toHaveCount(8)
+    await expect(repositories(page).getByRole('row')).toHaveCount(11)
     await repository(page, 'inventory-service').focus()
 
     await page.keyboard.press('ArrowDown')
@@ -530,17 +538,17 @@ test.describe('moving through the repositories and the branches with the keyboar
 
     // Tapped past two repositories to a third: that one is opened.
     for (const key of ['ArrowUp', 'ArrowUp', 'ArrowUp']) await page.keyboard.press(key)
-    await expect(repository(page, 'build-tools')).toBeFocused()
-    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
+    await expect(repository(page, 'build-tools-release')).toBeFocused()
+    await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools-release')
     await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
-    await expect(status(page)).toHaveText('Opened build-tools, in C:\\dev\\build-tools')
+    await expect(status(page)).toHaveText('Opened build-tools-release, in C:\\dev\\build-tools-release')
 
     await page.keyboard.press('End')
     await expect(repository(page, 'warehouse-sync')).toBeFocused()
     await page.keyboard.press('Home')
     await expect(repository(page, 'build-tools')).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('ArrowDown')
+    // Past its three worktrees (the keys rest on the one whose folder has gone, without opening it) and dotfiles.
+    for (let presses = 0; presses < 5; presses++) await page.keyboard.press('ArrowDown')
     await expect(repository(page, 'inventory-service')).toBeFocused()
     await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
     await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
@@ -573,7 +581,7 @@ test.describe('moving through the repositories and the branches with the keyboar
 
     await page.keyboard.press('Enter')
     await expect(repository(page, 'pricing-api')).toHaveCount(0)
-    await expect(repositories(page).getByRole('row')).toHaveCount(7)
+    await expect(repositories(page).getByRole('row')).toHaveCount(10)
   })
 
   test('End and Home scroll a list under its heading, which keeps its buttons in sight, and a key at the end of a list leaves the focus where it is', async ({ page }) => {
@@ -687,25 +695,26 @@ test.describe('adding the repositories in a folder', () => {
 
   test('finds them, ticks the new ones, and adds those left ticked while the open one stays open', async ({ page }) => {
     await open(page)
-    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     const box = (name: string) => dialog(page).getByRole('checkbox', { name, exact: true })
     await expect(box('storefront-web In your list')).toBeChecked()
     await expect(box('storefront-web In your list')).toBeDisabled()
-    await expect(box('storefront-web-hotfix Worktree of storefront-web')).not.toBeChecked()
+    await expect(box('api-gateway-hotfix Worktree of api-gateway')).not.toBeChecked()
     await expect(box('search-index experiments')).toBeChecked()
 
     await box('website').uncheck()
     await dialog(page).getByRole('button', { name: 'Add 11 repositories' }).click()
     await expect(dialog(page)).toBeHidden()
     await expect(status(page)).toHaveText('Added 11 repositories')
-    await expect(rows(page)).toHaveCount(19)
+    // The eleven, and api-gateway's worktree with it.
+    await expect(rows(page)).toHaveCount(23)
     await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
     await sidebar(page).getByRole('button', { name: /^search-index/ }).click()
     await expect(header(page).getByTestId('header-repo')).toHaveText('search-index')
 
     // What was added is in the list now; what wasn't can still be.
     await open(page)
-    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('21 found, 19 already in your list')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('23 found, 22 already in your list')
     await expect(box('website')).toBeChecked()
   })
 
@@ -719,7 +728,7 @@ test.describe('adding the repositories in a folder', () => {
     const found = await dialog(page).getByRole('checkbox').count()
     expect(found).toBeLessThan(18)
 
-    const first = dialog(page).getByRole('checkbox', { name: 'api-gateway' })
+    const first = dialog(page).getByRole('checkbox', { name: 'api-gateway', exact: true })
     await dialog(page).getByRole('button', { name: 'Untick all' }).press('Enter')
     await page.keyboard.press('Tab')
     await expect(first).toBeFocused()
@@ -727,7 +736,7 @@ test.describe('adding the repositories in a folder', () => {
     await expect(first).toBeChecked()
     await dialog(page).getByRole('button', { name: 'Add 1 repository' }).press('Enter')
     await expect(status(page)).toHaveText('Added 1 repository')
-    await expect(rows(page)).toHaveCount(9)
+    await expect(rows(page)).toHaveCount(13)
   })
 
   test('Esc closes it, adding nothing, with the focus back on the button that opened it', async ({ page }) => {
@@ -736,14 +745,14 @@ test.describe('adding the repositories in a folder', () => {
     await expect(dialog(page).getByRole('checkbox')).not.toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(dialog(page)).toBeHidden()
-    await expect(rows(page)).toHaveCount(8)
+    await expect(rows(page)).toHaveCount(11)
     await expect(sidebar(page).getByRole('button', { name: 'Add repository' })).toBeFocused()
   })
 
   test('fits a narrow window, its list scrolling inside it', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 })
     await open(page)
-    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     const box = (await dialog(page).boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(360)

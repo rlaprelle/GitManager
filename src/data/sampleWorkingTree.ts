@@ -176,3 +176,24 @@ export const storefrontWorkingTree: SampleWorkingTreeChange[] = [
     },
   },
 ]
+
+/** build-tools' release worktree, on release/2.6: one change, not staged. */
+export const buildToolsReleaseWorkingTree: SampleWorkingTreeChange[] = [
+  {
+    ...plain,
+    path: 'pom.xml',
+    status: 'M',
+    unstagedHalf: { status: 'M' },
+    diff: {
+      kind: 'hunks',
+      hunks: [
+        {
+          oldStart: 12,
+          newStart: 12,
+          context: '<project>',
+          lines: ['   <artifactId>build-tools</artifactId>', '-  <version>2.6.0-SNAPSHOT</version>', '+  <version>2.6.0</version>', '   <packaging>pom</packaging>'],
+        },
+      ],
+    },
+  },
+]

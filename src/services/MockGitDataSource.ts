@@ -1,7 +1,7 @@
 import { SAMPLE_COMPARE_PATHS, sampleRepositories } from '@/data/sampleRepositories'
 import { type SampleFolderRepository, sampleFolder } from '@/data/sampleFolder'
 import { sampleCompareDiff } from '@/data/sampleDiffs'
-import type { SampleBlockedChanges, SampleCommit, SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import type { SampleBlockedChanges, SampleCommit, SampleFileChange, SampleRepository, SampleStash, SampleWorkingTreeChange, SampleWorktree } from '@/data/sampleTypes'
 import { NO_FOLDER_CHOSEN, NOT_FOUND_BY_SEARCH } from '@/lib/addFolder'
 import { autoStashMessage, localNameOf, switchedMessage } from '@/lib/checkout'
 import { checkedOutRefusal, defaultBranchRefusal, deletedMessage, movedSincePreview } from '@/lib/deleteBranch'
@@ -55,6 +55,7 @@ import {
 } from '@/lib/stash'
 import { isBlockingUnfinished, unfinishedReason } from '@/lib/unfinished'
 import { runStagedMessage, runUnstagedMessage } from '@/lib/partialStaging'
+import { FOLDER_NOT_FOUND, WORKTREE_STAYS_LISTED, checkoutHeldRefusal, deleteHeldRefusal } from '@/lib/worktrees'
 import {
   IDENTITY_MISSING,
   amendedMessage,
@@ -158,6 +159,15 @@ const CLONE_STEPS: CloneProgress[] = [
   { phase: 'Resolving deltas', percent: 100 },
 ]
 
+/** A row of the list: a sample repository, or one of its worktrees. */
+interface SampleRow {
+  /** The repository's own folder. */
+  main: SampleRepository
+  /** What the row's calls read and change: `main` itself, or a worktree as `servedWorktree` serves it. */
+  served: SampleRepository
+  missing: boolean
+}
+
 /**
  * In-memory stand-in for a git backend, serving the design's sample repos. Checkout, push, and
  * creating and deleting branches really change them; the sample remote has nothing new, so fetch and pull only report that.
@@ -197,7 +207,7 @@ export class MockGitDataSource implements GitDataSource {
   /** Ends the pretend search that is running, if one is. */
   private stopSearch: (() => void) | null = null
 
-  /** Who is talking to which sample's remote; by repository id, since no two samples share a repository. */
+  /** Who is talking to which sample's remote; by the repository's id, for its worktrees too. */
   private readonly turns = new NetworkTurns()
 
   private readonly all = new FetchAll(this.turns)
@@ -218,7 +228,7 @@ export class MockGitDataSource implements GitDataSource {
   private stashesMade = 0
 
   async listRepositories(): Promise<Repository[]> {
-    return this.listed().map((repo) => this.summaryOf(repo))
+    return this.rows().map((row) => this.summaryOf(row))
   }
 
   /** A browser has no folder picker: the samples' folder stands in for the one the user would pick, to be searched. */
@@ -252,7 +262,10 @@ export class MockGitDataSource implements GitDataSource {
     this.stopSearch?.()
   }
 
-  /** Those taken off the list this session come back; the others are copies of a small sample under their own names. */
+  /**
+   * Those taken off the list this session come back; the others are copies of a small sample under their own names. Each
+   * repository is answered once, with its worktrees after it.
+   */
   async addFoundRepositories(ids: string[]): Promise<Repository[]> {
     this.stopSearch?.()
     const chosen = ids.map((id) => {
@@ -260,23 +273,39 @@ export class MockGitDataSource implements GitDataSource {
       if (!found) throw new Error(NOT_FOUND_BY_SEARCH)
       return found
     })
-    return chosen.map((found) => {
-      const known = this.repositories.find((repo) => repo.path === found.path)
-      if (known) this.removed.delete(known.id)
-      else this.repositories.push(copyOfSample({ id: `added-${found.name}`, name: found.name, path: found.path, lastFetch: null }))
-      return this.summaryOf(this.repositories.find((repo) => repo.path === found.path)!)
-    })
+    const repositories = new Set(chosen.map((found) => this.addFound(found)))
+    return [...repositories].flatMap((repo) => this.rowsOf(repo)).map((row) => this.summaryOf(row))
+  }
+
+  /** Puts on the list the repository found, or the one the worktree found is of. */
+  private addFound(found: FoundRepository): SampleRepository {
+    const known = this.repositories.find((repo) => foldersThere(repo).some(({ path }) => path === found.path))
+    if (known) {
+      this.removed.delete(known.id)
+      return known
+    }
+    const { name, path } = this.found.find((one) => one.name === (found.worktreeOf ?? found.name))!
+    const added = copyOfSample({ id: `added-${name}`, name, path, lastFetch: null })
+    for (const worktree of this.found.filter(({ worktreeOf }) => worktreeOf === name)) addWorktree(added, worktree)
+    this.repositories.push(added)
+    return added
   }
 
   private repositoriesInFolder(): FoundRepository[] {
-    const listed = new Set(this.listed().map((repo) => repo.path))
-    const known = this.repositories.map((repo) => ({ name: repo.name, inside: insideSampleFolder(repo.path), worktreeOf: null }))
-    const others = sampleFolder.filter(({ name }) => !known.some((repo) => repo.name === name))
+    const known = this.repositories.flatMap((repo) =>
+      foldersThere(repo).map(({ name, path }) => ({
+        name,
+        inside: insideSampleFolder(path),
+        worktreeOf: path === repo.path ? null : repo.name,
+        listed: !this.removed.has(repo.id),
+      })),
+    )
+    const others = sampleFolder.filter(({ name }) => !known.some((repo) => repo.name === name)).map((repo) => ({ ...repo, listed: false }))
     const nearestFirst = (a: SampleFolderRepository, b: SampleFolderRepository) =>
       depthOf(a.inside) - depthOf(b.inside) || compareNames(a.inside, b.inside) || compareNames(a.name, b.name)
-    return [...known, ...others].sort(nearestFirst).map(({ name, inside, worktreeOf }) => {
+    return [...known, ...others].sort(nearestFirst).map(({ name, inside, worktreeOf, listed }) => {
       const path = [SAMPLE_FOLDER, inside, name].filter(Boolean).join('\\')
-      return { id: `found-${++this.finds}`, name, path, inside, listed: listed.has(path), worktreeOf }
+      return { id: `found-${++this.finds}`, name, path, inside, listed, worktreeOf }
     })
   }
 
@@ -294,14 +323,14 @@ export class MockGitDataSource implements GitDataSource {
     if (this.stopRunningClone) throw new Error('A clone is already running')
     const path = `${this.cloneFolder}\\${request.name}`
     // Removed repositories count: taking one off the list leaves its folder where it was.
-    if (this.repositories.some((repo) => repo.path.toLowerCase() === path.toLowerCase())) {
+    if (this.repositories.flatMap(foldersThere).some((folder) => folder.path.toLowerCase() === path.toLowerCase())) {
       throw new Error(`${path} already exists and isn’t empty`)
     }
     await this.pretendToClone(onProgress ?? (() => {}))
     // Git records no fetch when it clones.
     const clone = copyOfSample({ id: `clone-${++this.clones}`, name: request.name, path, lastFetch: null })
     this.repositories.push(clone)
-    const repository = this.summaryOf(clone)
+    const repository = this.summaryOf(rowOf(clone))
     return { repository, listed: [repository], message: repositoryMessage('Cloned', clone) }
   }
 
@@ -326,7 +355,8 @@ export class MockGitDataSource implements GitDataSource {
   }
 
   async removeRepository(repoId: string): Promise<OperationResult> {
-    const repo = this.repository(repoId)
+    const { main: repo } = this.row(repoId)
+    if (repo.id !== repoId) throw new Error(WORKTREE_STAYS_LISTED)
     this.removed.add(repoId)
     // It comes back under the same id if it is added again, which real repositories don't.
     this.fetchProblems.note(repo, null)
@@ -334,7 +364,18 @@ export class MockGitDataSource implements GitDataSource {
   }
 
   async getBranches(repoId: string): Promise<Branches> {
-    return branchesOf(this.repository(repoId))
+    const branches = branchesOf(this.repository(repoId))
+    const local = branches.local.map((branch) => {
+      const checkedOutIn = this.otherFolderOn(repoId, branch.name)
+      return checkedOutIn === undefined ? branch : { ...branch, checkedOutIn }
+    })
+    return { ...branches, local }
+  }
+
+  /** The other folder of the repository, its own or a worktree's, that has a branch checked out; one that has gone too. */
+  private otherFolderOn(repoId: string, branch: string): string | undefined {
+    const { main } = this.row(repoId)
+    return [main, ...(main.worktrees ?? [])].find((folder) => folder.id !== repoId && folder.currentBranch === branch)?.path
   }
 
   async getHistory(repoId: string, limit: number): Promise<HistoryPage> {
@@ -691,7 +732,8 @@ export class MockGitDataSource implements GitDataSource {
     if (!(await this.listBranchFiles(side.repoId, side.branch)).includes(side.path)) {
       throw new Error(`${side.path} isn’t on ${side.branch}`)
     }
-    return `${side.repoId}|${side.branch}|${side.path}`
+    // A repository's worktrees share its branches.
+    return `${this.row(side.repoId).main.id}|${side.branch}|${side.path}`
   }
 
   /** Switches to a local or remote branch, supporting blocked-changes offers (`options.stash`) like real git. */
@@ -702,6 +744,8 @@ export class MockGitDataSource implements GitDataSource {
     if ('local' in target) {
       if (!repo.localBranches.some((candidate) => candidate.name === target.local)) throw new Error(`Unknown branch: ${target.local}`)
       branch = target.local
+      const heldIn = this.otherFolderOn(repoId, branch)
+      if (heldIn !== undefined) throw new Error(checkoutHeldRefusal(branch, heldIn))
     } else {
       const remote = repo.remoteBranches.find((candidate) => candidate.name === target.remote)
       if (!remote) throw new Error(`Unknown branch: ${target.remote}`)
@@ -764,12 +808,12 @@ export class MockGitDataSource implements GitDataSource {
 
   async previewDelete(repoId: string, branch: ListedBranch): Promise<DeletePreview> {
     const repo = this.repository(repoId)
-    const tipHash = deletableTip(repo, branch)
+    const tipHash = this.deletableTip(repo, branch)
     return {
       branch: { kind: branch.kind, name: branch.name },
       tipHash,
       commitsLost: commitsOnlyOn(repo, branch).size,
-      localCopy: branch.kind === 'remote' ? localCopyOf(repo, branch) : null,
+      localCopy: branch.kind === 'remote' ? this.localCopyOf(repo, branch) : null,
     }
   }
 
@@ -777,7 +821,7 @@ export class MockGitDataSource implements GitDataSource {
   async deleteBranch(repoId: string, { branch, tipHash }: DeleteBranchRequest): Promise<OperationResult> {
     const repo = this.repository(repoId)
     if (branch.kind === 'remote') this.refuseWhileFetched(repoId)
-    if (deletableTip(repo, branch) !== tipHash) throw new Error(movedSincePreview(branch.name))
+    if (this.deletableTip(repo, branch) !== tipHash) throw new Error(movedSincePreview(branch.name))
     if (isRemoteDefault(repo, branch)) throw new Error(defaultBranchRefusal(branch.name))
     const lost = commitsOnlyOn(repo, branch)
     repo.commits = repo.commits.filter((commit) => !lost.has(commit.hash))
@@ -785,6 +829,31 @@ export class MockGitDataSource implements GitDataSource {
     if (branch.kind === 'local') repo.localBranches = repo.localBranches.filter((candidate) => candidate.name !== branch.name)
     else dropRemoteBranch(repo, branch.name)
     return { message: deletedMessage(branch.name, tipHash) }
+  }
+
+  /** The tip of a branch that may be deleted; refuses one checked out, here or in another of the repository's folders. */
+  private deletableTip(repo: SampleRepository, { kind, name }: ListedBranch): string {
+    const found = listedBranches(repo, kind).find((candidate) => candidate.name === name)
+    if (!found) throw new Error(`Unknown branch: ${name}`)
+    if (kind === 'remote') return found.tipHash
+    if (name === repo.currentBranch) throw new Error(checkedOutRefusal(name))
+    const heldIn = this.otherFolderOn(repo.id, name)
+    if (heldIn !== undefined) throw new Error(deleteHeldRefusal(name, heldIn))
+    return found.tipHash
+  }
+
+  /**
+   * The local branch that tracks `remote`. In the samples that is only ever the branch of its name: Checkout
+   * and a first push are the only ways a branch comes to track one, and both give it that name.
+   */
+  private localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | null {
+    const name = localNameOf(remote.name, remotesOf(repo))
+    const local = repo.localBranches.find((candidate) => candidate.name === name && candidate.upstream?.name === remote.name)
+    if (!local) return null
+    const checkedOut = local.name === repo.currentBranch || this.otherFolderOn(repo.id, local.name) !== undefined
+    // A branch checked out here or in another worktree can't be deleted, so it keeps its commits.
+    const commitsLost = checkedOut ? 0 : commitsOnlyOn(repo, remote, { kind: 'local', name: local.name }).size
+    return { name: local.name, tipHash: local.tipHash, checkedOut, commitsLost }
   }
 
   /** The sample remote never has anything new. */
@@ -826,7 +895,7 @@ export class MockGitDataSource implements GitDataSource {
     },
     read: async (repoId) => {
       const repo = this.listed().find(({ id }) => id === repoId)
-      return repo ? this.summaryOf(repo) : null
+      return repo ? this.summaryOf(rowOf(repo)) : null
     },
     listed: async () => new Set(this.listed().map(({ id }) => id)),
   }
@@ -981,21 +1050,41 @@ export class MockGitDataSource implements GitDataSource {
 
   /** A sample's own fetch, pull and push take no time, so only fetching them all ever has a turn to wait for. */
   private refuseWhileFetched(repoId: string): void {
-    if (this.turns.isTaken(repoId)) throw new Error(BEING_FETCHED)
+    if (this.turns.isTaken(this.row(repoId).main.id)) throw new Error(BEING_FETCHED)
   }
 
-  private summaryOf(repo: SampleRepository): Repository {
-    return { ...summaryOf(repo), fetchProblem: this.fetchProblems.of({ ...repo, problem: null }) }
+  private summaryOf(row: SampleRow): Repository {
+    const summary = summaryOf(row)
+    return { ...summary, fetchProblem: this.fetchProblems.of(summary) }
   }
 
+  /** The repositories on the list, without their worktrees. */
   private listed(): SampleRepository[] {
     return this.repositories.filter((repo) => !this.removed.has(repo.id))
   }
 
+  /** The whole list: each repository, then its worktrees. */
+  private rows(): SampleRow[] {
+    return this.listed().flatMap((repo) => this.rowsOf(repo))
+  }
+
+  /** A repository's rows. Git goes on listing a worktree that has gone after another repository was cloned in its place, which has the row. */
+  private rowsOf(main: SampleRepository): SampleRow[] {
+    const taken = new Set(this.listed().map(({ path }) => path))
+    const worktrees = (main.worktrees ?? []).filter(({ path }) => !taken.has(path))
+    return [rowOf(main), ...worktrees.map((worktree) => ({ main, served: servedWorktree(main, worktree), missing: worktree.missing === true }))]
+  }
+
+  private row(repoId: string): SampleRow {
+    const row = this.rows().find(({ served }) => served.id === repoId)
+    if (!row) throw new Error(`Unknown repository: ${repoId}`)
+    return row
+  }
+
   private repository(repoId: string): SampleRepository {
-    const repo = this.listed().find((candidate) => candidate.id === repoId)
-    if (!repo) throw new Error(`Unknown repository: ${repoId}`)
-    return repo
+    const { served, missing } = this.row(repoId)
+    if (missing) throw new Error(`${FOLDER_NOT_FOUND}: ${served.path}`)
+    return served
   }
 
   private sampleCommit(repoId: string, hash: string): SampleCommit {
@@ -1038,19 +1127,49 @@ function branchesOf(repo: SampleRepository): Branches {
   return structuredClone({ local: repo.localBranches, remote: repo.remoteBranches, remotes: remotesOf(repo) })
 }
 
-function summaryOf(repo: SampleRepository): Omit<Repository, 'fetchProblem'> {
-  const { id, name, path, currentBranch, workingTree, stashes, lastFetch } = repo
+function rowOf(repo: SampleRepository): SampleRow {
+  return { main: repo, served: repo, missing: false }
+}
+
+/** What a worktree has of its own; the rest is its repository's. */
+const OWN_TO_A_WORKTREE: ReadonlySet<PropertyKey> = new Set<keyof SampleWorktree & keyof SampleRepository>(['id', 'name', 'path', 'currentBranch', 'workingTree'])
+
+/** A worktree as a repository: what is its own is read and changed there, and everything else in its repository. */
+function servedWorktree(repo: SampleRepository, worktree: SampleWorktree): SampleRepository {
+  const ownerOf = (key: PropertyKey) => (OWN_TO_A_WORKTREE.has(key) ? worktree : repo)
+  return new Proxy(repo, {
+    get: (_repo, key) => Reflect.get(ownerOf(key), key),
+    set: (_repo, key, value) => Reflect.set(ownerOf(key), key, value),
+  })
+}
+
+/** A repository's folders that are there: its own, then its worktrees'. */
+function foldersThere(repo: SampleRepository): Pick<SampleWorktree, 'name' | 'path'>[] {
+  return [repo, ...(repo.worktrees ?? []).filter(({ missing }) => !missing)]
+}
+
+/** Gives a repository a worktree on a new branch named after its folder, as `git worktree add` does when given only a folder. */
+function addWorktree(repo: SampleRepository, { name, path }: Pick<SampleWorktree, 'name' | 'path'>): void {
+  const { tipHash } = repo.localBranches[0]!
+  repo.localBranches.push({ name, ahead: 0, behind: 0, tipHash, upstream: null })
+  labelAsLocal(repo, name, tipHash)
+  repo.worktrees = [...(repo.worktrees ?? []), { id: `added-${name}`, name, path, currentBranch: name, workingTree: [] }]
+}
+
+function summaryOf({ main, served, missing }: SampleRow): Omit<Repository, 'fetchProblem'> {
+  const { id, name, path, currentBranch, workingTree, stashes, lastFetch } = served
+  const row = { id, worktreeOf: id === main.id ? null : main.id, name, path }
+  if (missing) {
+    return { ...row, currentBranch: null, changedFileCount: 0, stashCount: 0, sync: null, lastFetch: null, latestCommit: null, problem: FOLDER_NOT_FOUND }
+  }
   return {
-    id,
-    worktreeOf: null,
-    name,
-    path,
+    ...row,
     currentBranch,
     changedFileCount: workingTree.length,
     stashCount: stashes?.length ?? 0,
-    sync: syncOf(currentBranch, branchesOf(repo)),
+    sync: syncOf(currentBranch, branchesOf(served)),
     lastFetch,
-    latestCommit: latestCommitOf(repo),
+    latestCommit: latestCommitOf(served),
     problem: null,
   }
 }
@@ -1126,14 +1245,6 @@ function listedBranches(repo: SampleRepository, kind: ListedBranch['kind']): Rem
   return kind === 'local' ? repo.localBranches : repo.remoteBranches
 }
 
-/** The tip of a branch that may be deleted; refuses the checked-out branch. */
-function deletableTip(repo: SampleRepository, { kind, name }: ListedBranch): string {
-  const found = listedBranches(repo, kind).find((candidate) => candidate.name === name)
-  if (!found) throw new Error(`Unknown branch: ${name}`)
-  if (kind === 'local' && name === repo.currentBranch) throw new Error(checkedOutRefusal(name))
-  return found.tipHash
-}
-
 /**
  * The sample remote is its own server, so the branch a sample marks as the default is the default: real git
  * asks the server at this point, whatever the repository has recorded.
@@ -1157,20 +1268,6 @@ function commitsOnlyOn(repo: SampleRepository, ...deleted: ListedBranch[]): Set<
   const reachedBy = (tips: { tipHash: string }[]) => new Set(tips.flatMap(({ tipHash }) => [...reachableFrom(repo, tipHash)]))
   const kept = reachedBy(everyBranch.filter((branch) => !isDeleted(branch)))
   return new Set([...reachedBy(everyBranch.filter(isDeleted))].filter((hash) => !kept.has(hash)))
-}
-
-/**
- * The local branch that tracks `remote`. In the samples that is only ever the branch of its name: Checkout
- * and a first push are the only ways a branch comes to track one, and both give it that name.
- */
-function localCopyOf(repo: SampleRepository, remote: ListedBranch): LocalCopy | null {
-  const name = localNameOf(remote.name, remotesOf(repo))
-  const local = repo.localBranches.find((candidate) => candidate.name === name && candidate.upstream?.name === remote.name)
-  if (!local) return null
-  const checkedOut = local.name === repo.currentBranch
-  // HEAD keeps a checked-out branch's commits, and it can't be deleted anyway.
-  const commitsLost = checkedOut ? 0 : commitsOnlyOn(repo, remote, { kind: 'local', name: local.name }).size
-  return { name: local.name, tipHash: local.tipHash, checkedOut, commitsLost }
 }
 
 /**

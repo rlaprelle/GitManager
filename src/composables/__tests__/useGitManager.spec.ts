@@ -852,6 +852,9 @@ describe('useGitManager', () => {
       return source
     }
 
+    /** What the list has at first: the samples and their worktrees. */
+    const LISTED = sampleRepositories.flatMap((repo) => [repo, ...(repo.worktrees ?? [])]).length
+
     it('searches a folder in no repository, and adds what was found after a refresh already running', async () => {
       const held = heldSource(new MockGitDataSource(undefined, 0))
       const adding = await loadedManager(held.source)
@@ -865,11 +868,12 @@ describe('useGitManager', () => {
       const added = adding.addTickedRepositories()
       await settle()
       expect(adding.runningOperation.value).toBe('addRepositories')
-      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
+      expect(adding.repositories.value).toHaveLength(LISTED)
       await held.callsTo('listRepositories')[0]!.release()
       await Promise.all([refreshing, added])
       expect(adding.runningOperation.value).toBeNull()
-      expect(adding.repositories.value).toHaveLength(20)
+      // The twelve, and the worktree one of them has.
+      expect(adding.repositories.value).toHaveLength(LISTED + 13)
       expect(adding.repository.value?.name).toBe('inventory-service')
       expect(adding.status.value).toBe('Added 12 repositories')
     })
@@ -970,7 +974,7 @@ describe('useGitManager', () => {
       const fetching = adding.fetchRemote()
       await settle()
       await adding.addTickedRepositories()
-      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
+      expect(adding.repositories.value).toHaveLength(LISTED)
       expect(adding.folderSearch.value).not.toBeNull()
       await held.callsTo('fetch')[0]!.release()
       await fetching
@@ -979,7 +983,7 @@ describe('useGitManager', () => {
     it('opens a repository that was already listed when it is added again', async () => {
       const adding = await loadedManager(addingSource('storefront', 'storefront-web is already in the list'))
       await adding.addRepository()
-      expect(adding.repositories.value).toHaveLength(sampleRepositories.length)
+      expect(adding.repositories.value).toHaveLength(LISTED)
       expect(adding.repository.value?.name).toBe('storefront-web')
       expect(adding.uncommittedSelected.value).toBe(true)
       expect(adding.status.value).toBe('storefront-web is already in the list')
@@ -995,7 +999,7 @@ describe('useGitManager', () => {
       }
       const adding = await loadedManager(source)
       await adding.addRepository()
-      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
+      expect(adding.shownRepositories.value.map((repo) => repo.id)).toEqual(['buildtools', 'buildtools-gradle', 'buildtools-old', 'buildtools-release', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse'])
       expect(adding.repository.value?.name).toBe('dotfiles')
       expect(adding.status.value).toBe('Added dotfiles')
     })
@@ -1080,6 +1084,8 @@ describe('useGitManager', () => {
 
     it('removing the last repository leaves nothing open', async () => {
       for (const { id } of sampleRepositories) await gm.removeRepository(id)
+      // A removed repository's worktrees leave the screen when the list is read again.
+      await gm.refresh()
       expect(gm.repositories.value).toEqual([])
       expect(gm.repository.value).toBeUndefined()
       expect(gm.commits.value).toEqual([])

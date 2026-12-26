@@ -23,12 +23,14 @@ async function start(storage = memoryStorage(), change: (source: MockGitDataSour
   return { gm, storage }
 }
 
-/** The list with these repositories' folders gone. */
+/** The list with these repositories' folders gone: their worktrees, whose git folder was in them, are no longer found. */
 function withoutFolders(...ids: string[]) {
   return (source: MockGitDataSource) => {
     const list = source.listRepositories.bind(source)
     source.listRepositories = async () =>
-      (await list()).map((repo) => (ids.includes(repo.id) ? { ...repo, currentBranch: null, problem: 'Folder not found' } : repo))
+      (await list())
+        .filter((repo) => repo.worktreeOf === null || !ids.includes(repo.worktreeOf))
+        .map((repo) => (ids.includes(repo.id) ? { ...repo, currentBranch: null, problem: 'Folder not found' } : repo))
   }
 }
 
@@ -116,7 +118,10 @@ describe('opening the app again', () => {
 
 describe('the order of the list', () => {
   const shown = (gm: ReturnType<typeof useGitManager>) => gm.shownRepositories.value.map((repo) => repo.id)
-  const BY_NAME = ['buildtools', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse']
+  const BY_NAME = ['buildtools', 'buildtools-gradle', 'buildtools-old', 'buildtools-release', 'dotfiles', 'inventory', 'pricing', 'storefront', 'support', 'tokens', 'warehouse']
+
+  /** build-tools and its worktrees that can be read, which share their latest commit. */
+  const BUILD_TOOLS_THERE = ['buildtools', 'buildtools-gradle', 'buildtools-release']
 
   it('is by name until another is picked', async () => {
     const { gm } = await start()
@@ -127,8 +132,8 @@ describe('the order of the list', () => {
   it('is by the latest commit once picked, whatever is opened, also after a restart', async () => {
     const { gm, storage } = await start()
     gm.setRepositoryOrder('commit')
-    // Each sample's latest commit is older than the one added before it.
-    const byCommit = ['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles', 'support', 'tokens', 'warehouse']
+    // Each sample's latest commit is older than the one added before it; a missing worktree's isn't known.
+    const byCommit = ['inventory', 'pricing', 'storefront', ...BUILD_TOOLS_THERE, 'dotfiles', 'support', 'tokens', 'warehouse', 'buildtools-old']
     expect(shown(gm)).toEqual(byCommit)
     await gm.selectRepository('dotfiles')
     await gm.moveToRepository('buildtools')
@@ -149,7 +154,7 @@ describe('the order of the list', () => {
       await gm.selectRepository('storefront')
       gm.setCommitDraft({ summary: 'Show the empty cart', description: '' })
       await gm.commitStaged()
-      expect(shown(gm)).toEqual(['storefront', 'inventory', 'pricing', 'buildtools', 'dotfiles', 'support', 'tokens', 'warehouse'])
+      expect(shown(gm)).toEqual(['storefront', 'inventory', 'pricing', ...BUILD_TOOLS_THERE, 'dotfiles', 'support', 'tokens', 'warehouse', 'buildtools-old'])
     } finally {
       vi.useRealTimers()
     }
@@ -167,14 +172,14 @@ describe('the order of the list', () => {
     gm.setRepositoryOrder('commit')
     await gm.addRepository()
     expect(gm.repository.value?.id).toBe('pricing')
-    expect(shown(gm)).toEqual(['inventory', 'pricing', 'storefront', 'buildtools', 'dotfiles', 'support', 'tokens', 'warehouse'])
+    expect(shown(gm)).toEqual(['inventory', 'pricing', 'storefront', ...BUILD_TOOLS_THERE, 'dotfiles', 'support', 'tokens', 'warehouse', 'buildtools-old'])
   })
 
   it('keeps the pinned ones on top, at once and after a restart, and forgets a pin with its repository', async () => {
     const { gm, storage } = await start()
     gm.togglePinnedRepository('storefront')
     gm.togglePinnedRepository('pricing')
-    const pinnedFirst = ['pricing', 'storefront', 'buildtools', 'dotfiles', 'inventory', 'support', 'tokens', 'warehouse']
+    const pinnedFirst = ['pricing', 'storefront', ...BY_NAME.filter((id) => id !== 'pricing' && id !== 'storefront')]
     expect(shown(gm)).toEqual(pinnedFirst)
     expect(shown((await start(storage)).gm)).toEqual(pinnedFirst)
 
@@ -192,7 +197,7 @@ describe('finding a repository', () => {
     gm.togglePinnedRepository('storefront')
     expect(found(gm)).toEqual(gm.shownRepositories.value.map((repo) => repo.id))
     gm.findText.value = 'o'
-    expect(found(gm)).toEqual(['buildtools', 'dotfiles', 'inventory', 'storefront', 'support', 'tokens', 'warehouse'])
+    expect(found(gm)).toEqual(['buildtools', 'buildtools-gradle', 'buildtools-old', 'buildtools-release', 'dotfiles', 'inventory', 'storefront', 'support', 'tokens', 'warehouse'])
     gm.findText.value = 'dev'
     expect(found(gm)[0]).toBe('buildtools')
     gm.findText.value = ''
@@ -210,7 +215,7 @@ describe('finding a repository', () => {
 
   it('goes by a filter too, which is kept through a refresh and while others are opened, and not at the next start', async () => {
     const { gm, storage } = await start()
-    expect(gm.filterCounts.value).toEqual({ any: 4, changes: 1, push: 3, pull: 1, problem: 1 })
+    expect(gm.filterCounts.value).toEqual({ any: 6, changes: 2, push: 3, pull: 1, problem: 2 })
     gm.repositoryFilter.value = 'push'
     const toPush = ['inventory', 'storefront', 'warehouse']
     expect(found(gm)).toEqual(toPush)
@@ -276,14 +281,14 @@ describe('finding a repository', () => {
       held.hold('getWorkingTreeFiles', 'listRepositories')
       const committing = gm.commitStaged()
       await settle()
-      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([1, ['storefront']])
+      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([2, ['buildtools-release', 'storefront']])
       await held.callsTo('getWorkingTreeFiles')[0]!.release()
       await settle()
-      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([0, ['storefront']])
+      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([1, ['buildtools-release', 'storefront']])
       held.letThrough('getWorkingTreeFiles')
       await held.callsTo('listRepositories')[0]!.release()
       await committing
-      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([0, ['storefront']])
+      expect([gm.filterCounts.value.changes, found(gm)]).toEqual([1, ['buildtools-release', 'storefront']])
     })
 
     it('keeps the row through a checkout of a branch with nothing to push, and while the branches are not known', async () => {
