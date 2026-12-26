@@ -235,6 +235,152 @@ test.describe('the order of the list', () => {
   })
 })
 
+test.describe('the worktrees of a repository', () => {
+  const pane = (page: Page) => sidebar(page).getByRole('region', { name: 'Repositories' })
+  const rows = (page: Page) => pane(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
+  const fold = (page: Page) => pane(page).getByRole('button', { name: 'Worktrees of build-tools' })
+  const openOne = (page: Page) => header(page).getByTestId('header-repo')
+  const others = ['dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
+  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map(named))
+  const search = (page: Page) => pane(page).getByRole('button', { name: 'Find or filter repositories' })
+
+  test('are folded away under it until its button shows them, and the open one keeps its row', async ({ page }) => {
+    await expect(fold(page)).toHaveAttribute('aria-expanded', 'false')
+    await expect(fold(page)).toHaveText('3')
+    await fold(page).click()
+    await expect(fold(page)).toHaveAttribute('aria-expanded', 'true')
+    await expect(fold(page)).toBeFocused()
+    await expectRows(page, 'build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', ...others)
+    await expect(openOne(page)).toHaveText('inventory-service')
+
+    await row(page, 'build-tools-gradle').click()
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('spike/gradle-9')
+    await fold(page).click()
+    await expectRows(page, 'build-tools', 'build-tools-gradle', ...others)
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+  })
+
+  test('show folded or not when a filter or the text finds them, and Enter opens the one found, not its repository', async ({ page }) => {
+    await search(page).click()
+    await pane(page).getByRole('button', { name: /^Uncommitted changes/ }).click()
+    await expectRows(page, 'build-tools', 'build-tools-release', 'storefront-web')
+    await expect(fold(page)).toHaveCount(0)
+    await search(page).click()
+
+    await search(page).click()
+    await page.keyboard.type('gradle')
+    await expectRows(page, 'build-tools', 'build-tools-gradle')
+    await page.keyboard.press('Enter')
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await expect(row(page, 'build-tools-gradle')).toBeFocused()
+  })
+
+  test('are marked as one whose folder has gone, with what to do about it', async ({ page }) => {
+    await fold(page).click()
+    const missing = row(page, 'build-tools-old')
+    await expect(missing).toContainText('Folder not found')
+    await expect(missing).toHaveAccessibleName('build-tools-old Folder not found, worktree of build-tools')
+    await expect(missing).toHaveAccessibleDescription(/Worktree of build-tools .*run “git worktree prune” in its repository to clear it/)
+  })
+
+  test('keep their marks under the mouse, and are passed by the keys, which rest on one whose folder has gone', async ({ page }) => {
+    await fold(page).click()
+    const release = rows(page).filter({ has: page.getByRole('button', { name: named('build-tools-release') }) })
+    await release.hover()
+    await expect(release.getByTestId('changed-count')).toBeVisible()
+    await expect(release.getByRole('button')).toHaveCount(1)
+
+    await row(page, 'build-tools').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-gradle')).toBeFocused()
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-old')).toBeFocused()
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-release')).toBeFocused()
+    await expect(openOne(page)).toHaveText('build-tools-release')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'dotfiles')).toBeFocused()
+    await expect(openOne(page)).toHaveText('dotfiles')
+  })
+
+  test('leave the keyboard on the open repository when Esc folds away the one it rests on', async ({ page }) => {
+    await search(page).click()
+    await page.keyboard.type('tools-old')
+    await expectRows(page, 'build-tools', 'build-tools-old')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-old')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expectRows(page, 'build-tools', ...others)
+    await expect(row(page, 'inventory-service')).toBeFocused()
+  })
+
+  test('fold and unfold with the keyboard, which stays on the button, the last of its row’s', async ({ page }) => {
+    await row(page, 'build-tools').click()
+    for (let presses = 0; presses < 3; presses++) await page.keyboard.press('ArrowRight')
+    await expect(fold(page)).toBeFocused()
+    for (const count of [11, 8]) {
+      await page.keyboard.press('Enter')
+      await expect(rows(page)).toHaveCount(count)
+      await expect(fold(page)).toBeFocused()
+    }
+    // One Tab stop: the row's own buttons, then out of the list.
+    await page.keyboard.press('Tab')
+    await expect(pane(page).locator('[role="grid"] :focus')).toHaveCount(0)
+  })
+
+  for (const [key, next] of [['ArrowDown', 'dotfiles'], ['ArrowUp', 'build-tools']] as const) {
+    test(`the row of the open one goes as ${key} leaves it, with the focus on the row the key went to`, async ({ page }) => {
+      await fold(page).click()
+      await row(page, 'build-tools-gradle').click()
+      await fold(page).click()
+      await expectRows(page, 'build-tools', 'build-tools-gradle', ...others)
+      await row(page, 'build-tools-gradle').focus()
+      await page.keyboard.press(key)
+      await expect(openOne(page)).toHaveText(next)
+      await expectRows(page, 'build-tools', ...others)
+      await expect(row(page, next)).toBeFocused()
+      await expect(row(page, next)).toHaveAttribute('aria-pressed', 'true')
+      // And on from there, by the rows as they now are.
+      await page.keyboard.press(key === 'ArrowDown' ? 'ArrowUp' : 'ArrowDown')
+      const back = key === 'ArrowDown' ? 'build-tools' : 'dotfiles'
+      await expect(row(page, back)).toBeFocused()
+      await expect(row(page, back)).toHaveAttribute('aria-pressed', 'true')
+    })
+  }
+
+  for (const view of ['compact', 'detailed'] as const) {
+    test(`fit the pane at the smallest desktop size when ${view}, the count and the arrow in sight`, async ({ page }) => {
+      await page.setViewportSize(SMALLEST_DESKTOP)
+      if (view === 'detailed') await showDetailedRepositories(page)
+      await fold(page).click()
+      await expect(rows(page)).toHaveCount(11)
+      const overflow = await page.evaluate(() => {
+        const { scrollWidth, scrollHeight, clientWidth, clientHeight } = document.documentElement
+        return [scrollWidth - clientWidth, scrollHeight - clientHeight]
+      })
+      expect(overflow).toEqual([0, 0])
+      const box = (await pane(page).boundingBox())!
+      const parts = [fold(page), fold(page).locator('svg')]
+      for (const part of parts) {
+        const { x, width } = (await part.boundingBox())!
+        expect(x).toBeGreaterThan(box.x)
+        expect(x + width).toBeLessThanOrEqual(box.x + box.width)
+        await expect(part).toBeInViewport({ ratio: 1 })
+      }
+      // Pin and Remove come up to the left of it, over nothing.
+      await rows(page).first().hover()
+      const remove = (await pane(page).getByRole('button', { name: 'Remove build-tools from the list' }).boundingBox())!
+      expect(remove.x + remove.width).toBeLessThanOrEqual((await fold(page).boundingBox())!.x)
+      const [repository, worktree] = [await row(page, 'build-tools').boundingBox(), await row(page, 'build-tools-gradle').boundingBox()]
+      expect(worktree!.x - repository!.x).toBe(16)
+    })
+  }
+})
+
 test.describe('finding a repository', () => {
   const box = (page: Page) => sidebar(page).getByRole('textbox', { name: 'Find a repository' })
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')

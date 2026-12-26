@@ -11,8 +11,8 @@ export interface RepositoryListRow {
   worktreeCount: number
   unfolded: boolean
   /**
-   * False for a row shown for another's sake: a match's repository, or the open one kept in sight. With nothing looked
-   * for, every row matches.
+   * False, in a narrowed list, for a row shown for another reason than matching: it is a match's repository, or the open
+   * one kept in sight. While nothing narrows the list every row matches, the open worktree of a folded repository too.
    */
   matches: boolean
 }

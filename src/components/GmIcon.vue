@@ -21,6 +21,8 @@ export type IconName =
   | 'arrow-left'
   | 'arrow-up'
   | 'arrow-down'
+  | 'chevron-right'
+  | 'chevron-down'
   | 'check'
   | 'info'
   | 'copy'
@@ -143,6 +145,12 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
     <template v-else-if="name === 'arrow-down'">
       <path d="M12 4v15" />
       <path d="M6 13l6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'chevron-right'">
+      <path d="M9 6l6 6-6 6" />
+    </template>
+    <template v-else-if="name === 'chevron-down'">
+      <path d="M6 9l6 6 6-6" />
     </template>
     <template v-else-if="name === 'check'">
       <path d="M5 12.5l4.5 4.5L19 7.5" />

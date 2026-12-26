@@ -157,6 +157,7 @@ const {
   repositoryView,
   setRepositoryView,
   repositoryRows,
+  toggleFold,
   findText,
   repositoryFilter,
   filterCounts,
@@ -478,7 +479,7 @@ onUnmounted(() => {
           <RepositoryList
             ref="repositoryList"
             :class="paneSizes.repositories !== null && sizedRepositories"
-            :repositories="repositoryRows.map((row) => row.repository)"
+            :rows="repositoryRows"
             :selected-id="repository.id"
             :can-clone="canClone"
             :view="repositoryView"
@@ -503,6 +504,7 @@ onUnmounted(() => {
             @view="setRepositoryView"
             @order="setRepositoryOrder"
             @toggle-pin="togglePinnedRepository"
+            @toggle-fold="toggleFold"
           />
           <PaneDivider
             orientation="horizontal"

@@ -895,6 +895,19 @@ describe('App', () => {
     expect(options.some((texts) => offered.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
   })
 
+  it('unfolds a repository’s worktrees and folds them away again, but for the one that is open', async () => {
+    const wrapper = await mountApp()
+    const names = () => wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
+    const fold = wrapper.get('button[aria-label="Worktrees of build-tools"]')
+    await fold.trigger('click')
+    expect(names().slice(0, 5)).toEqual(['build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles'])
+    await wrapper.get('[aria-label^="build-tools-gradle on"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('build-tools-gradle')
+    await fold.trigger('click')
+    expect(names().slice(0, 3)).toEqual(['build-tools', 'build-tools-gradle', 'dotfiles'])
+  })
+
   it('goes to the box that finds a repository with Ctrl+K, but not from a dialog, and opens what it finds', async () => {
     const wrapper = mount(App, { props: { source: new MockGitDataSource(), comparePaths: SAMPLE_COMPARE_PATHS }, attachTo: document.body })
     const ctrlK = (init: KeyboardEventInit = {}) => {

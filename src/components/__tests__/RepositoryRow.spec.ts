@@ -33,6 +33,66 @@ const remove = (row: ReturnType<typeof mountRow>) => row.get('button[aria-label=
 const shownIn = (row: ReturnType<typeof mountRow>) =>
   own(row).findAll('span').filter((span) => span.element.childElementCount === 0).map((span) => span.text())
 
+const HOTFIX: Repository = { ...WEB, id: 'fix', name: 'hotfix', path: 'C:\\dev\\hotfix', worktreeOf: 'web' }
+
+const VIEWS = ['compact', 'detailed'] as const
+
+describe('RepositoryRow of a repository with worktrees', () => {
+  const mountWith = (worktreeCount: number, unfolded = false, view: RepositoryView = 'compact') =>
+    mount(RepositoryRow, { props: { repository: WEB, view, pinned: false, selected: false, tabindex: -1, worktreeCount, unfolded } })
+
+  it('ends with their number and an arrow, in a cell of its own, that folds and unfolds them', async () => {
+    for (const view of VIEWS) {
+      const row = mountWith(3, false, view)
+      const fold = row.get('button[aria-label="Worktrees of storefront-web"]')
+      expect(fold.text()).toBe('3')
+      expect(fold.attributes()).toMatchObject({ 'aria-expanded': 'false', tabindex: '-1', title: '3 worktrees' })
+      expect(fold.element.parentElement!.getAttribute('role')).toBe('gridcell')
+      expect(row.findAll('button').at(-1)!.element).toBe(fold.element)
+      const arrow = fold.get('svg').html()
+      await fold.trigger('click')
+      expect(row.emitted('toggleFold')).toHaveLength(1)
+      expect(row.emitted('select')).toBeUndefined()
+      await row.setProps({ unfolded: true })
+      expect(fold.attributes('aria-expanded')).toBe('true')
+      expect(fold.get('svg').html()).not.toBe(arrow)
+    }
+  })
+
+  it('says their number in its name, and has no such button without any', () => {
+    expect(own(mountWith(3)).attributes('aria-label')).toBe('storefront-web on develop, 2 ahead, 1 behind, 7 changed, 3 worktrees')
+    expect(mountWith(0).find('[aria-expanded]').exists()).toBe(false)
+  })
+})
+
+describe('RepositoryRow of a worktree', () => {
+  const mountWorktree = (repository = HOTFIX, view: RepositoryView = 'compact', pinned = false) =>
+    mount(RepositoryRow, { props: { repository, view, pinned, selected: false, tabindex: 0, repositoryName: 'storefront-web' } })
+
+  it('says whose it is, in its name and its title', () => {
+    for (const view of VIEWS) {
+      const row = own(mountWorktree(HOTFIX, view))
+      expect(row.attributes('aria-label')).toBe('hotfix on develop, 2 ahead, 1 behind, 7 changed, worktree of storefront-web')
+      expect(row.attributes('title')).toContain('Worktree of storefront-web')
+    }
+  })
+
+  it('has neither Pin nor Remove, so nothing hides its marks', () => {
+    for (const view of VIEWS) {
+      for (const repository of [HOTFIX, { ...GONE, worktreeOf: 'web' }]) {
+        const row = mountWorktree(repository, view)
+        expect(row.findAll('button')).toHaveLength(1)
+        expect(row.html()).not.toContain('group-hover')
+      }
+    }
+  })
+
+  it('never shows a pin, which one pinned before it was listed under its repository may still have', () => {
+    const icon = (pinned: boolean) => own(mountWorktree(HOTFIX, 'detailed', pinned)).get('svg').html()
+    expect(icon(true)).toBe(icon(false))
+  })
+})
+
 describe('RepositoryRow', () => {
   it('keeps to the name, the branch, how it stands with its remote and the number of changed files when compact', () => {
     const row = mountRow()
