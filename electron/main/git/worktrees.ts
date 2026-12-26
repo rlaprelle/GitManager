@@ -1,0 +1,90 @@
+import { join, normalize } from 'node:path'
+import { folderKey } from '../folders'
+import { type GitFolder, appPathOf, isFolderOn, runGitIn } from './host/GitHost'
+
+/** The folders of one repository: its main working folder, and the worktrees linked to it. */
+export interface RepositoryFamily {
+  /** The git folder they share, as an app path. */
+  commonDir: string
+  /** The main working folder; null when there is none to show (a bare repository). */
+  main: string | null
+  /** The linked worktrees, there or not; [] when `main` is null. */
+  worktrees: string[]
+}
+
+interface ListedWorktree {
+  path: string
+  bare: boolean
+}
+
+/** The entries of `git worktree list --porcelain -z`, the main one first. */
+export function parseWorktreeList(output: string): ListedWorktree[] {
+  return output
+    .split('\0\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const [worktree = '', ...attributes] = entry.split('\0')
+      return { path: worktree.slice('worktree '.length), bare: attributes.includes('bare') }
+    })
+}
+
+/**
+ * The folders of the repository `folder` is one of. Rejects when git can't read it. One process, and a second only
+ * where there are worktrees: the list may hold many repositories.
+ */
+export async function familyOf(folder: GitFolder): Promise<RepositoryFamily> {
+  const [gitDir, commonDir] = await gitFoldersOf(folder, '--git-dir', '--git-common-dir')
+  const listed = (await hasWorktrees(folder, commonDir!)) ? await listWorktrees(folder) : []
+  const [first, ...linked] = listed
+  // Only a main working folder's own git folder is the shared one. Git's list can't be asked: in a submodule it names
+  // the git folder instead.
+  const main = isSameFolder(gitDir!, commonDir!) ? folder.path : workingFolderOf(first, commonDir!)
+  return { commonDir: commonDir!, main, worktrees: main === null ? [] : linked.map(({ path }) => path) }
+}
+
+/** The git folder a repository's working folders share, as an app path. */
+export async function commonDirOf(folder: GitFolder): Promise<string> {
+  const [commonDir] = await gitFoldersOf(folder, '--git-common-dir')
+  return commonDir!
+}
+
+/**
+ * Whether a worktree's folder is there, with its `.git` in it. Without that file, git run in a worktree kept inside its
+ * repository's folder answers for the repository around it.
+ */
+export async function isWorktreeThere(folder: GitFolder): Promise<boolean> {
+  return (await isFolderOn(folder)) && (await hasDotGit(folder))
+}
+
+/** Whether a folder has a `.git` in it: a folder, or a worktree's or submodule's file. */
+export async function hasDotGit(folder: GitFolder): Promise<boolean> {
+  return folder.host.files.stat(join(folder.path, '.git')).then(
+    () => true,
+    () => false,
+  )
+}
+
+/** The answers of `rev-parse` to options that each print a folder. */
+async function gitFoldersOf(folder: GitFolder, ...options: string[]): Promise<string[]> {
+  const printed = await runGitIn(folder, ['rev-parse', '--path-format=absolute', ...options])
+  return printed.trim().split('\n').map((path) => normalize(appPathOf(folder, path)))
+}
+
+function hasWorktrees({ host }: GitFolder, commonDir: string): Promise<boolean> {
+  return isFolderOn({ host, path: join(commonDir, 'worktrees') })
+}
+
+async function listWorktrees(folder: GitFolder): Promise<ListedWorktree[]> {
+  const listed = parseWorktreeList(await runGitIn(folder, ['worktree', 'list', '--porcelain', '-z']))
+  return listed.map(({ path, bare }) => ({ path: normalize(appPathOf(folder, path)), bare }))
+}
+
+/** The working folder git's first entry names; null when it names only a git folder (a bare repository's, a submodule's). */
+function workingFolderOf(first: ListedWorktree | undefined, commonDir: string): string | null {
+  if (!first || first.bare || isSameFolder(first.path, commonDir)) return null
+  return first.path
+}
+
+function isSameFolder(one: string, other: string): boolean {
+  return folderKey(one) === folderKey(other)
+}

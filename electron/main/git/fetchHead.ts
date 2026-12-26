@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { type GitFolder, type HostFiles, appPathOf, runGitIn } from './host/GitHost'
 
 interface FileSnapshot {
@@ -6,10 +7,17 @@ interface FileSnapshot {
   modified: Date
 }
 
-/** When FETCH_HEAD was last written, which git does on every fetch; null if never. */
-export async function lastFetchTime(folder: GitFolder): Promise<string | null> {
-  const found = await folder.host.files.stat(await fetchHeadPath(folder)).catch(() => null)
-  return found ? found.mtime.toISOString() : null
+/**
+ * When a repository was last fetched, from any of its folders; null if never. Git writes FETCH_HEAD on every fetch, in
+ * the git folder of the working folder it ran in: `commonDir` for the main one, a folder in its `worktrees` for another.
+ */
+export async function lastFetchIn(files: HostFiles, commonDir: string): Promise<string | null> {
+  const worktrees = join(commonDir, 'worktrees')
+  const names = await files.readdir(worktrees).catch(() => [])
+  const gitDirs = [commonDir, ...names.map((name) => join(worktrees, name))]
+  const found = await Promise.all(gitDirs.map((gitDir) => files.stat(join(gitDir, 'FETCH_HEAD')).catch(() => null)))
+  const times = found.filter((stats) => stats !== null).map(({ mtime }) => mtime.getTime())
+  return times.length > 0 ? new Date(Math.max(...times)).toISOString() : null
 }
 
 /**

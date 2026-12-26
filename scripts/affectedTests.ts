@@ -41,6 +41,7 @@ export const AREA_MAP: Readonly<Record<string, readonly Area[]>> = {
   'src/composables/repositoryListMemory.ts': ['repositories'],
   'electron/main/git/cloneInto.ts': ['repositories'],
   'electron/main/git/parts/GitRepositories.ts': ['repositories'],
+  'electron/main/git/worktrees.ts': ['repositories'],
   'electron/main/library/findRepositories.ts': ['repositories'],
   'electron/main/library/folderSearch.ts': ['repositories'],
   'electron/main/git/host/processTree.ts': ['repositories'],
