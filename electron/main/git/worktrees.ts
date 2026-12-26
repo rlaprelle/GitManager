@@ -60,16 +60,20 @@ export async function commonDirOf(folder: GitFolder): Promise<string> {
  * repository around it. Null when it may.
  */
 export async function whyNotOpen(folder: GitFolder, { isWorktree }: { isWorktree: boolean }): Promise<string | null> {
-  if (await isWorktreeThere(folder)) return null
+  if (await (isWorktree ? isWorktreeThere(folder) : hasDotGit(folder))) return null
   return !isWorktree && (await isFolderOn(folder)) ? NOT_A_REPOSITORY : FOLDER_NOT_FOUND
 }
 
 /**
- * Whether a worktree's folder is there, with its `.git` in it. Without that file, git run in a worktree kept inside its
- * repository's folder answers for the repository around it.
+ * Whether a worktree's folder is there, with its `.git` in it. Without that, git run in a worktree kept inside its
+ * repository's folder answers for the repository around it. A worktree's `.git` is always a file: a folder is that of a
+ * repository made where the worktree used to be, which git goes on listing.
  */
 export async function isWorktreeThere(folder: GitFolder): Promise<boolean> {
-  return (await isFolderOn(folder)) && (await hasDotGit(folder))
+  return folder.host.files.stat(join(folder.path, '.git')).then(
+    (dotGit) => dotGit.isFile(),
+    () => false,
+  )
 }
 
 /** Whether a folder has a `.git` in it: a folder, or a worktree's or submodule's file. */

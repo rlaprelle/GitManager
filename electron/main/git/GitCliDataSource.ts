@@ -55,7 +55,7 @@ import { mapAtMost } from '../../../src/lib/atMost'
 import { repositoryIdOf } from '../../../src/lib/worktrees'
 import { folderKey } from '../folders'
 import type { ListedFolder } from '../library/listedFolders'
-import type { RepositoryLibrary, StoredRepository } from '../library/RepositoryLibrary'
+import type { FolderToAdd, RepositoryLibrary, StoredRepository } from '../library/RepositoryLibrary'
 import type { GitParts } from './gitParts'
 import type { GitFolder } from './host/GitHost'
 import { GitError } from './host/runGit'
@@ -89,8 +89,8 @@ export class GitCliDataSource implements GitDataSource {
   ) {}
 
   async listRepositories(): Promise<Repository[]> {
-    const saved = await this.library.list()
-    return this.summarizeAll(this.library.showing(saved, await this.familiesOf(saved)))
+    const reading = await this.library.beginReading()
+    return this.summarizeAll(await this.library.showing(reading, await this.familiesOf(reading.saved)))
   }
 
   /**
@@ -129,7 +129,8 @@ export class GitCliDataSource implements GitDataSource {
   /** Clones into the folder chooseCloneFolder remembered (see `cloneInto.ts`), then lists and summarizes the clone. */
   async cloneRepository(request: CloneRequest, onProgress?: (progress: CloneProgress) => void): Promise<AddRepositoryResult> {
     const stored = await this.library.clone((parent, signal) => this.parts.repositories.clone(parent, request, signal, onProgress))
-    const listed = await this.summarizeAll(await this.readAgain([stored.id]))
+    await this.readAgain([stored.id])
+    const listed = await this.summarizeAll(await this.library.rowsOf(stored.id))
     const [clone] = listed
     return { repository: clone!, listed, message: repositoryMessage('Cloned', clone!) }
   }
@@ -380,8 +381,9 @@ export class GitCliDataSource implements GitDataSource {
   }
 
   /** The main folder of the repository a folder is of; the folder itself where git names none, or can't read it. */
-  private async mainFolderOf(path: string): Promise<string> {
-    return (await this.familyIn(path))?.main ?? path
+  private async mainFolderOf(path: string): Promise<FolderToAdd> {
+    const family = await this.familyIn(path)
+    return { path: family?.main ?? path, commonDir: family?.commonDir ?? null }
   }
 
   /** Null for a folder git can't read: its row says why. */
@@ -398,22 +400,26 @@ export class GitCliDataSource implements GitDataSource {
    * the list. Those on it are read again first: one shown only because of a saved worktree goes when that worktree can't
    * be read any more, and is then new.
    */
-  private async addWithWorktrees(folders: readonly string[]): Promise<{ listed: Repository[]; isNew: boolean }> {
-    const alreadyThere = await this.readAgain((await this.library.shownAt(folders)).map(({ id }) => id))
+  private async addWithWorktrees(folders: readonly FolderToAdd[]): Promise<{ listed: Repository[]; isNew: boolean }> {
+    await this.readAgain((await this.library.shownAt(folders.map(({ path }) => path))).map(({ id }) => id))
     const added = await this.library.addRepositories(folders)
     const fresh = added.filter((one) => one.added).map(({ repository }) => repository.id)
-    const rows = [...alreadyThere, ...(await this.readAgain(fresh))]
-    const repositoryIds = new Set(added.map(({ repository }) => repositoryIdOf(rows.find(({ id }) => id === repository.id)!)))
-    const listed = [...repositoryIds].flatMap((repoId) => rows.filter((row) => repositoryIdOf(row) === repoId))
-    return { listed: await this.summarizeAll(listed), isNew: fresh.length > 0 }
+    await this.readAgain(fresh)
+    const rows = await Promise.all(added.map(({ repository }) => this.library.rowsOf(repository.id)))
+    const once = [...new Map(rows.flat().map((row) => [row.id, row])).values()]
+    return { listed: await this.summarizeAll(once), isNew: fresh.length > 0 }
   }
 
-  /** Asks git again which folders the repositories of these rows have, and answers their rows. */
-  private async readAgain(repoIds: readonly string[]): Promise<ListedFolder[]> {
+  /** Asks git again which folders the repositories of these rows have, for the library to remember. */
+  private async readAgain(repoIds: readonly string[]): Promise<void> {
     const rows = await Promise.all(repoIds.map((repoId) => this.library.rowsOf(repoId)))
     const ids = new Set(rows.flat().map(({ id }) => id))
-    const saved = await this.library.list()
-    return this.library.alsoShowing(saved, await this.familiesOf(saved.filter(({ id }) => ids.has(id))))
+    const reading = await this.library.beginReading()
+    const families = await this.familiesOf(reading.saved.filter(({ id }) => ids.has(id)))
+    // Git goes on listing a worktree whose folder another repository has since taken: what is saved there says whose it is.
+    const worktrees = new Set([...families.values()].flatMap((family) => family?.worktrees ?? []).map(folderKey))
+    const alsoSaved = reading.saved.filter(({ id, path }) => !families.has(id) && worktrees.has(folderKey(path)))
+    this.library.alsoShowing(reading, new Map([...families, ...(await this.familiesOf(alsoSaved))]))
   }
 
   /** Reads each row, and what a repository's folders share only once: in its own folder, or in the row's when that isn't among them. */

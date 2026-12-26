@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import type { Stats } from 'node:fs'
 import { join } from 'node:path'
@@ -64,11 +64,11 @@ describe('RepositoryLibrary', () => {
     await mkdir(plain)
     const saved = [{ id: 'here', path: root }, { id: 'plain', path: plain }]
     const library = new RepositoryLibrary(catalogOf(saved), noPicker, onThisComputer)
-    library.showing(saved, new Map([['here', { commonDir: join(root, '.git'), main: root, worktrees: [worktree] }], ['plain', null]]))
+    await library.showing(await library.beginReading(), new Map([['here', { commonDir: join(root, '.git'), main: root, worktrees: [worktree] }], ['plain', null]]))
 
     await expect(library.folderOf(folderId(worktree))).rejects.toThrow(`Folder not found: ${worktree}`)
     await expect(library.folderOf('plain')).rejects.toThrow(`No longer a git repository: ${plain}`)
-    await mkdir(join(worktree, '.git'))
+    await writeFile(join(worktree, '.git'), 'gitdir: elsewhere\n')
     expect(await library.folderOf(folderId(worktree))).toEqual({ host: here, path: worktree })
   })
 
@@ -76,7 +76,7 @@ describe('RepositoryLibrary', () => {
     const saved = [{ id: 'here', path: root }, { id: 'other', path: join(root, 'other') }]
     const library = new RepositoryLibrary(catalogOf(saved), noPicker, onThisComputer)
     const worktree = join(root, 'worktree')
-    library.showing(saved, new Map([['here', { commonDir: join(root, '.git'), main: root, worktrees: [worktree] }], ['other', null]]))
+    await library.showing(await library.beginReading(), new Map([['here', { commonDir: join(root, '.git'), main: root, worktrees: [worktree] }], ['other', null]]))
 
     const ids = ['here', folderId(worktree)]
     expect((await library.rowsOf('here')).map(({ id }) => id)).toEqual(ids)

@@ -1020,6 +1020,20 @@ describe('useGitManager', () => {
       expect(adding.status.value).toBe('Added dotfiles')
     })
 
+    it('puts a repository added in the place of the row its folder had', async () => {
+      const source = new MockGitDataSource()
+      const [first] = await source.listRepositories()
+      const listRepositories = source.listRepositories.bind(source)
+      const [worktree, own] = [{ ...first!, id: 'folder-1', worktreeOf: 'storefront' }, first!]
+      source.listRepositories = async () => (await listRepositories()).map((repo) => (repo.id === own.id ? worktree : repo))
+      const adding = await loadedManager(source)
+      expect(adding.repositories.value.map(({ id }) => id)).toContain('folder-1')
+      source.addRepository = async () => ({ repository: own, listed: [own], message: 'Added it' })
+      await adding.addRepository()
+      expect(adding.repositories.value.filter(({ path }) => path === own.path).map(({ id }) => id)).toEqual([own.id])
+      expect(adding.repository.value?.id).toBe(own.id)
+    })
+
     it('leaves everything as it was when the user cancels', async () => {
       const source = new MockGitDataSource()
       source.addRepository = async () => ({ repository: null, listed: [], message: '' })

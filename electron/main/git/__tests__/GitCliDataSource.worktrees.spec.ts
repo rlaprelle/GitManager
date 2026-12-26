@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { NOT_A_REPOSITORY, WORKTREE_STAYS_LISTED } from '../../../../src/lib/worktrees'
 import type { FoundRepository, Repository } from '../../../../src/types/git'
@@ -12,7 +13,7 @@ import { gitParts } from '../gitParts'
 import type { GitFolder } from '../host/GitHost'
 import { GitRepositories, type SharedReading } from '../parts/GitRepositories'
 import { isWorktreeThere } from '../worktrees'
-import { addMovedSubmoduleInFixture, createScratchRepository, gitInFixture } from './fixtures'
+import { addMovedSubmoduleInFixture, commitInFixture, createScratchRepository, gitInFixture } from './fixtures'
 import { checkoutRepository, fixtures, gitCliSource, memoryCatalog, onThisComputer, sourceFor, useRealGit } from './realGit'
 
 // GitCliDataSource on real git: the folders a repository has, and what is read of each. Its other areas are in the
@@ -421,5 +422,171 @@ describe('removing a repository that has worktrees', () => {
     await listing
     for (const id of ids) await expect(source.getBranches(id)).rejects.toThrow('Unknown repository')
     expect(await source.listRepositories()).toEqual([])
+  })
+})
+
+describe('a listing that ends after something newer was read', () => {
+  /** A source whose git can be made to keep the answer of the next command of a kind until the test lets it go. */
+  function heldSource(chosen: string, ...saved: StoredRepository[]) {
+    const { host } = onThisComputer(chosen)
+    let next: { command: string; reached: () => void; released: Promise<void> } | null = null
+    const run: typeof host.run = async (folder, args, options) => {
+      const answer = await host.run(folder, args, options)
+      if (next?.command !== args[0]) return answer
+      const { reached, released } = next
+      next = null
+      reached()
+      await released
+      return answer
+    }
+    const library = new RepositoryLibrary(memoryCatalog(saved), { chooseFolder: async () => chosen }, () => ({ ...host, run }))
+    const source = new GitCliDataSource(library, gitParts())
+    /** Begins a listing, and answers once git's answer to `command` is kept from it. */
+    const beginListing = async (command: string) => {
+      let letGo = () => {}
+      const released = new Promise<void>((resolve) => (letGo = resolve))
+      let listing: Promise<Repository[]> | undefined
+      await new Promise<void>((reached) => {
+        next = { command, reached, released }
+        listing = source.listRepositories()
+      })
+      return { end: () => (letGo(), listing!) }
+    }
+    return { source, beginListing }
+  }
+
+  it('keeps a repository added meanwhile, and the worktree that was opened with it', async () => {
+    const { inside } = await repositoryWithWorktrees('added-meanwhile')
+    const other = await createScratchRepository(fixtures, 'listed-meanwhile')
+    const { source, beginListing } = heldSource(inside, { id: 'other', path: other })
+    const listing = await beginListing('rev-parse')
+    const { repository, listed } = await source.addRepository()
+    expect((await listing.end()).map(({ id }) => id)).toEqual(['other', ...listed.map(({ id }) => id)])
+    expect(await source.getWorkingTreeFiles(repository!.id)).toEqual([])
+    expect(await source.listRepositories()).toHaveLength(4)
+  })
+
+  it('keeps a worktree found meanwhile, by adding its repository again', async () => {
+    const { main } = await repositoryWithWorktrees('again-meanwhile')
+    const later = join(fixtures.root, 'again-meanwhile-later')
+    const { source, beginListing } = heldSource(later, { id: 'repo', path: main })
+    const listing = await beginListing('worktree')
+    await addWorktree(main, later)
+    const { repository } = await source.addRepository()
+    expect(repository!.path).toBe(later)
+    expect((await listing.end()).map(({ path }) => path)).toContain(later)
+    expect(await source.getWorkingTreeFiles(repository!.id)).toEqual([])
+  })
+
+  it('keeps what a listing that began later has read', async () => {
+    const { main } = await repositoryWithWorktrees('out-of-order')
+    const { source, beginListing } = heldSource(main, { id: 'repo', path: main })
+    const older = await beginListing('worktree')
+    const later = await addWorktree(main, join(fixtures.root, 'out-of-order-later'))
+    const newer = await source.listRepositories()
+    expect(newer.map(({ path }) => path)).toContain(later)
+    expect(await older.end()).toEqual(newer)
+    expect(await source.getWorkingTreeFiles(folderId(later))).toEqual([])
+  })
+
+  it('doesn’t bring back a repository added and removed meanwhile', async () => {
+    const { main, inside } = await repositoryWithWorktrees('gone-meanwhile')
+    const { source, beginListing } = heldSource(main, { id: 'worktree', path: inside })
+    const listing = await beginListing('worktree')
+    const { repository, listed } = await source.addRepository()
+    await source.removeRepository(repository!.id)
+    expect(await listing.end()).toEqual([])
+    for (const { id } of listed) await expect(source.getBranches(id)).rejects.toThrow('Unknown repository')
+  })
+
+  it('may end while a repository is being added', async () => {
+    const { main, inside } = await repositoryWithWorktrees('ends-between')
+    const library = new RepositoryLibrary(memoryCatalog([{ id: 'worktree', path: inside }]), { chooseFolder: async () => main }, () => onThisComputer(main).host)
+    const source = new GitCliDataSource(library, gitParts())
+    const add = library.addRepositories.bind(library)
+    library.addRepositories = async (folders) => {
+      await source.listRepositories()
+      return add(folders)
+    }
+    const { listed, message } = await source.addRepository()
+    expect(message).toBe('ends-between is already in the list')
+    expect(namesOf(listed)).toEqual(['ends-between', 'ends-between-inside', 'ends-between-beside'])
+  })
+})
+
+describe('a repository where another’s worktree used to be', () => {
+  /** A repository with a remote it has fetched from, and another in the folder of a worktree it still lists. */
+  async function takenOver(name: string) {
+    const { main, inside, beside } = await repositoryWithWorktrees(name)
+    await gitInFixture(fixtures, main, 'remote', 'add', 'origin', join(fixtures.root, 'no-such-origin.git'))
+    await writeFile(join(main, '.git', 'FETCH_HEAD'), '')
+    await rm(beside, { recursive: true, maxRetries: 5 })
+    await createScratchRepository(fixtures, basename(beside))
+    await commitInFixture(fixtures, beside, 'own.txt', 'own\n', 'Its own commit')
+    return { main, inside, taken: beside }
+  }
+
+  const ownRow = (path: string) => ({ path, worktreeOf: null, currentBranch: 'main', sync: { tracking: { kind: 'no-remote' } }, lastFetch: null, problem: null })
+
+  it('isn’t opened as that worktree, which counts as gone', async () => {
+    const { main, taken } = await takenOver('taken-listed')
+    const source = sourceFor({ id: 'repo', path: main })
+    const row = (await source.listRepositories()).find(({ path }) => path === taken)!
+    expect(row).toMatchObject({ worktreeOf: 'repo', problem: 'Folder not found', currentBranch: null })
+    await expect(source.commit(row.id, { message: 'Not here', branch: 'main' })).rejects.toThrow('Folder not found')
+  })
+
+  it('is added as a repository of its own, no longer under the other, however that one is read afterwards', async () => {
+    const { main, inside, taken } = await takenOver('taken-added')
+    let chosen = taken
+    const source = gitCliSource([{ id: 'repo', path: main }], { chooseFolder: async () => chosen })
+    const before = await source.listRepositories()
+    expect(before[0]!.lastFetch).not.toBeNull()
+
+    const { repository, listed, message } = await source.addRepository()
+    expect(message).toBe(`Added taken-added-beside, in ${taken}`)
+    expect(repository).toMatchObject(ownRow(taken))
+    expect(repository!.latestCommit).toBe((await gitInFixture(fixtures, taken, 'log', '-1', '--format=%cI')).trim())
+    expect(listed).toEqual([repository])
+    expect((await source.getHistory(repository!.id, 5)).commits[0]!.message).toBe('Its own commit')
+    await expect(source.getBranches(folderId(taken))).rejects.toThrow('Unknown repository')
+
+    chosen = main
+    expect((await source.addRepository()).listed.map(({ path }) => path)).toEqual([main, inside])
+    const rows = await source.listRepositories()
+    expect(rows.map(({ path }) => path)).toEqual([main, inside, taken])
+    expect(rows[2]).toEqual(repository)
+    chosen = taken
+    expect(await source.addRepository()).toMatchObject({ repository, message: 'taken-added-beside is already in the list' })
+  })
+
+  it('is found by a search of its folder as one that can be added', async () => {
+    const { main, taken } = await takenOver('taken-found')
+    const parent = join(fixtures.root, 'taken-found-in')
+    await mkdir(parent)
+    const moved = join(parent, 'site')
+    await addWorktree(main, moved)
+    await rm(moved, { recursive: true, maxRetries: 5 })
+    await rename(taken, moved)
+    const source = gitCliSource([{ id: 'repo', path: main }], { chooseFolder: async () => parent })
+    await source.listRepositories()
+    await source.addRepository()
+    const found: FoundRepository[] = []
+    await source.findRepositories((some) => found.push(...some))
+    expect(found).toMatchObject([{ path: moved, listed: false }])
+    expect(await source.addFoundRepositories([found[0]!.id])).toMatchObject([ownRow(moved)])
+  })
+
+  it('takes the worktree’s row when it is cloned there', async () => {
+    const { main, inside, beside } = await repositoryWithWorktrees('taken-cloned')
+    const source = gitCliSource([{ id: 'repo', path: main }], { chooseFolder: async () => fixtures.root })
+    await source.listRepositories()
+    await rm(beside, { recursive: true, maxRetries: 5 })
+    await source.chooseCloneFolder()
+    const { repository, listed } = await source.cloneRepository({ url: pathToFileURL(main).href, name: basename(beside) })
+    expect(repository).toMatchObject({ path: beside, worktreeOf: null, currentBranch: 'main', problem: null })
+    expect(listed).toEqual([repository])
+    await expect(source.getBranches(folderId(beside))).rejects.toThrow('Unknown repository')
+    expect((await source.listRepositories()).map(({ path }) => path)).toEqual([main, inside, beside])
   })
 })

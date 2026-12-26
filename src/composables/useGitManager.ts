@@ -1382,7 +1382,8 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   function list(added: Repository): void {
     if (repositoryWithId(added.id)) return
-    repositories.value.push(added)
+    // A repository made where another's worktree used to be takes that worktree's row.
+    repositories.value = [...repositories.value.filter((repo) => repo.path !== added.path), added]
     listChanges++
     // So that it can be seen.
     finder.showEverything()
