@@ -1391,15 +1391,16 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
   }
 
   function list(added: Repository): void {
-    const listed = repositoryWithId(added.id)
-    if (listed) {
-      // One that stood alone may be a worktree of a repository added with it.
-      listed.worktreeOf = added.worktreeOf
+    listChanges++
+    if (repositoryWithId(added.id)) {
+      // As the source read it just now: it may be readable again, or a worktree of a repository added with it.
+      repositories.value = repositories.value.map((repo) => (repo.id === added.id ? added : repo))
       return
     }
-    // A repository made where another's worktree used to be takes that worktree's row.
-    repositories.value = [...repositories.value.filter((repo) => repo.path !== added.path), added]
-    listChanges++
+    // A repository made where another's worktree used to be takes that worktree's row. Git may have kept the folder in
+    // other capitals.
+    const folder = added.path.toLowerCase()
+    repositories.value = [...repositories.value.filter((repo) => repo.path.toLowerCase() !== folder), added]
     // So that it can be seen.
     finder.showEverything()
   }
@@ -1436,7 +1437,7 @@ export function useGitManager(source: GitDataSource, options: GitManagerOptions)
 
   // ---- refreshing ----
 
-  /** How often a repository has been added to the list or removed from it. */
+  /** How often a repository has been added to the list (one already on it too: its row is replaced) or removed from it. */
   let listChanges = 0
 
   /** Whether the running operation has begun to read again what it changed. Its result is on screen before it ends. */

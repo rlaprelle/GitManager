@@ -1041,6 +1041,58 @@ describe('useGitManager', () => {
       expect(adding.repository.value?.id).toBe(own.id)
     })
 
+    it('puts it in the place of that row though git writes the folder in other capitals', async () => {
+      const source = new MockGitDataSource()
+      const listRepositories = source.listRepositories.bind(source)
+      const own = (await listRepositories())[0]!
+      const worktree = { ...own, id: 'folder-1', path: own.path.toUpperCase(), worktreeOf: 'buildtools' }
+      source.listRepositories = async () => (await listRepositories()).map((repo) => (repo.id === own.id ? worktree : repo))
+      const adding = await loadedManager(source)
+      source.addRepository = async () => ({ repository: own, listed: [own], message: 'Added it' })
+      await adding.addRepository()
+      expect(adding.repositories.value.map(({ id }) => id)).toContain(own.id)
+      expect(adding.repositories.value.map(({ id }) => id)).not.toContain('folder-1')
+    })
+
+    it('shows a repository on the list as it is now when it is added again, in its own place', async () => {
+      const source = new MockGitDataSource()
+      const listRepositories = source.listRepositories.bind(source)
+      const all = await listRepositories()
+      const now = all.find((repo) => repo.id === 'dotfiles')!
+      const broken = { ...now, currentBranch: null, problem: 'Folder not found' }
+      source.listRepositories = async () => (await listRepositories()).map((repo) => (repo.id === now.id ? broken : repo))
+      const adding = await loadedManager(source)
+      source.addRepository = async () => ({ repository: now, listed: [now], message: 'Already on the list' })
+      await adding.addRepository()
+      expect(adding.repositories.value.find(({ id }) => id === now.id)).toMatchObject({ problem: null, currentBranch: now.currentBranch })
+      expect(adding.repositories.value.map(({ id }) => id)).toEqual(all.map(({ id }) => id))
+    })
+
+    it('keeps it so though a refresh was reading the list, from before, meanwhile', async () => {
+      const source = new MockGitDataSource()
+      const listRepositories = source.listRepositories.bind(source)
+      const now = (await listRepositories()).find((repo) => repo.id === 'dotfiles')!
+      const asBroken = async () =>
+        (await listRepositories()).map((repo) => (repo.id === now.id ? { ...repo, problem: 'Folder not found' } : repo))
+      source.listRepositories = asBroken
+      const adding = await loadedManager(source)
+      let answer = () => {}
+      const held = new Promise<void>((resolve) => (answer = resolve))
+      source.listRepositories = async () => {
+        source.listRepositories = listRepositories
+        const before = await asBroken()
+        await held
+        return before
+      }
+      const refreshed = adding.refresh()
+      source.addRepository = async () => ({ repository: now, listed: [now], message: 'Already on the list' })
+      const added = adding.addRepository()
+      await new Promise((resolve) => setTimeout(resolve))
+      answer()
+      await Promise.all([refreshed, added])
+      expect(adding.repositories.value.find(({ id }) => id === now.id)?.problem).toBeNull()
+    })
+
     it('puts a worktree that stood alone under the repository added with it', async () => {
       const source = new MockGitDataSource()
       const listRepositories = source.listRepositories.bind(source)

@@ -14,9 +14,12 @@ export class FetchProblems {
     else this.noted.set(id, { problem, lastFetch })
   }
 
-  /** Null too for one that can't be read: its row says that, and its last fetch isn't known. */
-  of({ id, lastFetch, problem }: Pick<Repository, 'id' | 'lastFetch' | 'problem'>): string | null {
-    if (problem !== null) return null
+  /**
+   * Null too for one that can't be read (its row says that, and its last fetch isn't known), and for a worktree: the mark
+   * is its repository's, though the worktree may have been fetched by itself before its repository was listed.
+   */
+  of({ id, lastFetch, problem, worktreeOf }: Pick<Repository, 'id' | 'lastFetch' | 'problem' | 'worktreeOf'>): string | null {
+    if (problem !== null || worktreeOf !== null) return null
     const noted = this.noted.get(id)
     return noted !== undefined && noted.lastFetch === lastFetch ? noted.problem : null
   }

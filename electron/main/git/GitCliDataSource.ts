@@ -422,6 +422,7 @@ export class GitCliDataSource implements GitDataSource {
 
   /** Asks git again which folders the repositories of these rows have, for the library to remember. */
   private async readAgain(repoIds: readonly string[]): Promise<void> {
+    if (repoIds.length === 0) return
     const rows = await Promise.all(repoIds.map((repoId) => this.library.rowsIfListed(repoId)))
     await this.readSaved(new Set(rows.flat().map(({ id }) => id)))
   }
