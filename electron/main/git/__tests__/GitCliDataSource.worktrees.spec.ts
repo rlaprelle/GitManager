@@ -361,6 +361,31 @@ describe('adding a repository that has worktrees', () => {
     expect(listed).toEqual([repository])
   })
 
+  it('goes on without one that is removed again before it has been read', async () => {
+    const root = join(fixtures.root, 'added-and-lost')
+    await mkdir(root)
+    const lost = await createScratchRepository(fixtures, join('added-and-lost', 'lost'))
+    await createScratchRepository(fixtures, join('added-and-lost', 'kept'))
+    let chosen = lost
+    const catalog = memoryCatalog([])
+    const losing = {
+      ...catalog,
+      addAll: async (paths: string[]) => {
+        const added = await catalog.addAll(paths)
+        await catalog.remove(added.filter(({ repository }) => repository.path === lost).map(({ repository }) => repository.id))
+        return added
+      },
+    }
+    const source = new GitCliDataSource(new RepositoryLibrary(losing, { chooseFolder: async () => chosen }, () => onThisComputer(root).host), gitParts())
+    expect(await source.addRepository()).toEqual({ repository: null, listed: [], message: '' })
+
+    chosen = root
+    await source.addRepository()
+    const found: FoundRepository[] = []
+    await source.findRepositories((some) => found.push(...some))
+    expect(namesOf(await source.addFoundRepositories(found.map(({ id }) => id)))).toEqual(['kept'])
+  })
+
   it('answers each repository found once, with its worktrees after it, in the order asked', async () => {
     const root = join(fixtures.root, 'found-in')
     await mkdir(root)

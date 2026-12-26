@@ -264,12 +264,11 @@ class FetchAllRun {
       if (!this.signal.aborted) this.tell({ kind: 'waiting', repoId: id })
       return
     }
-    const rows = await this.work.ended(id, errand.problems.join('; ') || null)
-    if (rows === null) return
-    const [repository, ...worktrees] = rows
-    this.endedOnes.push(repository!)
+    const [repository, ...worktrees] = (await this.work.ended(id, errand.problems.join('; ') || null)) ?? []
+    if (!repository) return
+    this.endedOnes.push(repository)
     this.theirWorktrees.push(...worktrees)
-    this.tell({ kind: 'ended', repository: repository!, worktrees })
+    this.tell({ kind: 'ended', repository, worktrees })
   }
 }
 

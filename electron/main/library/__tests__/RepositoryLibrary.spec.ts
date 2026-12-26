@@ -84,6 +84,21 @@ describe('RepositoryLibrary', () => {
     expect(await library.listedIds()).toEqual(new Set([...ids, 'other']))
   })
 
+  it('answers what is asked of one id from one reading of the list, though it is removed just after', async () => {
+    const saved = [{ id: 'here', path: root }]
+    const removedAfterOneReading = () => {
+      let readings = 0
+      return new RepositoryLibrary({ ...catalogOf(saved), list: async () => (readings++ === 0 ? saved : []) }, noPicker, onThisComputer)
+    }
+    const row = { id: 'here', path: root, worktreeOf: null, commonDir: null }
+    expect(await removedAfterOneReading().rowsOf('here')).toEqual([row])
+    expect(await removedAfterOneReading().openRow('here')).toEqual({ folder: { host: here, path: root }, commonDir: null })
+    const library = removedAfterOneReading()
+    await library.list()
+    await expect(library.rowsOf('here')).rejects.toThrow('Unknown repository: here')
+    expect(await library.rowsIfListed('here')).toEqual([])
+  })
+
   it('removes an entry and answers what it was', async () => {
     const library = new RepositoryLibrary(catalogOf([{ id: 'here', path: root }]), noPicker, onThisComputer)
 

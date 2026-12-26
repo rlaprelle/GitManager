@@ -7,7 +7,7 @@ import { basename, join, sep } from 'node:path'
 import { notSignedIn } from '../../../../src/lib/fetchAll'
 import { BEING_FETCHED } from '../../../../src/lib/remoteButtons'
 import type { FetchAllStep, Repository } from '../../../../src/types/git'
-import { RepositoryLibrary, type StoredRepository } from '../../library/RepositoryLibrary'
+import { type RepositoryCatalog, RepositoryLibrary, type StoredRepository } from '../../library/RepositoryLibrary'
 import { GitCliDataSource } from '../GitCliDataSource'
 import { gitParts } from '../gitParts'
 import { cloneOriginInFixture, commitInFixture, createScratchRepository, gitInFixture, originOf } from './fixtures'
@@ -205,11 +205,17 @@ describe('fetching every repository with real git: worktrees', () => {
     return { folder, worktrees }
   }
 
+  type RunThrough = (args: string[], start: () => Promise<string>) => Promise<string>
+
   /** A source whose git runs through `run`, for what it starts and when. */
-  function sourceThrough(run: (args: string[], start: () => Promise<string>) => Promise<string>, ...saved: StoredRepository[]) {
+  function sourceThrough(run: RunThrough, ...saved: StoredRepository[]) {
+    return sourceOver(memoryCatalog(saved), run)
+  }
+
+  function sourceOver(catalog: RepositoryCatalog, run: RunThrough) {
     const { host } = onThisComputer(fixtures.root)
     const watched: GitHost = { ...host, run: (path, args, options) => run(args, () => host.run(path, args, options)) }
-    const library = new RepositoryLibrary(memoryCatalog(saved), { chooseFolder: async () => null }, () => watched)
+    const library = new RepositoryLibrary(catalog, { chooseFolder: async () => null }, () => watched)
     return new GitCliDataSource(library, gitParts())
   }
 
@@ -234,12 +240,20 @@ describe('fetching every repository with real git: worktrees', () => {
 
   it('waits for a fetch begun in a worktree before anything had been listed', async () => {
     const { folder, worktrees: [worktree] } = await behindWithWorktrees(1)
-    const source = sourceFor({ id: 'worktree', path: worktree! }, { id: 'repo', path: folder })
+    let begun = () => {}
+    const fetchBegun = new Promise<void>((resolve) => (begun = resolve))
+    const source = sourceThrough(
+      (args, start) => {
+        if (args[0] === 'fetch') begun()
+        return start()
+      },
+      { id: 'worktree', path: worktree! },
+      { id: 'repo', path: folder },
+    )
     const release = await holdFetching(folder)
     const events: string[] = []
     const alone = source.fetch('worktree')
-    // Its turn is taken once git has been asked whose it is.
-    await expect.poll(() => source['turns']['taken'].size, { timeout: 20_000 }).toBe(1)
+    await Promise.race([fetchBegun, alone])
     const run = source.fetchAll((step) => {
       events.push(step.kind)
       // Long enough for a fetch that didn't wait to begin.
@@ -247,6 +261,55 @@ describe('fetching every repository with real git: worktrees', () => {
     })
     await Promise.all([alone, run])
     expect(events).toEqual(['waiting', 'released', 'fetching', 'ended'])
+  })
+
+  it('goes on with the others when one is removed just as its fetch ends', async () => {
+    const [{ folder: lost }, { folder: other }] = [await repositoryBehind(), await repositoryBehind()]
+    await gitInFixture(fixtures, lost, 'remote', 'rename', 'origin', 'of-the-lost')
+    const catalog = memoryCatalog([{ id: 'lost', path: lost }, { id: 'other', path: other }])
+    let ending = false
+    let removed = () => {}
+    const whenRemoved = new Promise<void>((resolve) => (removed = resolve))
+    // The first time the list is read after that fetch, the repository is still there; then no more.
+    const losing: RepositoryCatalog = {
+      ...catalog,
+      list: async () => {
+        const listed = await catalog.list()
+        if (!ending) return listed
+        ending = false
+        await catalog.remove(['lost'])
+        removed()
+        return listed
+      },
+    }
+    const source = sourceOver(losing, async (args, start) => {
+      if (args[0] !== 'fetch') return start()
+      if (args.at(-1) !== 'of-the-lost') await whenRemoved
+      const answer = await start()
+      ending = args.at(-1) === 'of-the-lost'
+      return answer
+    })
+    const { cancelled, ended } = await source.fetchAll(() => {})
+    expect(cancelled).toBe(false)
+    expect(ended.find(({ id }) => id === 'other')).toMatchObject({ fetchProblem: null, sync: { behind: 1 } })
+    expect((await source.listRepositories()).map(({ id }) => id)).toEqual(['other'])
+  })
+
+  it('cancelled while it finds out which folders there are, asks about no more of them', async () => {
+    const { folder } = await repositoryBehind()
+    let asked = 0
+    const source = sourceThrough(
+      (_args, start) => {
+        asked++
+        void source.cancelFetchAll()
+        return start()
+      },
+      ...Array.from({ length: 30 }, (_, i) => ({ id: `repo-${i}`, path: folder })),
+    )
+    expect(await source.fetchAll(() => {})).toMatchObject({ cancelled: true, total: 0 })
+    // Those that were being asked about already.
+    expect(asked).toBeLessThanOrEqual(8)
+    expect(await source.listRepositories()).toHaveLength(30)
   })
 
   it('gives a repository one turn at the network from any of its folders, however its git folder is written', async () => {

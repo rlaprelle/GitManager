@@ -148,14 +148,22 @@ export class RepositoryLibrary {
   /** The row the renderer named by id; refused for an id the list doesn't have. */
   async entry(repoId: string): Promise<ListedFolder> {
     const row = (await this.known()).find(({ id }) => id === repoId)
-    if (!row) throw new GitError(`Unknown repository: ${repoId}`)
+    if (!row) throw unknownRepository(repoId)
     return row
   }
 
   /** Every row of the repository a row is of: its own, then its worktrees'. */
   async rowsOf(repoId: string): Promise<ListedFolder[]> {
-    const repository = repositoryIdOf(await this.entry(repoId))
-    return (await this.known()).filter((row) => repositoryIdOf(row) === repository)
+    const rows = await this.rowsIfListed(repoId)
+    if (rows.length === 0) throw unknownRepository(repoId)
+    return rows
+  }
+
+  /** The same, and none for an id the list doesn't have: for work that goes on without what was removed meanwhile. */
+  async rowsIfListed(repoId: string): Promise<ListedFolder[]> {
+    const known = await this.known()
+    const asked = known.find(({ id }) => id === repoId)
+    return asked ? known.filter((row) => repositoryIdOf(row) === repositoryIdOf(asked)) : []
   }
 
   async listedIds(): Promise<ReadonlySet<string>> {
@@ -191,11 +199,16 @@ export class RepositoryLibrary {
    * lost its `.git`, and on Windows a missing working folder makes starting git fail exactly as if git weren't installed.
    */
   async folderOf(repoId: string): Promise<GitFolder> {
-    const { path, worktreeOf } = await this.entry(repoId)
+    return (await this.openRow(repoId)).folder
+  }
+
+  /** The same, with the git folder it shares with its repository's other folders; null when that isn't known. */
+  async openRow(repoId: string): Promise<{ folder: GitFolder; commonDir: string | null }> {
+    const { path, worktreeOf, commonDir } = await this.entry(repoId)
     const folder = this.at(path)
     const problem = await whyNotOpen(folder, { isWorktree: worktreeOf !== null })
     if (problem !== null) throw new GitError(`${problem}: ${path}`)
-    return folder
+    return { folder, commonDir }
   }
 
   /** A folder or file, on the host its repository's git would run on. */
@@ -207,7 +220,7 @@ export class RepositoryLibrary {
   async remove(repoId: string): Promise<StoredRepository> {
     const repo = await this.entry(repoId)
     if (repo.worktreeOf !== null) throw new GitError(WORKTREE_STAYS_LISTED)
-    await this.catalog.remove((await this.rowsOf(repoId)).map(({ id }) => id))
+    await this.catalog.remove((await this.rowsIfListed(repoId)).map(({ id }) => id))
     return repo
   }
 
@@ -288,6 +301,8 @@ export class RepositoryLibrary {
     return this.at(this.pickedFiles.pathOf(fileId))
   }
 }
+
+const unknownRepository = (repoId: string) => new GitError(`Unknown repository: ${repoId}`)
 
 /** Whether the row is another repository's worktree, by the git folder the folder has now. */
 function isAnothersWorktree(row: ListedFolder, { commonDir }: FolderToAdd): boolean {
