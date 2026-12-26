@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -374,4 +374,127 @@ test('shows commits and branch switches made outside the app, on F5 and when the
   await switchToNewBranchInFixture(fixtures, repo, 'feature/elsewhere')
   await window.evaluate(() => globalThis.dispatchEvent(new Event('focus')))
   await expect(window.getByTestId('header-branch')).toHaveText('feature/elsewhere')
+})
+
+test.describe('the worktrees of a repository', () => {
+  let repo: string
+  let repositories = 0
+  const git = (folder: string, ...args: string[]) => gitInFixture(fixtures, folder, ...args)
+  const list = () => sidebar().getByRole('grid', { name: 'Repositories' })
+  const row = (name: string) => list().getByRole('button', { name: new RegExp(`^${name} `) })
+  const fold = () => list().getByRole('button', { name: `Worktrees of ${basename(repo)}` })
+  const openRepository = () => window.getByTestId('header-repo')
+
+  /** Adds a worktree in the repository's own folder, where tools keep them, on a new branch named after it. */
+  async function addWorktree(name: string): Promise<string> {
+    const folder = join(repo, '.worktrees', name)
+    await git(repo, 'worktree', 'add', '--quiet', '-b', `on-${name}`, folder)
+    return folder
+  }
+
+  /** The open repository is on screen, so a refresh isn't skipped as one is while it opens. */
+  async function refresh(): Promise<void> {
+    await expect(diffHeading()).toBeVisible()
+    await window.keyboard.press('F5')
+  }
+
+  test.beforeEach(async () => {
+    repo = await createScratchRepository(fixtures, `with-worktrees-${++repositories}`)
+    await writeFile(join(repo, '.git', 'info', 'exclude'), '.worktrees/\n')
+    await git(repo, 'config', 'user.name', 'Grace Hopper')
+    await git(repo, 'config', 'user.email', 'grace@example.com')
+  })
+
+  test('are folded away under it; one opens, and a commit made there is on its branch alone', async () => {
+    const fix = await addWorktree('fix')
+    await writeFile(join(fix, 'fix.txt'), 'fixed\n')
+    await git(fix, 'add', 'fix.txt')
+    const before = await git(repo, 'rev-parse', 'main')
+    await launch([{ id: 'repo', path: repo }])
+    await expect(fold()).toHaveAttribute('aria-expanded', 'false')
+    await expect(row('fix')).toHaveCount(0)
+    await fold().click()
+    await expect(row('fix')).toHaveAccessibleName(`fix on on-fix, no remote, 1 changed, worktree of ${basename(repo)}`)
+
+    await row('fix').click()
+    await expect(openRepository()).toHaveText('fix')
+    await window.getByRole('textbox', { name: 'Commit summary' }).fill('Fix it there')
+    await diffViewer().getByTestId('commit-button').click()
+    await expect(status()).toHaveText(/^Committed [0-9a-f]{7} to on-fix: Fix it there$/)
+    expect(await git(repo, 'log', '-1', '--format=%s', 'on-fix')).toBe('Fix it there\n')
+    expect(await git(repo, 'rev-parse', 'main')).toBe(before)
+    expect(await git(repo, 'status', '--porcelain')).toBe('')
+  })
+
+  test('come and go as git adds and removes them outside the app, and the open one’s repository opens when it goes', async () => {
+    await launch([
+      { id: 'sample', path: fixtures.sample },
+      { id: 'repo', path: repo },
+    ])
+    await row(basename(repo)).click()
+    await expect(openRepository()).toHaveText(basename(repo))
+    await expect(fold()).toHaveCount(0)
+    const [first, second] = [await addWorktree('first'), await addWorktree('second')]
+    await refresh()
+    await fold().click()
+    await expect(list().getByRole('row')).toHaveText([/^sample/, new RegExp(`^${basename(repo)}`), /^first/, /^second/])
+
+    await git(repo, 'worktree', 'remove', first)
+    await refresh()
+    await expect(row('first')).toHaveCount(0)
+    await row('second').click()
+    await expect(openRepository()).toHaveText('second')
+    await git(repo, 'worktree', 'remove', second)
+    await refresh()
+    await expect(openRepository()).toHaveText(basename(repo))
+    await expect(list().getByRole('row')).toHaveCount(2)
+  })
+
+  test('one whose .git has gone says so and can’t be opened, and its row goes once git is told to forget it', async () => {
+    const lost = await addWorktree('lost')
+    await launch([{ id: 'repo', path: repo }])
+    await fold().click()
+    await rm(join(lost, '.git'))
+    await refresh()
+    await expect(row('lost')).toHaveAccessibleName(`lost Folder not found, worktree of ${basename(repo)}`)
+    await row('lost').click()
+    await expect(window.getByTestId('toasts').locator('[data-kind="failure"]').first()).toContainText(`Folder not found: ${lost}`)
+
+    await row(basename(repo)).click()
+    await expect(openRepository()).toHaveText(basename(repo))
+    await expect(diffHeading()).toBeVisible()
+    await window.keyboard.press('ArrowDown')
+    await expect(row('lost')).toBeFocused()
+    // Its folder is still there, without a .git: git forgets it all the same.
+    await git(repo, 'worktree', 'prune')
+    await refresh()
+    await expect(row('lost')).toHaveCount(0)
+    await expect(row(basename(repo))).toBeFocused()
+  })
+
+  test('picking one’s folder adds its repository, which alone is saved, and opens the worktree', async () => {
+    const picked = await addWorktree('picked')
+    await launch([{ id: 'sample', path: fixtures.sample }])
+    await expect(diffHeading()).toBeVisible()
+    await folderPickerChooses(picked)
+    await sidebar().getByRole('button', { name: 'Add repository' }).click()
+    await expect(openRepository()).toHaveText('picked')
+    await expect(row(basename(repo))).toBeVisible()
+    expect(await savedRepositoryPaths()).toEqual([fixtures.sample, repo])
+  })
+
+  test('the one the app was left on opens again, its repository folded with only its row in sight', async () => {
+    await addWorktree('left-open')
+    await addWorktree('other')
+    await launch([{ id: 'repo', path: repo }])
+    await fold().click()
+    await row('left-open').click()
+    await expect(openRepository()).toHaveText('left-open')
+    await expect(diffHeading()).toBeVisible()
+
+    await relaunch()
+    await expect(openRepository()).toHaveText('left-open')
+    await expect(fold()).toHaveAttribute('aria-expanded', 'false')
+    await expect(list().getByRole('row')).toHaveText([new RegExp(`^${basename(repo)}`), /^left-open/])
+  })
 })
