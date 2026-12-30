@@ -35,14 +35,25 @@ async function repositoryBehind(): Promise<string> {
  * Makes the remote's side of git wait while a file exists, so that a fetch takes until `release`. `uploadPack` is the
  * script that waits, and `waiting` says it has begun to. Git starts it through `sh -c`, whose command line names the
  * script too, a moment before the script's own process exists: only the script can say that it does.
+ *
+ * It waits as an ssh does, in one process. A shell script would start a `sleep` over and over, and one started while
+ * `taskkill /T` works through the tree escapes it. Released, it just ends, and the fetch with it: no test goes on.
  */
 async function holdFetching(repo: string): Promise<{ release: () => Promise<void>; uploadPack: string; waiting: () => Promise<boolean> }> {
   const held = `${repo}-held`.replaceAll('\\', '/')
   const began = `${repo}-waiting`.replaceAll('\\', '/')
-  const uploadPack = `${repo}-upload-pack.sh`.replaceAll('\\', '/')
+  const uploadPack = `${repo}-upload-pack.mjs`.replaceAll('\\', '/')
   await writeFile(held, '')
-  await writeFile(uploadPack, `#!/bin/sh\n: > '${began}'\nwhile [ -e '${held}' ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n`)
-  await gitInFixture(fixtures, repo, 'config', 'remote.origin.uploadpack', `sh '${uploadPack}'`)
+  await writeFile(
+    uploadPack,
+    [
+      "import { existsSync, writeFileSync } from 'node:fs'",
+      `writeFileSync(${JSON.stringify(began)}, '')`,
+      `setInterval(() => existsSync(${JSON.stringify(held)}) || process.exit(1), 100)`,
+      '',
+    ].join('\n'),
+  )
+  await gitInFixture(fixtures, repo, 'config', 'remote.origin.uploadpack', `'${process.execPath.replaceAll('\\', '/')}' '${uploadPack}'`)
   const waiting = () => access(began).then(() => true, () => false)
   return { release: () => rm(held, { force: true }), uploadPack, waiting }
 }
@@ -124,7 +135,8 @@ test('closing the app while it fetches leaves nothing that git started running',
     await ended
     // Windows ends git with the app by itself, but not what git started: an ssh, or a sign-in window.
     // The stand-in is one of those, and is still held, so it wouldn't end of itself.
-    await expect.poll(() => runningWith(uploadPack)).toEqual([])
+    // Listing the processes starts PowerShell, which can take longer than the usual 5 s on a busy machine.
+    await expect.poll(() => runningWith(uploadPack), { timeout: 15_000 }).toEqual([])
   } finally {
     await release()
   }

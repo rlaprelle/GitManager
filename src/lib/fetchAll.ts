@@ -18,10 +18,10 @@ export interface RemoteToFetch {
   signInAt: string
 }
 
-/** A repository with something to fetch. */
+/** A repository with something to fetch; its worktrees share its git folder, so they are fetched with it. */
 export interface RepositoryToFetch {
   id: string
-  /** Its turn in NetworkTurns: two entries of the list that share one repository (its worktrees) share the turn. */
+  /** Its turn in NetworkTurns, the same one that a fetch, pull or push in any of its folders takes. */
   turn: string
   remotes: readonly RemoteToFetch[]
 }
@@ -38,10 +38,13 @@ export interface FetchAllWork {
    * window. Aborting `signal` stops it.
    */
   fetch(repoId: string, remote: RemoteToFetch, how: { maySignIn: boolean; signal: AbortSignal }): Promise<RemoteFetched>
-  /** Records how the repository's fetch ended and reads it again; null when it has left the list meanwhile. */
-  ended(repoId: string, problem: string | null): Promise<Repository | null>
-  /** Reads a repository again whose fetch didn't end; null when it has left the list meanwhile. */
-  read(repoId: string): Promise<Repository | null>
+  /**
+   * Records how the repository's fetch ended and reads it again: itself, then its worktrees. Null when it has left the
+   * list meanwhile.
+   */
+  ended(repoId: string, problem: string | null): Promise<Repository[] | null>
+  /** Reads a repository again whose fetch didn't end, answering the same. */
+  read(repoId: string): Promise<Repository[] | null>
   /** The ids of the repositories in the list now. */
   listed(): Promise<ReadonlySet<string>>
 }
@@ -99,6 +102,8 @@ class FetchAllRun {
 
   private readonly endedOnes: Repository[] = []
 
+  private readonly theirWorktrees: Repository[] = []
+
   private readonly signal: AbortSignal
 
   constructor(
@@ -112,7 +117,7 @@ class FetchAllRun {
 
   async toTheEnd(): Promise<FetchAllResult> {
     const repositories = await this.work.repositories(this.signal)
-    if (this.signal.aborted) return { cancelled: true, total: 0, ended: [], partlyFetched: [] }
+    if (this.signal.aborted) return { cancelled: true, total: 0, ended: [], worktrees: [], partlyFetched: [] }
     this.errands = repositories.map((repository) => ({ repository, left: [...repository.remotes], problems: [], partlyFetched: false }))
     for (const { id } of repositories) this.tell({ kind: 'waiting', repoId: id })
     await this.fetchQuietly(this.errands, () => true)
@@ -128,9 +133,15 @@ class FetchAllRun {
     const partlyFetched: Repository[] = []
     await this.severalAtOnce(stillListed.filter((errand) => errand.partlyFetched), async ({ repository }) => {
       const now = await this.work.read(repository.id)
-      if (now) partlyFetched.push(now)
+      if (now) partlyFetched.push(...now)
     })
-    return { cancelled: this.signal.aborted, total: this.endedOnes.length + stillListed.length, ended: this.endedOnes, partlyFetched }
+    return {
+      cancelled: this.signal.aborted,
+      total: this.endedOnes.length + stillListed.length,
+      ended: this.endedOnes,
+      worktrees: this.theirWorktrees,
+      partlyFetched,
+    }
   }
 
   /** Does `work` for each, several at once. */
@@ -253,10 +264,11 @@ class FetchAllRun {
       if (!this.signal.aborted) this.tell({ kind: 'waiting', repoId: id })
       return
     }
-    const repository = await this.work.ended(id, errand.problems.join('; ') || null)
-    if (repository === null) return
+    const [repository, ...worktrees] = (await this.work.ended(id, errand.problems.join('; ') || null)) ?? []
+    if (!repository) return
     this.endedOnes.push(repository)
-    this.tell({ kind: 'ended', repository })
+    this.theirWorktrees.push(...worktrees)
+    this.tell({ kind: 'ended', repository, worktrees })
   }
 }
 

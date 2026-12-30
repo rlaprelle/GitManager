@@ -158,6 +158,8 @@ export interface LocalBranch {
   tipHash: string
   /** What it tracks, or null when it tracks nothing. */
   upstream: TrackedBranch | null
+  /** The folder of the other worktree that has it checked out; absent when none has. */
+  checkedOutIn?: string
 }
 
 export interface RemoteBranch {
@@ -197,6 +199,8 @@ export interface BranchSync {
 /** What the repository list shows. Branches and history are loaded when the repository is opened. */
 export interface Repository {
   id: string
+  /** The id of the repository this is a worktree of; null for one of its own. */
+  worktreeOf: string | null
   name: string
   path: string
   /** The checked-out branch, or null when HEAD is detached (a commit is checked out directly). */
@@ -217,11 +221,11 @@ export interface Repository {
    * Remote branches don't count: a fetch of other people's work doesn't make a repository one the user has been busy in.
    */
   latestCommit: string | null
-  /** Why the repository can't be read ('Folder not found'), or null when it can. */
+  /** Why the repository can't be read ('Folder not found', 'No longer a git repository'), or null when it can. */
   problem: string | null
   /**
    * Why the repository wasn't fetched the last time every repository was; null when it was, and again once it has been
-   * fetched since, here or in a terminal. Kept only while the app runs.
+   * fetched since, here or in a terminal. Kept only while the app runs. A worktree's repository has it, not the worktree.
    */
   fetchProblem: string | null
 }
@@ -229,18 +233,20 @@ export interface Repository {
 /** One step of fetching every repository: what is happening to one now, or the repository as its fetch left it. */
 export type FetchAllStep =
   | { kind: 'waiting' | 'fetching' | 'signing-in'; repoId: string }
-  /** Fetched, or, with a `fetchProblem`, not. */
-  | { kind: 'ended'; repository: Repository }
+  /** Fetched, or, with a `fetchProblem`, not. Its worktrees share what was fetched, so they were read again after it. */
+  | { kind: 'ended'; repository: Repository; worktrees: Repository[] }
 
 /** How fetching every repository ended. */
 export interface FetchAllResult {
   /** The user stopped it: what had been fetched by then stays, and the rest wasn't. */
   cancelled: boolean
-  /** The repositories there were to fetch: those in the list that can be read and have a remote. 0 when it was stopped before it knew them. */
+  /** The repositories there were to fetch, a repository and its worktrees being one: those in the list that can be read and have a remote. 0 when it was stopped before it knew them. */
   total: number
   /** Those that were fetched or failed, as their steps said. */
   ended: Repository[]
-  /** Stopped when only some of their remotes had been fetched: as they are now, with what those brought. */
+  /** The worktrees of those in `ended`, as the same steps said. */
+  worktrees: Repository[]
+  /** Stopped when only some of their remotes had been fetched: as they are now, worktrees too, with what those brought. */
   partlyFetched: Repository[]
 }
 
@@ -475,6 +481,8 @@ export interface DeleteBranchRequest {
 /** What adding a repository did: the repository (null when nothing was added) and what to tell the user. */
 export interface AddRepositoryResult {
   repository: Repository | null
+  /** Every row that came with it: its repository, then the worktrees. [] when nothing was added. */
+  listed: Repository[]
   /** For the status bar; '' when there's nothing to say (the user cancelled). */
   message: string
   /**

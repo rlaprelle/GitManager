@@ -12,6 +12,7 @@ const experiment = (name: string): SampleFolderRepository => ({ name, inside: 'e
 /** What else is in C:\dev, so that the browser version has a folder to add from, and a list long enough to look through. */
 export const sampleFolder: readonly SampleFolderRepository[] = [
   directly('api-gateway'),
+  directly('api-gateway-hotfix', 'api-gateway'),
   directly('billing-service'),
   directly('checkout-service'),
   directly('customer-notifications-worker'),
@@ -19,7 +20,6 @@ export const sampleFolder: readonly SampleFolderRepository[] = [
   directly('email-templates'),
   directly('inventory-sync'),
   directly('storefront-api'),
-  directly('storefront-web-hotfix', 'storefront-web'),
   directly('website'),
   experiment('load-tests'),
   experiment('receipt-printer'),

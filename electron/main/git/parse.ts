@@ -39,13 +39,17 @@ export function deletedTipIn(stdout: string): string | null {
 /** The `for-each-ref` patterns for every branch parseBranches reads: local and remote-tracking. */
 export const BRANCH_REFS = [LOCAL_BRANCH_PREFIX, REMOTE_BRANCH_PREFIX]
 
-/** `for-each-ref --format=%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)`. */
-export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)'
+/**
+ * For `for-each-ref --format`. `%(HEAD)` is `*` for the branch checked out in the folder git runs in, and
+ * `%(worktreepath)` names the folder that has a branch checked out: this one, another, or one that has gone.
+ */
+export const BRANCH_FORMAT = '%(refname)%00%(objectname)%00%(upstream:track,nobracket)%00%(symref)%00%(upstream)%00%(HEAD)%00%(worktreepath)'
 
-export function parseBranches(output: string): BranchLists {
+/** `toAppPath` turns a path git printed into the app's own. */
+export function parseBranches(output: string, toAppPath: (printed: string) => string): BranchLists {
   const branches: BranchLists = { local: [], remote: [] }
   const lines = output.split('\n')
-  for (const line of lines) addBranch(branches, line)
+  for (const line of lines) addBranch(branches, line, toAppPath)
   for (const line of lines) markDefault(branches, line)
   return branches
 }
@@ -59,12 +63,19 @@ function markDefault(branches: BranchLists, line: string): void {
 }
 
 /** Adds one BRANCH_FORMAT line's branch. Symbolic refs (origin/HEAD) aren't branches: see markDefault. */
-function addBranch(branches: BranchLists, line: string): void {
-  const [refname = '', tipHash = '', track = '', symref = '', upstream = ''] = line.split(NUL)
+function addBranch(branches: BranchLists, line: string, toAppPath: (printed: string) => string): void {
+  const [refname = '', tipHash = '', track = '', symref = '', upstream = '', head = '', worktree = ''] = line.split(NUL)
   if (!refname || symref) return
   if (refname.startsWith(LOCAL_BRANCH_PREFIX)) {
     const name = refname.slice(LOCAL_BRANCH_PREFIX.length)
-    branches.local.push({ name, ...parseTrack(track), tipHash, upstream: trackedBranch(upstream, track) })
+    const heldElsewhere = worktree !== '' && head !== '*'
+    branches.local.push({
+      name,
+      ...parseTrack(track),
+      tipHash,
+      upstream: trackedBranch(upstream, track),
+      ...(heldElsewhere && { checkedOutIn: toAppPath(worktree) }),
+    })
   }
   if (refname.startsWith(REMOTE_BRANCH_PREFIX)) {
     branches.remote.push({ name: refname.slice(REMOTE_BRANCH_PREFIX.length), tipHash })

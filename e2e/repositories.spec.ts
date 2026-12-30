@@ -7,6 +7,9 @@ import { SMALLEST_DESKTOP, diffViewer, expectCommit, header, showDetailedReposit
 
 useBrowserApp()
 
+/** A repository's row button by its name, and not by the start of a longer one: build-tools, not build-tools-gradle. */
+const named = (name: string) => new RegExp(`^${name}(?!-)`)
+
 test('opens on the first repository, its newest commit and first file', async ({ page }) => {
   await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
   await expect(header(page).getByTestId('header-branch')).toHaveText('feature/stock-reservations')
@@ -112,9 +115,9 @@ test.describe('the two views of the list', () => {
 
 test.describe('how each repository stands with its remote', () => {
   const list = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
-  const row = (page: Page, name: string) => list(page).getByRole('row').filter({ has: page.getByRole('button', { name: new RegExp(`^${name}`) }) })
+  const row = (page: Page, name: string) => list(page).getByRole('row').filter({ has: page.getByRole('button', { name: named(name) }) })
   const mark = (page: Page, name: string) => row(page, name).getByTestId('sync-mark')
-  const own = (page: Page, name: string) => list(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const own = (page: Page, name: string) => list(page).getByRole('button', { name: named(name) })
 
   test('is marked on its row without opening it, the same in both views, and in words for a screen reader', async ({ page }) => {
     const marks = { 'inventory-service': '↑2', 'storefront-web': '↑1', 'warehouse-sync': '↑2 ↓1', 'theme-tokens': 'local only', dotfiles: 'no remote', 'support-portal': 'remote deleted' }
@@ -186,8 +189,8 @@ test.describe('how each repository stands with its remote', () => {
 
 test.describe('the order of the list', () => {
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
-  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
-  const expectOrder = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
+  const expectOrder = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map(named))
   /** The window loses the focus, as when the user goes to another app. */
   const leaveTheWindow = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('blur')))
 
@@ -204,7 +207,8 @@ test.describe('the order of the list', () => {
     await expect(header(page).getByTestId('header-repo')).toHaveText('dotfiles')
     await page.keyboard.press('ArrowUp')
     await expect(header(page).getByTestId('header-repo')).toHaveText('build-tools')
-    await expect(page.getByRole('listbox', { name: 'Commits' }).getByRole('option').first()).toBeVisible()
+    // It counts as opened once its history is read.
+    await expect(page.getByRole('option', { name: /Cache Maven dependencies in CI/ })).toBeVisible()
     await leaveTheWindow(page)
     await expectOrder(page, ...byCommit)
     await page.reload()
@@ -231,10 +235,177 @@ test.describe('the order of the list', () => {
   })
 })
 
+test.describe('the worktrees of a repository', () => {
+  const pane = (page: Page) => sidebar(page).getByRole('region', { name: 'Repositories' })
+  const rows = (page: Page) => pane(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
+  const fold = (page: Page) => pane(page).getByRole('button', { name: 'Worktrees of build-tools' })
+  const openOne = (page: Page) => header(page).getByTestId('header-repo')
+  const others = ['dotfiles', 'inventory-service', 'pricing-api', 'storefront-web', 'support-portal', 'theme-tokens', 'warehouse-sync']
+  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map(named))
+  const search = (page: Page) => pane(page).getByRole('button', { name: 'Find or filter repositories' })
+
+  test('are folded away under it until its button shows them, and the open one keeps its row', async ({ page }) => {
+    await expect(fold(page)).toHaveAttribute('aria-expanded', 'false')
+    await expect(fold(page)).toHaveText('3')
+    await fold(page).click()
+    await expect(fold(page)).toHaveAttribute('aria-expanded', 'true')
+    await expect(fold(page)).toBeFocused()
+    await expectRows(page, 'build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', ...others)
+    await expect(openOne(page)).toHaveText('inventory-service')
+
+    await row(page, 'build-tools-gradle').click()
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await expect(header(page).getByTestId('header-branch')).toHaveText('spike/gradle-9')
+    await fold(page).click()
+    await expectRows(page, 'build-tools', 'build-tools-gradle', ...others)
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+  })
+
+  test('show folded or not when a filter or the text finds them, and Enter opens the one found, not its repository', async ({ page }) => {
+    await search(page).click()
+    await pane(page).getByRole('button', { name: /^Uncommitted changes/ }).click()
+    await expectRows(page, 'build-tools', 'build-tools-release', 'storefront-web')
+    await expect(fold(page)).toHaveCount(0)
+    await search(page).click()
+
+    await search(page).click()
+    await page.keyboard.type('gradle')
+    await expectRows(page, 'build-tools', 'build-tools-gradle')
+    await page.keyboard.press('Enter')
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await expect(row(page, 'build-tools-gradle')).toBeFocused()
+  })
+
+  test('are marked as one whose folder has gone, with what to do about it', async ({ page }) => {
+    await fold(page).click()
+    const missing = row(page, 'build-tools-old')
+    await expect(missing).toContainText('Folder not found')
+    await expect(missing).toHaveAccessibleName('build-tools-old Folder not found, worktree of build-tools')
+    await expect(missing).toHaveAccessibleDescription(/Worktree of build-tools .*run “git worktree prune” in its repository to clear it/)
+  })
+
+  test('keep their marks under the mouse, and are passed by the keys, which rest on one whose folder has gone', async ({ page }) => {
+    await fold(page).click()
+    const release = rows(page).filter({ has: page.getByRole('button', { name: named('build-tools-release') }) })
+    await release.hover()
+    await expect(release.getByTestId('changed-count')).toBeVisible()
+    await expect(release.getByRole('button')).toHaveCount(1)
+
+    await row(page, 'build-tools').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-gradle')).toBeFocused()
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-old')).toBeFocused()
+    await expect(openOne(page)).toHaveText('build-tools-gradle')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-release')).toBeFocused()
+    await expect(openOne(page)).toHaveText('build-tools-release')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'dotfiles')).toBeFocused()
+    await expect(openOne(page)).toHaveText('dotfiles')
+  })
+
+  test('show their names whole at the pane’s own width, the branch giving way first', async ({ page }) => {
+    await fold(page).click()
+    for (const name of ['build-tools-gradle', 'build-tools-release']) {
+      const label = row(page, name).getByText(name, { exact: true })
+      // Not by scrollWidth, a whole number: a name short of a fraction of a pixel is cut all the same.
+      const [shown, whole] = await label.evaluate((element: HTMLElement) => {
+        const width = () => element.getBoundingClientRect().width
+        const before = width()
+        element.style.flexShrink = '0'
+        const full = width()
+        element.style.flexShrink = ''
+        return [before, full]
+      })
+      expect(shown, name).toBeCloseTo(whole!, 2)
+    }
+    // Nor do the marks after them.
+    const end = (await rows(page).nth(3).boundingBox())!
+    const count = (await rows(page).nth(3).getByTestId('changed-count').boundingBox())!
+    expect(count.x + count.width).toBeLessThanOrEqual(end.x + end.width)
+  })
+
+  test('leave the keyboard on the open repository when Esc folds away the one it rests on', async ({ page }) => {
+    await search(page).click()
+    await page.keyboard.type('tools-old')
+    await expectRows(page, 'build-tools', 'build-tools-old')
+    await page.keyboard.press('ArrowDown')
+    await expect(row(page, 'build-tools-old')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expectRows(page, 'build-tools', ...others)
+    await expect(row(page, 'inventory-service')).toBeFocused()
+  })
+
+  test('fold and unfold with the keyboard, which stays on the button, the last of its row’s', async ({ page }) => {
+    await row(page, 'build-tools').click()
+    for (let presses = 0; presses < 3; presses++) await page.keyboard.press('ArrowRight')
+    await expect(fold(page)).toBeFocused()
+    for (const count of [11, 8]) {
+      await page.keyboard.press('Enter')
+      await expect(rows(page)).toHaveCount(count)
+      await expect(fold(page)).toBeFocused()
+    }
+    // One Tab stop: the row's own buttons, then out of the list.
+    await page.keyboard.press('Tab')
+    await expect(pane(page).locator('[role="grid"] :focus')).toHaveCount(0)
+  })
+
+  for (const [key, next] of [['ArrowDown', 'dotfiles'], ['ArrowUp', 'build-tools']] as const) {
+    test(`the row of the open one goes as ${key} leaves it, with the focus on the row the key went to`, async ({ page }) => {
+      await fold(page).click()
+      await row(page, 'build-tools-gradle').click()
+      await fold(page).click()
+      await expectRows(page, 'build-tools', 'build-tools-gradle', ...others)
+      await row(page, 'build-tools-gradle').focus()
+      await page.keyboard.press(key)
+      await expect(openOne(page)).toHaveText(next)
+      await expectRows(page, 'build-tools', ...others)
+      await expect(row(page, next)).toBeFocused()
+      await expect(row(page, next)).toHaveAttribute('aria-pressed', 'true')
+      // And on from there, by the rows as they now are.
+      await page.keyboard.press(key === 'ArrowDown' ? 'ArrowUp' : 'ArrowDown')
+      const back = key === 'ArrowDown' ? 'build-tools' : 'dotfiles'
+      await expect(row(page, back)).toBeFocused()
+      await expect(row(page, back)).toHaveAttribute('aria-pressed', 'true')
+    })
+  }
+
+  for (const view of ['compact', 'detailed'] as const) {
+    test(`fit the pane at the smallest desktop size when ${view}, the count and the arrow in sight`, async ({ page }) => {
+      await page.setViewportSize(SMALLEST_DESKTOP)
+      if (view === 'detailed') await showDetailedRepositories(page)
+      await fold(page).click()
+      await expect(rows(page)).toHaveCount(11)
+      const overflow = await page.evaluate(() => {
+        const { scrollWidth, scrollHeight, clientWidth, clientHeight } = document.documentElement
+        return [scrollWidth - clientWidth, scrollHeight - clientHeight]
+      })
+      expect(overflow).toEqual([0, 0])
+      const box = (await pane(page).boundingBox())!
+      const parts = [fold(page), fold(page).locator('svg')]
+      for (const part of parts) {
+        const { x, width } = (await part.boundingBox())!
+        expect(x).toBeGreaterThan(box.x)
+        expect(x + width).toBeLessThanOrEqual(box.x + box.width)
+        await expect(part).toBeInViewport({ ratio: 1 })
+      }
+      // Pin and Remove come up to the left of it, over nothing.
+      await rows(page).first().hover()
+      const remove = (await pane(page).getByRole('button', { name: 'Remove build-tools from the list' }).boundingBox())!
+      expect(remove.x + remove.width).toBeLessThanOrEqual((await fold(page).boundingBox())!.x)
+      const [repository, worktree] = [await row(page, 'build-tools').boundingBox(), await row(page, 'build-tools-gradle').boundingBox()]
+      expect(worktree!.x - repository!.x).toBe(16)
+    })
+  }
+})
+
 test.describe('finding a repository', () => {
   const box = (page: Page) => sidebar(page).getByRole('textbox', { name: 'Find a repository' })
   const rows = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
-  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
   const pane = (page: Page) => sidebar(page).locator('section').first()
   const showBox = (page: Page) => sidebar(page).getByRole('button', { name: 'Find or filter repositories' }).click()
 
@@ -308,7 +479,7 @@ test.describe('finding a repository', () => {
     await box(page).fill('pricing')
     await sidebar(page).getByRole('button', { name: 'Add repository' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add repositories' })
-    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     await page.keyboard.press('Control+k')
     await expect(box(page)).not.toBeFocused()
     await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
@@ -324,8 +495,8 @@ test.describe('showing only the repositories that need attention', () => {
   const filters = (page: Page) => pane(page).getByRole('group', { name: 'Filter repositories' }).getByRole('button')
   const filter = (page: Page, name: string) => filters(page).and(page.getByRole('button', { name: new RegExp(`^${name}`) }))
   const rows = (page: Page) => pane(page).getByRole('grid', { name: 'Repositories' }).getByRole('row')
-  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: new RegExp(`^${name}`) })
-  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map((name) => new RegExp(`^${name}`)))
+  const row = (page: Page, name: string) => rows(page).getByRole('button', { name: named(name) })
+  const expectRows = (page: Page, ...names: string[]) => expect(rows(page)).toHaveText(names.map(named))
   const openOne = (page: Page) => header(page).getByTestId('header-repo')
   const said = (page: Page) => pane(page).getByTestId('find-result')
 
@@ -334,13 +505,13 @@ test.describe('showing only the repositories that need attention', () => {
     await search(page).click()
     await expect(box(page)).toBeFocused()
     const names = [
-      'Anything that needs attention: 4 repositories',
-      'Uncommitted changes: 1 repository',
+      'Anything that needs attention: 6 repositories',
+      'Uncommitted changes: 2 repositories',
       'Commits to push: 3 repositories',
       'Commits to pull: 1 repository',
-      'Problems: 1 repository',
+      'Problems: 2 repositories',
     ]
-    await expect(filters(page)).toHaveText(['Any 4', '1', '3', '1', '1'])
+    await expect(filters(page)).toHaveText(['Any 6', '2', '3', '1', '2'])
     for (const [index, name] of names.entries()) {
       await expect(filters(page).nth(index)).toHaveAccessibleName(name)
       await expect(filters(page).nth(index)).toHaveAttribute('title', name)
@@ -350,7 +521,7 @@ test.describe('showing only the repositories that need attention', () => {
     await filter(page, 'Commits to push').click()
     await expectRows(page, 'inventory-service', 'storefront-web', 'warehouse-sync')
     await filter(page, 'Problems').click()
-    await expectRows(page, 'support-portal')
+    await expectRows(page, 'build-tools', 'build-tools-old', 'support-portal')
     await expect(filter(page, 'Commits to push')).toHaveAttribute('aria-pressed', 'false')
     // Branches stays where it is while the rows come and go.
     expect((await pane(page).boundingBox())!.height).toBe(height)
@@ -431,6 +602,9 @@ test.describe('showing only the repositories that need attention', () => {
   })
 
   test('the list says so when a filter’s last match goes, beside the row of the repository it went in', async ({ page }) => {
+    // Without build-tools, whose missing worktree is a problem too.
+    await pane(page).getByRole('button', { name: 'Remove build-tools from the list' }).click()
+    await expect(rows(page)).toHaveCount(7)
     await row(page, 'support-portal').click()
     await search(page).click()
     await filter(page, 'Problems').click()
@@ -489,7 +663,8 @@ test.describe('showing only the repositories that need attention', () => {
   test('hiding the box, and adding repositories, take the filter off', async ({ page }) => {
     await search(page).click()
     await filter(page, 'Problems').click()
-    await expect(rows(page)).toHaveCount(1)
+    // build-tools is there for its worktree, whose folder has gone.
+    await expect(rows(page)).toHaveCount(3)
     await search(page).click()
     await expect(rows(page)).toHaveCount(8)
     await search(page).click()
@@ -498,7 +673,7 @@ test.describe('showing only the repositories that need attention', () => {
     await filter(page, 'Problems').click()
     await pane(page).getByRole('button', { name: 'Add repository' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add repositories' })
-    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog.getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     await dialog.getByRole('button', { name: /^Add \d+ repositories/ }).click()
     await expect(rows(page)).toHaveCount(20)
     await expect(filter(page, 'Problems')).toHaveAttribute('aria-pressed', 'false')
@@ -507,7 +682,7 @@ test.describe('showing only the repositories that need attention', () => {
 
 test.describe('moving through the repositories and the branches with the keyboard', () => {
   const repositories = (page: Page) => sidebar(page).getByRole('grid', { name: 'Repositories' })
-  const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: new RegExp(`^${name}`) })
+  const repository = (page: Page, name: string) => repositories(page).getByRole('button', { name: named(name) })
   const removeOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Remove ${name} from the list` })
   const pinOf = (page: Page, name: string) => repositories(page).getByRole('button', { name: `Pin ${name}`, exact: true })
   const localBranches = (page: Page) => sidebar(page).getByRole('grid', { name: 'Local branches' })
@@ -539,8 +714,8 @@ test.describe('moving through the repositories and the branches with the keyboar
     await expect(repository(page, 'warehouse-sync')).toBeFocused()
     await page.keyboard.press('Home')
     await expect(repository(page, 'build-tools')).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('ArrowDown')
+    // Past dotfiles: the worktrees between them are folded away.
+    for (let presses = 0; presses < 2; presses++) await page.keyboard.press('ArrowDown')
     await expect(repository(page, 'inventory-service')).toBeFocused()
     await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
     await expectCommit(page, '9f3a1c2', 'Add reservation expiry job')
@@ -687,17 +862,18 @@ test.describe('adding the repositories in a folder', () => {
 
   test('finds them, ticks the new ones, and adds those left ticked while the open one stays open', async ({ page }) => {
     await open(page)
-    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     const box = (name: string) => dialog(page).getByRole('checkbox', { name, exact: true })
     await expect(box('storefront-web In your list')).toBeChecked()
     await expect(box('storefront-web In your list')).toBeDisabled()
-    await expect(box('storefront-web-hotfix Worktree of storefront-web')).not.toBeChecked()
+    await expect(box('api-gateway-hotfix Worktree of api-gateway')).not.toBeChecked()
     await expect(box('search-index experiments')).toBeChecked()
 
     await box('website').uncheck()
     await dialog(page).getByRole('button', { name: 'Add 11 repositories' }).click()
     await expect(dialog(page)).toBeHidden()
     await expect(status(page)).toHaveText('Added 11 repositories')
+    // The eleven: api-gateway's worktree, listed with it, is folded away.
     await expect(rows(page)).toHaveCount(19)
     await expect(header(page).getByTestId('header-repo')).toHaveText('inventory-service')
     await sidebar(page).getByRole('button', { name: /^search-index/ }).click()
@@ -705,7 +881,7 @@ test.describe('adding the repositories in a folder', () => {
 
     // What was added is in the list now; what wasn't can still be.
     await open(page)
-    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('21 found, 19 already in your list')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('23 found, 22 already in your list')
     await expect(box('website')).toBeChecked()
   })
 
@@ -719,7 +895,7 @@ test.describe('adding the repositories in a folder', () => {
     const found = await dialog(page).getByRole('checkbox').count()
     expect(found).toBeLessThan(18)
 
-    const first = dialog(page).getByRole('checkbox', { name: 'api-gateway' })
+    const first = dialog(page).getByRole('checkbox', { name: 'api-gateway', exact: true })
     await dialog(page).getByRole('button', { name: 'Untick all' }).press('Enter')
     await page.keyboard.press('Tab')
     await expect(first).toBeFocused()
@@ -743,7 +919,7 @@ test.describe('adding the repositories in a folder', () => {
   test('fits a narrow window, its list scrolling inside it', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 })
     await open(page)
-    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('21 found, 8 already in your list')
+    await expect(dialog(page).getByTestId('folder-search-summary')).toHaveText('23 found, 10 already in your list')
     const box = (await dialog(page).boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(360)

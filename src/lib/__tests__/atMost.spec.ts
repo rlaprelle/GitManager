@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { mapAtMost } from '../atMost'
+import { AtMost, mapAtMost } from '../atMost'
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1))
 
@@ -48,5 +48,30 @@ describe('mapAtMost', () => {
     await expect(failing).rejects.toThrow('no 1')
     for (let wait = 0; wait < 3; wait++) await tick()
     expect(started).toEqual([1, 2])
+  })
+})
+
+describe('AtMost', () => {
+  it('keeps one limit for all the lists given to it at the same time, answering each in its own order', async () => {
+    const reading = new AtMost(3)
+    let running = 0
+    let most = 0
+    const work = async (item: number) => {
+      most = Math.max(most, ++running)
+      for (let wait = 0; wait < item; wait++) await tick()
+      running--
+      return item * 10
+    }
+    expect(await Promise.all([reading.map([4, 1, 2, 3], work), reading.map([1, 3, 1], work)])).toEqual([[40, 10, 20, 30], [10, 30, 10]])
+    expect(most).toBe(3)
+  })
+
+  it('gives the place of one that failed to the next', async () => {
+    const reading = new AtMost(1)
+    const failing = reading.map([1], async () => Promise.reject(new Error('no 1')))
+    const next = reading.map([2], async (item) => item)
+    await expect(failing).rejects.toThrow('no 1')
+    expect(await next).toEqual([2])
+    expect(await reading.map([3], async (item) => item)).toEqual([3])
   })
 })

@@ -451,6 +451,7 @@ describe('GitCliDataSource reading the fixture repositories', () => {
     expect(readable!.problem).toBeNull()
     expect(gone).toEqual({
       id: 'gone',
+      worktreeOf: null,
       name: 'gone',
       path: join(fixtures.root, 'gone'),
       currentBranch: null,
@@ -574,7 +575,7 @@ describe('GitCliDataSource adding repositories', () => {
   })
 
   it('adds nothing, and says nothing, when the user cancels the folder picker', async () => {
-    expect(await choosing(null).addRepository()).toEqual({ repository: null, message: '' })
+    expect(await choosing(null).addRepository()).toEqual({ repository: null, listed: [], message: '' })
   })
 
   it('answers a folder in no repository as one to search, by its own name even when reached through a link', async () => {
@@ -583,7 +584,7 @@ describe('GitCliDataSource adding repositories', () => {
     const link = join(fixtures.root, 'link-to-it')
     await symlink(plainFolder, link, 'junction')
     for (const chosen of [plainFolder, link]) {
-      expect(await choosing(chosen).addRepository()).toEqual({ repository: null, message: '', folderToSearch: plainFolder })
+      expect(await choosing(chosen).addRepository()).toEqual({ repository: null, listed: [], message: '', folderToSearch: plainFolder })
     }
   })
 

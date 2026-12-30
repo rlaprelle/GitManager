@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { FetchProblems } from '../fetchProblems'
 
-const READABLE = { problem: null }
+const READABLE = { problem: null, worktreeOf: null }
 
 describe('FetchProblems', () => {
   it('keeps a repository’s problem until it has been fetched since', () => {
@@ -22,6 +22,12 @@ describe('FetchProblems', () => {
   it('says nothing of one that can’t be read: its row says that, which comes first', () => {
     const problems = new FetchProblems()
     problems.note({ id: 'a', lastFetch: null }, 'no such host')
-    expect(problems.of({ id: 'a', lastFetch: null, problem: 'Folder not found' })).toBeNull()
+    expect(problems.of({ id: 'a', lastFetch: null, worktreeOf: null, problem: 'Folder not found' })).toBeNull()
+  })
+
+  it('says nothing of a worktree, though it was fetched by itself before its repository was listed', () => {
+    const problems = new FetchProblems()
+    problems.note({ id: 'a', lastFetch: null }, 'no such host')
+    expect(problems.of({ id: 'a', lastFetch: null, problem: null, worktreeOf: 'repo' })).toBeNull()
   })
 })

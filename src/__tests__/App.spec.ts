@@ -40,6 +40,9 @@ function branchRow(wrapper: Awaited<ReturnType<typeof mountApp>>, name: string) 
   return wrapper.findAll('[role="grid"][aria-label$=" branches"] button[aria-pressed]').find((b) => b.find('span.font-mono').text() === name)!
 }
 
+/** How many rows the list has at first: the samples, their worktrees folded away. */
+const LISTED = sampleRepositories.length
+
 // Checks the wiring between the composable and the components; behaviour details live in their own tests.
 describe('App', () => {
   it('shows a loading message until repositories arrive', () => {
@@ -98,13 +101,13 @@ describe('App', () => {
     expect(buttonByText({ findAll: header.findAll.bind(header) } as typeof wrapper, 'Fetch').attributes('aria-disabled')).toBe('true')
 
     const [inventory, pricing] = await source.listRepositories()
-    step({ kind: 'ended', repository: { ...pricing!, fetchProblem: 'no such host' } })
+    step({ kind: 'ended', repository: { ...pricing!, fetchProblem: 'no such host' }, worktrees: [] })
     await flushPromises()
     expect(list.get('h2').text()).toBe('1 of 2')
     expect(list.findAll('[data-testid="not-fetched"]')).toHaveLength(1)
     await list.get('button[aria-label="Cancel fetching every repository"]').trigger('click')
     expect(source.cancelFetchAll).toHaveBeenCalledTimes(1)
-    end({ cancelled: true, total: 2, ended: [{ ...pricing!, fetchProblem: 'no such host' }, inventory!], partlyFetched: [] })
+    end({ cancelled: true, total: 2, ended: [{ ...pricing!, fetchProblem: 'no such host' }, inventory!], worktrees: [], partlyFetched: [] })
     await flushPromises()
     expect(list.get('h2').text()).toBe('Repositories')
     expect(wrapper.get('[data-testid="toasts"]').text()).toContain('pricing-api: no such host')
@@ -636,7 +639,8 @@ describe('App', () => {
     source.listRepositories = async () => (added ? all.filter((repo) => repo.id === 'pricing') : [])
     source.addRepository = async () => {
       added = true
-      return { repository: all.find((repo) => repo.id === 'pricing')!, message: 'Added pricing-api' }
+      const repository = all.find((repo) => repo.id === 'pricing')!
+      return { repository, listed: [repository], message: 'Added pricing-api' }
     }
     const wrapper = await mountApp(source)
     expect(wrapper.get('h1').text()).toBe('Add a repository to get started')
@@ -657,13 +661,15 @@ describe('App', () => {
     expect(buttonByText(dialog, 'Add 13 repositories').exists()).toBe(true)
     const row = (name: string) => dialog.findAll('label').find((label) => label.text().startsWith(name))!
     await row('api-gateway').get('input').setValue(false)
+    // Its worktree alone would add it all the same.
+    await row('api-gateway-hotfix').get('input').setValue(false)
     await row('website').get('input').setValue(false)
-    await buttonByText(dialog, 'Add 11 repositories').trigger('click')
+    await buttonByText(dialog, 'Add 10 repositories').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('billing-service')
     expect(wrapper.find('button[aria-label="Remove website from the list"]').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="Remove search-index from the list"]').exists()).toBe(true)
-    expect(statusText(wrapper)).toBe('Added 11 repositories')
+    expect(statusText(wrapper)).toBe('Added 10 repositories')
   })
 
   it('stops looking in a folder, and closes adding nothing', async () => {
@@ -676,7 +682,7 @@ describe('App', () => {
     expect(dialog.text()).toContain('Stopped before the end')
     await buttonByText(dialog, 'Cancel').trigger('click')
     expect(dialog.props('search')).toBeNull()
-    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(sampleRepositories.length)
+    expect(wrapper.findAll('button[aria-label$="from the list"]')).toHaveLength(LISTED)
   })
 
   it('reports a failed add on the first-run screen', async () => {
@@ -883,7 +889,23 @@ describe('App', () => {
     await buttonByText(wrapper, 'Compare').trigger('click')
     await flushPromises()
     const options = wrapper.findAll('select').map((select) => select.findAll('option').map((option) => option.text()))
-    expect(options.some((texts) => byName.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
+    // The worktrees too, each saying whose it is, but not the one whose folder has gone: there is no file to take from it.
+    const [first, ...others] = byName
+    const offered = [first!, 'build-tools-gradle (build-tools)', 'build-tools-release (build-tools)', ...others]
+    expect(options.some((texts) => offered.every((name, index) => texts[index]?.startsWith(name)))).toBe(true)
+  })
+
+  it('unfolds a repository’s worktrees and folds them away again, but for the one that is open', async () => {
+    const wrapper = await mountApp()
+    const names = () => wrapper.findAll('[aria-label="Repositories"] [aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
+    const fold = wrapper.get('button[aria-label="Worktrees of build-tools"]')
+    await fold.trigger('click')
+    expect(names().slice(0, 5)).toEqual(['build-tools', 'build-tools-gradle', 'build-tools-old', 'build-tools-release', 'dotfiles'])
+    await wrapper.get('[aria-label^="build-tools-gradle on"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('build-tools-gradle')
+    await fold.trigger('click')
+    expect(names().slice(0, 3)).toEqual(['build-tools', 'build-tools-gradle', 'dotfiles'])
   })
 
   it('goes to the box that finds a repository with Ctrl+K, but not from a dialog, and opens what it finds', async () => {
@@ -917,7 +939,7 @@ describe('App', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="header-repo"]').text()).toBe('storefront-web')
     expect(findBox().exists()).toBe(false)
-    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(sampleRepositories.length)
+    expect(wrapper.findAll('[aria-label="Repositories"] [role="row"]')).toHaveLength(LISTED)
     wrapper.unmount()
     expect(ctrlK()).toBe(false)
   })
@@ -927,7 +949,7 @@ describe('App', () => {
     const shown = () => wrapper.findAll('[role="grid"][aria-label="Repositories"] button[aria-pressed]').map((row) => row.attributes('aria-label')!.split(' ')[0])
     const filter = (name: string) => wrapper.find(`[role="group"][aria-label="Filter repositories"] button[aria-label^="${name}"]`)
     await wrapper.get('button[aria-label="Find or filter repositories"]').trigger('click')
-    expect(filter('Anything').attributes('aria-label')).toBe('Anything that needs attention: 4 repositories')
+    expect(filter('Anything').attributes('aria-label')).toBe('Anything that needs attention: 6 repositories')
     await filter('Commits to push').trigger('click')
     expect(filter('Commits to push').attributes('aria-pressed')).toBe('true')
     expect(shown()).toEqual(['inventory-service', 'storefront-web', 'warehouse-sync'])
@@ -942,7 +964,7 @@ describe('App', () => {
     expect(shown()).toEqual(['storefront-web', 'warehouse-sync'])
 
     await filter('Commits to push').trigger('click')
-    expect(shown()).toHaveLength(sampleRepositories.length)
+    expect(shown()).toHaveLength(LISTED)
   })
 
   it('shows the box that finds a branch with Ctrl+B, but not from a dialog, and selects what it finds without checking it out', async () => {
@@ -1122,6 +1144,21 @@ describe('App', () => {
       await flushPromises()
       expect(statusText(wrapper)).toBe('feature/stock-reservations is checked out: check out another branch to delete it')
       expect(branchRow(wrapper, 'feature/stock-reservations')).toBeDefined()
+    })
+
+    it('says in the status bar why a branch another worktree has checked out can be neither checked out nor deleted', async () => {
+      const wrapper = await mountApp()
+      await buttonByText(wrapper, 'build-tools').trigger('click')
+      await flushPromises()
+      await branchRow(wrapper, 'spike/gradle-9')!.trigger('click')
+      await flushPromises()
+      const held = 'spike/gradle-9 is checked out in C:\\dev\\build-tools-gradle'
+      await buttonByText(wrapper, 'Checkout').trigger('click')
+      expect(statusText(wrapper)).toBe(`${held}, and a branch can be checked out in only one folder at a time`)
+      await deleteButton(wrapper, 'spike/gradle-9').trigger('click')
+      expect(statusText(wrapper)).toBe(`${held}: check out another branch there to delete it, or run “git worktree prune” if that folder has gone`)
+      expect(wrapper.get('[data-testid="header-branch"]').text()).toBe('main')
+      expect(branchRow(wrapper, 'spike/gradle-9')).toBeDefined()
     })
 
     it('asks about the remote’s default branch as about any other, warning what it is, and shows the remote’s refusal', async () => {

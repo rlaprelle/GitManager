@@ -276,7 +276,9 @@ export class IpcGitDataSource implements GitDataSource {
     })
     try {
       const result = await this.git.fetchAll()
-      for (const repository of result.ended) if (!heard.has(repository.id)) onStep({ kind: 'ended', repository })
+      for (const repository of result.ended.filter(({ id }) => !heard.has(id))) {
+        onStep({ kind: 'ended', repository, worktrees: result.worktrees.filter(({ worktreeOf }) => worktreeOf === repository.id) })
+      }
       return result
     } finally {
       stopListening()

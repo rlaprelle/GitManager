@@ -2,6 +2,7 @@ import type { Repository } from '@/types/git'
 import { fullDateLabel, headLabel, pluralize } from './format'
 import { hasEveryWord } from './find'
 import { NOT_FETCHED_SPOKEN, notFetchedSentence, repositoryMarkSpoken, repositorySentences } from './tracking'
+import { FOLDER_NOT_FOUND, missingWorktreeHint } from './worktrees'
 
 // What the app remembers of the repository list across restarts, and what follows from it. Pure: the record is kept by
 // repositoryListMemory.ts.
@@ -100,7 +101,7 @@ export function compareNames(a: string, b: string): number {
 }
 
 /** By name, and repositories of the same name by folder. */
-export function byName(a: Repository, b: Repository): number {
+function byName(a: Repository, b: Repository): number {
   return compareNames(a.name, b.name) || compareNames(a.path, b.path)
 }
 
@@ -112,41 +113,79 @@ function byLatestCommit(a: Repository, b: Repository): number {
 /** Git writes the time in the committer's zone, so the text isn't comparable: the moment is. */
 const committedAt = (repo: Repository) => (repo.latestCommit === null ? -Infinity : Date.parse(repo.latestCommit))
 
-/** The repositories as the list shows them: the pinned ones first, and both groups in the order chosen. */
+/** A repository with the worktrees that are listed under it. */
+export interface RepositoryWithWorktrees {
+  repository: Repository
+  worktrees: Repository[]
+}
+
+/** Each repository with its worktrees, all in the order given. A worktree whose repository isn't there stands alone. */
+export function withWorktrees(repositories: readonly Repository[]): RepositoryWithWorktrees[] {
+  const worktreesOf = new Map(repositories.map(({ id }) => [id, [] as Repository[]]))
+  const standsAlone = (repo: Repository) => repo.worktreeOf === null || !worktreesOf.has(repo.worktreeOf)
+  for (const repo of repositories) if (!standsAlone(repo)) worktreesOf.get(repo.worktreeOf!)!.push(repo)
+  return repositories.filter(standsAlone).map((repository) => ({ repository, worktrees: worktreesOf.get(repository.id)! }))
+}
+
+/**
+ * The repositories in the order the list has them: the pinned ones first, and both groups in the order chosen. Each is
+ * followed by its worktrees, always by name, which go where it goes: a pin on one does nothing.
+ */
 export function arrange(repositories: readonly Repository[], { order, pinned }: Pick<ListRecord, 'order' | 'pinned'>): Repository[] {
-  const sorted = [...repositories].sort(order === 'commit' ? byLatestCommit : byName)
-  const isPinned = (repo: Repository) => pinned.includes(repo.id)
-  return [...sorted.filter(isPinned), ...sorted.filter((repo) => !isPinned(repo))]
+  const inOrder = order === 'commit' ? byLatestCommit : byName
+  const sorted = withWorktrees(repositories).sort((a, b) => inOrder(a.repository, b.repository))
+  const isPinned = ({ repository }: RepositoryWithWorktrees) => repository.worktreeOf === null && pinned.includes(repository.id)
+  const pinnedFirst = [...sorted.filter(isPinned), ...sorted.filter((group) => !isPinned(group))]
+  return pinnedFirst.flatMap(({ repository, worktrees }) => [repository, ...worktrees.sort(byName)])
 }
 
 /**
  * The repositories with every word of `text` somewhere in their name or folder, whatever the capitals. Those whose names
  * have them all come first: a word of a folder many share ('git') would otherwise find them all in no useful order.
+ *
+ * A worktree is found by its name alone, since it is often kept in its repository's folder, whose name would find them
+ * all. It stays with its repository: those with a worktree found by name come after those found by their own.
  */
 export function matching(repositories: readonly Repository[], text: string): Repository[] {
   const has = (where: string) => hasEveryWord(where, text)
-  const named = repositories.filter((repo) => has(repo.name))
-  return [...named, ...repositories.filter((repo) => !has(repo.name) && has(`${repo.path}\n${repo.name}`))]
+  const isFound = (repo: Repository) => has(repo.worktreeOf === null ? `${repo.path}\n${repo.name}` : repo.name)
+  const rank = ({ repository, worktrees }: RepositoryWithWorktrees) => {
+    if (has(repository.name)) return 0
+    return worktrees.some(isFound) ? 1 : 2
+  }
+  return withWorktrees(repositories)
+    .sort((a, b) => rank(a) - rank(b))
+    .flatMap(({ repository, worktrees }) => [repository, ...worktrees].filter(isFound))
 }
 
-/**
- * A row as a screen reader names it, in either view: 'storefront-web on develop, 1 ahead, 7 changed'. `fetching` is what
- * it shows in place of the marks while every repository is fetched ('waiting').
- */
-export function repositoryRowName(repo: Repository, fetching = ''): string {
+/** What a row says that its repository alone doesn't. */
+export interface RowSurroundings {
+  /** What it shows in place of the marks while every repository is fetched ('waiting'). */
+  fetching?: string
+  /** For a worktree listed under its repository, that repository's name. */
+  repositoryName?: string
+  /** How many worktrees can be folded away under it. */
+  worktreeCount?: number
+}
+
+/** A row as a screen reader names it, in either view: 'storefront-web on develop, 1 ahead, 7 changed, 2 worktrees'. */
+export function repositoryRowName(repo: Repository, { fetching = '', repositoryName, worktreeCount = 0 }: RowSurroundings = {}): string {
   const head = `${repo.name} ${repo.problem ?? `on ${headLabel(repo.currentBranch)}`}`
   const counts = repo.sync === null ? '' : repositoryMarkSpoken(repo.sync)
   const marks = fetching ? [fetching] : [repo.fetchProblem === null ? '' : NOT_FETCHED_SPOKEN, counts]
   const changed = repo.changedFileCount > 0 ? `${repo.changedFileCount} changed` : ''
-  return [head, ...marks, changed].filter(Boolean).join(', ')
+  const owner = repositoryName === undefined ? '' : `worktree of ${repositoryName}`
+  const worktrees = worktreeCount > 0 ? pluralize(worktreeCount, 'worktree', 'worktrees') : ''
+  return [head, ...marks, changed, owner, worktrees].filter(Boolean).join(', ')
 }
 
 /**
- * What a row leaves out or cuts short, in words: the folder, the branch and how it stands with its remote, the changes and
- * stashes, the latest commit, which says why a row is where it is in that order, and the last fetch, which says how old
- * the counts against the remote are. Dates in full: nothing redraws a tooltip as the clock moves on.
+ * What a row leaves out or cuts short, in words: the folder, whose worktree it is, the branch and how it stands with its
+ * remote, the changes and stashes, the latest commit, which says why a row is where it is in that order, and the last
+ * fetch, which says how old the counts against the remote are. Dates in full: nothing redraws a tooltip as the clock
+ * moves on.
  */
-export function repositoryDetails(repo: Repository): string {
+export function repositoryDetails(repo: Repository, { repositoryName }: Pick<RowSurroundings, 'repositoryName'> = {}): string {
   const counts = [
     ...(repo.changedFileCount > 0 ? [pluralize(repo.changedFileCount, 'changed file', 'changed files')] : []),
     ...(repo.stashCount > 0 ? [pluralize(repo.stashCount, 'stash', 'stashes')] : []),
@@ -154,7 +193,9 @@ export function repositoryDetails(repo: Repository): string {
   const latest = repo.latestCommit === null ? '' : `Last commit ${fullDateLabel(repo.latestCommit)}`
   const sync = repo.sync === null ? [] : repositorySentences(repo.sync)
   const notFetched = repo.fetchProblem === null ? '' : notFetchedSentence(repo.fetchProblem)
-  const lines = [repo.path, repo.problem ?? checkedOutLine(repo.currentBranch), ...sync, counts.join(', '), latest, notFetched, fetchedLine(repo)]
+  const owner = repositoryName === undefined ? '' : `Worktree of ${repositoryName}`
+  const hint = repo.worktreeOf !== null && repo.problem === FOLDER_NOT_FOUND ? missingWorktreeHint : ''
+  const lines = [repo.path, owner, repo.problem ?? checkedOutLine(repo.currentBranch), hint, ...sync, counts.join(', '), latest, notFetched, fetchedLine(repo)]
   return lines.filter(Boolean).join('\n')
 }
 

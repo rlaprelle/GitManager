@@ -91,7 +91,7 @@ describe('registerIpcHandlers', () => {
     const invoke = registeredHandlers()
     expect(await invoke(IpcChannel.AddRepository)).toEqual({
       ok: true,
-      value: { repository: null, message: '', folderToSearch: 'C:\\dev' },
+      value: { repository: null, listed: [], message: '', folderToSearch: 'C:\\dev' },
     })
     expect(await invoke(IpcChannel.RemoveRepository, 'pricing')).toEqual({ ok: true, value: { message: 'Removed pricing-api from the list' } })
   })

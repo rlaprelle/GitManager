@@ -1,4 +1,4 @@
-import type { SampleRepository, SampleReturn, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
+import type { SampleCommit, SampleRepository, SampleReturn, SampleStash, SampleWorkingTreeChange } from '@/data/sampleTypes'
 import type { MergeResolution, StashPreview, StashReturn } from '@/types/git'
 import { changeFromTexts } from './mockWorkingTree'
 
@@ -38,10 +38,20 @@ export function settledChanges(stash: SampleStash, resolutions: MergeResolution[
   return [...settled, ...untouched]
 }
 
+/**
+ * The commit a folder has checked out: its branch's last one, as a repository's other folders commit on theirs. For a
+ * detached HEAD, which the samples don't give a commit, the newest; undefined before the first.
+ */
+export function checkedOutCommit({ currentBranch, localBranches, commits }: SampleRepository): SampleCommit | undefined {
+  const tip = localBranches.find(({ name }) => name === currentBranch)?.tipHash
+  return commits.find(({ hash }) => hash === tip) ?? commits[0]
+}
+
 /** What stands for the files as they are now: it changes with the branch, its last commit and what is staged, as git's does. */
-export function filesNow({ currentBranch, commits, workingTree }: SampleRepository): string {
+export function filesNow(repo: SampleRepository): string {
+  const { currentBranch, workingTree } = repo
   const staged = workingTree.filter((change) => change.stagedHalf).map(({ path, stagedHalf, stagedDiff, diff }) => [path, stagedHalf, stagedDiff ?? diff])
-  return hashOf(JSON.stringify([currentBranch, commits[0]?.hash, staged]))
+  return hashOf(JSON.stringify([currentBranch, checkedOutCommit(repo)?.hash, staged]))
 }
 
 /** A made-up hash of this text, as long as git's (FNV-1a, five times over). */

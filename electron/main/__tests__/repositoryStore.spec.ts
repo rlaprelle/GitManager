@@ -68,8 +68,17 @@ describe('RepositoryStore', () => {
     const store = new RepositoryStore(file)
     const api = await added(store, 'C:\\dev\\api')
     const web = await added(store, 'C:\\dev\\web')
-    await store.remove(api.id)
+    await store.remove([api.id])
     expect(await new RepositoryStore(file).list()).toEqual([web])
+  })
+
+  it('removes several in one save, letting go of an id that isn’t saved', async () => {
+    let saves = 0
+    const store = new RepositoryStore(file, async (from, to) => (saves++, rename(from, to)))
+    const [api, web, docs] = (await store.addAll(['C:\\dev\\api', 'C:\\dev\\web', 'C:\\dev\\docs'])).map(({ repository }) => repository)
+    await store.remove([api!.id, 'folder-of-a-worktree', docs!.id])
+    expect(await new RepositoryStore(file).list()).toEqual([web])
+    expect(saves).toBe(2)
   })
 
   it('loses no change when adds and removes overlap', async () => {
@@ -77,7 +86,7 @@ describe('RepositoryStore', () => {
     const paths = ['C:\\dev\\api', 'C:\\dev\\web', 'C:\\dev\\docs']
     const [api, web, docs] = await Promise.all(paths.map((path) => added(store, path)))
     expect(await new RepositoryStore(file).list()).toEqual([api, web, docs])
-    await Promise.all([store.remove(api!.id), store.remove(docs!.id)])
+    await Promise.all([store.remove([api!.id]), store.remove([docs!.id])])
     expect(await new RepositoryStore(file).list()).toEqual([web])
   })
 

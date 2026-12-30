@@ -1,21 +1,42 @@
-import { basename, join, normalize } from 'node:path'
+import { basename, normalize } from 'node:path'
 import { errorMessage } from '../../../../src/lib/errorMessage'
 import type { CloneProgress, CloneRequest, Repository } from '../../../../src/types/git'
-import { FOLDER_NOT_FOUND } from '../../folders'
 import { cloneInto, planClone } from '../cloneInto'
-import { lastFetchTime } from '../fetchHead'
+import { lastFetchIn } from '../fetchHead'
 import { readSummaryStatus } from '../workingTree'
 import { GitError } from '../host/runGit'
 import { checkedOutSync, git, remotesOf } from '../refs'
 import { whenGitFails } from '../checks'
-import { type GitFolder, isFolderOn, runGitIn } from '../host/GitHost'
+import { type RepositoryFamily, commonDirOf, familyOf, hasDotGit, whyNotOpen } from '../worktrees'
+import { type GitFolder, runGitIn } from '../host/GitHost'
 
 /** The git work of the Library part: a repository's list entry, the top folder of a chosen folder, and cloning. */
 export class GitRepositories {
-  /** The list entry of the repository in `folder`. A repository git can't read is still listed, with the problem. */
-  async summarize(folder: GitFolder): Promise<RepositorySummary> {
+  /** The folders of the repository `folder` is one of; rejects when git can't read it. */
+  familyOf(folder: GitFolder): Promise<RepositoryFamily> {
+    return familyOf(folder)
+  }
+
+  /** What is read once for all of a repository's folders; `commonDir` null asks git for it, with one more process. */
+  async readShared(folder: GitFolder, commonDir: string | null): Promise<SharedReading> {
+    const [remotes, latestCommit, lastFetch] = await Promise.all([
+      remotesOf(folder),
+      latestCommitTime(folder),
+      lastFetchOf(folder, commonDir),
+    ])
+    return { remotes, latestCommit, lastFetch }
+  }
+
+  /**
+   * The list entry of the repository in `folder`. A repository git can't read is still listed, with the problem.
+   * `shared` answers what was read once for all its folders (read here when not given), and is asked only once the
+   * folder is known to be there.
+   */
+  async summarize(folder: GitFolder, { shared, isWorktree = false }: SummaryOptions = {}): Promise<RepositorySummary> {
     try {
-      return await readSummary(folder)
+      const problem = await whyNotOpen(folder, { isWorktree })
+      if (problem !== null) return unreadableRepository(folder, problem)
+      return await readSummary(folder, shared ?? (() => this.readShared(folder, null)))
     } catch (error) {
       return unreadableRepository(folder, errorMessage(error))
     }
@@ -38,10 +59,22 @@ export class GitRepositories {
 }
 
 /**
- * What a repository's list entry says, as git reads it; `GitCliDataSource` adds the id the renderer knows it by, and
- * why it wasn't fetched with the others, which git doesn't know.
+ * What a repository's list entry says, as git reads it; `GitCliDataSource` adds what git doesn't know: the ids the
+ * renderer knows it and its repository by, and why it wasn't fetched with the others.
  */
-export type RepositorySummary = Omit<Repository, 'id' | 'fetchProblem'>
+export type RepositorySummary = Omit<Repository, 'id' | 'worktreeOf' | 'fetchProblem'>
+
+/** What a repository's folders share, so that it is read once for all of them. */
+export interface SharedReading {
+  remotes: string[]
+  latestCommit: string | null
+  lastFetch: string | null
+}
+
+interface SummaryOptions {
+  shared?: () => Promise<SharedReading>
+  isWorktree?: boolean
+}
 
 /**
  * The top folder of the repository a folder is in; null when it is in none. Any other answer git gives is a repository it
@@ -60,26 +93,20 @@ async function topFolderOf(folder: GitFolder): Promise<string | null> {
   )
 }
 
-async function hasDotGit(folder: GitFolder): Promise<boolean> {
-  return folder.host.files.stat(join(folder.path, '.git')).then(
-    () => true,
-    () => false,
-  )
-}
-
-/** Four processes, and a fifth only for a branch that isn't on its usual upstream: the list may hold many repositories. */
-async function readSummary(folder: GitFolder): Promise<RepositorySummary> {
-  if (!(await isFolderOn(folder))) throw new GitError(FOLDER_NOT_FOUND)
-  const [status, remotes, lastFetch, latestCommit] = await Promise.all([
-    readSummaryStatus(folder),
-    remotesOf(folder),
-    lastFetchTime(folder),
-    latestCommitTime(folder),
-  ])
+/**
+ * One process of its own, and another only for a branch that isn't on its usual upstream: the list may hold many
+ * repositories. A repository read alone takes four in all, or five, with the three that `readShared` then takes.
+ */
+async function readSummary(folder: GitFolder, shared: () => Promise<SharedReading>): Promise<RepositorySummary> {
+  const [status, { remotes, latestCommit, lastFetch }] = await Promise.all([readSummaryStatus(folder), shared()])
   const { branch: currentBranch, changedFileCount, stashCount } = status
   const sync = await checkedOutSync(folder, status, remotes)
   const { path } = folder
   return { name: basename(path), path, currentBranch, changedFileCount, stashCount, sync, lastFetch, latestCommit, problem: null }
+}
+
+async function lastFetchOf(folder: GitFolder, commonDir: string | null): Promise<string | null> {
+  return lastFetchIn(folder.host.files, commonDir ?? (await commonDirOf(folder)))
 }
 
 function unreadableRepository({ path }: GitFolder, problem: string): RepositorySummary {

@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { stat } from 'node:fs/promises'
+import { mkdir, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { lastFetchTime, preservingFetchHead } from '../fetchHead'
+import { lastFetchIn, preservingFetchHead } from '../fetchHead'
 import { type Fixtures, createFixtures, createScratchRepository, removeFixtures } from './fixtures'
 import { onThisComputer } from './realGit'
 
@@ -34,7 +34,26 @@ describe('preservingFetchHead', () => {
         throw offline
       }),
     ).rejects.toBe(offline)
-    expect(await lastFetchTime(onThisComputer(repo))).toBeNull()
+    expect(await lastFetchIn(onThisComputer(repo).host.files, join(repo, '.git'))).toBeNull()
     await expect(stat(join(repo, '.git', 'FETCH_HEAD'))).rejects.toThrow()
+  })
+})
+
+describe('lastFetchIn', () => {
+  it('is the newest fetch made in any of the repository’s folders', async () => {
+    const commonDir = join(fixtures.root, 'fetched-in-several')
+    const { files } = onThisComputer(commonDir).host
+    const fetchedAt = async (gitDir: string, time: string) => {
+      await mkdir(gitDir, { recursive: true })
+      await writeFile(join(gitDir, 'FETCH_HEAD'), '')
+      await utimes(join(gitDir, 'FETCH_HEAD'), new Date(time), new Date(time))
+    }
+    await fetchedAt(commonDir, '2026-03-02T10:00:00.000Z')
+    expect(await lastFetchIn(files, commonDir)).toBe('2026-03-02T10:00:00.000Z')
+    await mkdir(join(commonDir, 'worktrees', 'never-fetched'), { recursive: true })
+    await fetchedAt(join(commonDir, 'worktrees', 'older'), '2026-03-01T10:00:00.000Z')
+    expect(await lastFetchIn(files, commonDir)).toBe('2026-03-02T10:00:00.000Z')
+    await fetchedAt(join(commonDir, 'worktrees', 'newer'), '2026-03-03T10:00:00.000Z')
+    expect(await lastFetchIn(files, commonDir)).toBe('2026-03-03T10:00:00.000Z')
   })
 })

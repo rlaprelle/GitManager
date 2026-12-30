@@ -1,6 +1,7 @@
 import { type ComputedRef, type Ref, computed, ref } from 'vue'
 import { errorMessage } from '@/lib/errorMessage'
 import { type FetchAllProgress, type FetchStep, FETCHING_ALL, fetchAllOutcome } from '@/lib/fetchAllWords'
+import { repositoryIdOf } from '@/lib/worktrees'
 import type { GitDataSource } from '@/services/GitDataSource'
 import type { FetchAllStep, Repository } from '@/types/git'
 import type { Reporter } from './reporter'
@@ -35,9 +36,10 @@ export function useFetchAllFlow({ source, report, repositories, repository, show
     return listed.length === 0 ? null : { done: listed.filter((step) => step === 'ended').length, total: listed.length }
   })
 
-  /** The open repository is being fetched just now, so it can't use the network for anything else. */
+  /** The open repository, or the one the open worktree is of, is being fetched just now: nothing else in it can use the network. */
   const openIsFetched = computed(() => {
-    const step = fetchSteps.value[repository.value?.id ?? '']
+    const open = repository.value
+    const step = open && fetchSteps.value[repositoryIdOf(open)]
     return step === 'fetching' || step === 'signing-in'
   })
 
@@ -62,7 +64,7 @@ export function useFetchAllFlow({ source, report, repositories, repository, show
   function follow(step: FetchAllStep): void {
     const repoId = step.kind === 'ended' ? step.repository.id : step.repoId
     steps.value = { ...steps.value, [repoId]: step.kind }
-    if (step.kind === 'ended') showFetched(step.repository)
+    if (step.kind === 'ended') [step.repository, ...step.worktrees].forEach(showFetched)
   }
 
   /** What was fetched stays; `fetchAll` says how it ended. */

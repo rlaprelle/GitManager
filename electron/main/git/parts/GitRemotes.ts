@@ -8,6 +8,7 @@ import { fetchFailureReason, needsSignIn, signInPlace, withoutCredentials } from
 import { keptStashResult, withStashedChanges } from '../../../../src/lib/stash'
 import { NO_REMOTE, untrackedOn, usualRemoteOf } from '../../../../src/lib/tracking'
 import type { BlockedChanges, LocalBranch, OperationResult, PullOptions } from '../../../../src/types/git'
+import { folderKey } from '../../folders'
 import { preservingFetchHead } from '../fetchHead'
 import { carryingTo } from '../settledStash'
 import { withChangesStashed } from '../stash'
@@ -15,7 +16,8 @@ import { PUSH_FLAG, type PushedOnto, type PushedRef, REMOTE_BRANCH_PREFIX, type 
 import { GitError } from '../host/runGit'
 import { branchesAt, checkedOutBranch, commitCount, git, hasBranchNamed, remotesOf, upstreamOf } from '../refs'
 import { explainRefusal, whenGitFails } from '../checks'
-import { type GitFolder, appPathOf, runGitIn } from '../host/GitHost'
+import { commonDirOf } from '../worktrees'
+import { type GitFolder, runGitIn } from '../host/GitHost'
 
 /** How one remote is fetched while every repository is. */
 export interface FetchRemoteOptions {
@@ -28,11 +30,11 @@ export interface FetchRemoteOptions {
 /** The Remotes part on real git: fetch, pull and push. */
 export class GitRemotes {
   /**
-   * What tells two repositories apart for the network: the folder that holds the remote branches, which a repository
-   * shares with its worktrees.
+   * What tells two repositories apart for the network: the git folder, which holds the remote branches and which a
+   * repository shares with its worktrees, however it is written. Git is asked for it only when `commonDir` is null.
    */
-  async turnOf(folder: GitFolder): Promise<string> {
-    return appPathOf(folder, await runGitIn(folder, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+  async turnOf(folder: GitFolder, commonDir: string | null): Promise<string> {
+    return folderKey(commonDir ?? (await commonDirOf(folder)))
   }
 
   /** The remotes `git fetch --all` would fetch, and the host each one's user signs in to. */
