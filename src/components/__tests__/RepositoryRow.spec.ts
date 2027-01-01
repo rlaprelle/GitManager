@@ -41,20 +41,20 @@ describe('RepositoryRow of a repository with worktrees', () => {
   const mountWith = (worktreeCount: number, unfolded = false, view: RepositoryView = 'compact') =>
     mount(RepositoryRow, { props: { repository: WEB, view, pinned: false, selected: false, tabindex: -1, worktreeCount, unfolded } })
 
-  it('ends with their number and an arrow, in a cell of its own, that folds and unfolds them', async () => {
+  it('has an arrow before the name, in a cell of its own, that folds and unfolds them', async () => {
     for (const view of VIEWS) {
       const row = mountWith(3, false, view)
       const fold = row.get('button[aria-label="Worktrees of storefront-web"]')
-      expect(fold.text()).toBe('3')
-      expect(fold.attributes()).toMatchObject({ 'aria-expanded': 'false', tabindex: '-1', title: '3 worktrees' })
+      expect(fold.attributes()).toMatchObject({ 'aria-expanded': 'false', tabindex: '-1', title: 'Show 3 worktrees' })
       expect(fold.element.parentElement!.getAttribute('role')).toBe('gridcell')
-      expect(row.findAll('button').at(-1)!.element).toBe(fold.element)
+      // The row's own button stays the first, which the keyboard goes to; the arrow is the next.
+      expect(row.findAll('button').map((button) => button.element).slice(0, 2)).toEqual([own(row).element, fold.element])
       const arrow = fold.get('svg').html()
       await fold.trigger('click')
       expect(row.emitted('toggleFold')).toHaveLength(1)
       expect(row.emitted('select')).toBeUndefined()
       await row.setProps({ unfolded: true })
-      expect(fold.attributes('aria-expanded')).toBe('true')
+      expect(fold.attributes()).toMatchObject({ 'aria-expanded': 'true', title: 'Hide 3 worktrees' })
       expect(fold.get('svg').html()).not.toBe(arrow)
     }
   })
@@ -62,6 +62,7 @@ describe('RepositoryRow of a repository with worktrees', () => {
   it('says their number in its name, and has no such button without any', () => {
     expect(own(mountWith(3)).attributes('aria-label')).toBe('storefront-web on develop, 2 ahead, 1 behind, 7 changed, 3 worktrees')
     expect(mountWith(0).find('[aria-expanded]').exists()).toBe(false)
+    expect(mountWith(1).get('[aria-expanded]').attributes('title')).toBe('Show 1 worktree')
   })
 })
 
@@ -90,7 +91,7 @@ describe('RepositoryRow of a worktree', () => {
   it('is one by whose worktree it is, though its repository’s name isn’t known', () => {
     const row = mount(RepositoryRow, { props: { repository: HOTFIX, view: 'compact', pinned: false, selected: false, tabindex: 0 } })
     expect(row.findAll('button')).toHaveLength(1)
-    expect(row.classes()).toContain('pl-4')
+    expect(row.classes()).toContain('pl-3.5')
   })
 
   it('never shows a pin, which one pinned before it was listed under its repository may still have', () => {

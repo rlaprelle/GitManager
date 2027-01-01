@@ -36,6 +36,7 @@ const rowName = computed(() =>
     worktreeCount: props.worktreeCount,
   }),
 )
+const foldTitle = computed(() => `${props.unfolded ? 'Hide' : 'Show'} ${pluralize(props.worktreeCount ?? 0, 'worktree', 'worktrees')}`)
 const pinLabel = computed(() => `${props.pinned ? 'Unpin' : 'Pin'} ${props.repository.name}`)
 
 /**
@@ -59,15 +60,21 @@ const nameLook = computed(() => [isWorktree.value ? 'font-medium' : 'font-semibo
 
 /**
  * The least of the branch that is left beside a long name. A worktree is often called after its repository, so only the end
- * of its name tells it from the others: its branch gives way down to its ellipsis before the name is cut.
+ * of its name tells it from the others: its branch gives way altogether before the name is cut.
  */
-const leastOfBranch = computed(() => (props.repository.problem ? 'min-w-20' : isWorktree.value ? 'min-w-3' : 'min-w-11'))
+const leastOfBranch = computed(() => (props.repository.problem ? 'min-w-20' : isWorktree.value ? 'min-w-0' : 'min-w-7.5'))
 
-/** A worktree stands in from its repository, beside a line that runs on over the gap between the rows. */
+/**
+ * With less room than its ellipsis takes, a worktree's branch wraps to a second line, which is out of sight, rather than
+ * leave a sliver of a letter. Only what follows something wraps: hence the empty item before it.
+ */
+const branchOrNothing = computed(() => isWorktree.value && "flex flex-wrap overflow-hidden before:h-7 before:content-['']")
+
+/** A worktree stands in from its repository, beside a line that runs down from the middle of its arrow, over the gap between the rows. */
 const indent = computed(
   () =>
     isWorktree.value &&
-    `pl-4 before:absolute before:bottom-0 before:left-[15px] before:w-px before:bg-gm-line-strong before:content-[''] ${compact.value ? 'before:-top-px' : 'before:-top-0.5'}`,
+    `pl-3.5 before:absolute before:bottom-0 before:left-3 before:w-px before:bg-gm-line-strong before:content-[''] ${compact.value ? 'before:-top-px' : 'before:-top-0.5'}`,
 )
 
 const action =
@@ -77,7 +84,8 @@ const action =
 <!--
   A row is a button that opens the repository with others beside it, each in a cell of its own: buttons can't be nested.
   Its name is the same in both views, and its title, which is also its description, says what a compact row can't.
-  The button for its worktrees has a place of its own at the row's end, which the others stay clear of however wide it is.
+  The arrow that shows its worktrees has a place of its own before the name, kept free on every row so that the names line up.
+  It comes after the row's own button all the same: the keyboard goes to a row's first button.
 -->
 <template>
   <div role="row" data-list-row class="group relative flex rounded-lg" :class="[selected && 'bg-gm-selected', indent]">
@@ -87,7 +95,7 @@ const action =
           type="button"
           :tabindex="tabindex"
           class="gm-row-hover w-full cursor-pointer rounded-lg border-0 bg-transparent text-left text-gm-text"
-          :class="compact ? 'flex h-7 items-center gap-2 pr-2 pl-2.5' : 'flex items-start gap-2.5 px-2.5 py-2'"
+          :class="compact ? 'flex h-7 items-center gap-2 pr-2 pl-6' : 'flex items-start gap-2.5 py-2 pr-2.5 pl-6'"
           :aria-label="rowName"
           :title="repositoryDetails(repository, { repositoryName })"
           :aria-pressed="selected"
@@ -96,8 +104,8 @@ const action =
           <template v-if="compact">
             <span class="min-w-0 flex-[0_1_auto] truncate" :class="nameLook">{{ repository.name }}</span>
             <span class="relative flex flex-[1_1000_0] items-center gap-2">
-              <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="[leastOfBranch, repository.problem ? 'text-gm-warn' : 'text-gm-muted']">
-                <span class="block truncate" :class="[besideButtons, repository.problem && !isWorktree && 'pr-6']">{{ repository.problem ?? headLabel(repository.currentBranch) }}</span>
+              <span class="h-7 w-0 flex-auto text-[12px] leading-7" :class="[leastOfBranch, branchOrNothing, repository.problem ? 'text-gm-warn' : 'text-gm-muted']">
+                <span class="block truncate" :class="[besideButtons, isWorktree && 'min-w-0 flex-[1_1_14px]', repository.problem && !isWorktree && 'pr-6']">{{ repository.problem ?? headLabel(repository.currentBranch) }}</span>
               </span>
               <RepositoryMarks :class="marks" :repository="repository" :fetch-step="fetchStep" />
               <span
@@ -138,6 +146,20 @@ const action =
           </template>
         </button>
       </div>
+      <div v-if="worktreeCount" role="gridcell" class="absolute left-px flex" :class="compact ? 'top-[3px]' : 'top-1.5'">
+        <button
+          type="button"
+          :tabindex="tabindex"
+          :aria-label="worktreesLabel(repository.name)"
+          :aria-expanded="unfolded"
+          :title="foldTitle"
+          class="size-[22px] rounded-[5px]"
+          :class="action"
+          @click="$emit('toggleFold')"
+        >
+          <GmIcon :name="unfolded ? 'chevron-down' : 'chevron-right'" :size="14" />
+        </button>
+      </div>
       <div v-if="!isWorktree" role="none" class="absolute flex gap-0.5" :class="compact ? 'top-[3px] right-1.5' : 'right-1.5 bottom-1.5'">
         <div role="gridcell" class="flex">
           <button
@@ -165,21 +187,6 @@ const action =
           </button>
         </div>
       </div>
-    </div>
-    <div v-if="worktreeCount" role="gridcell" class="mr-0.5 flex flex-none" :class="compact ? 'self-center' : 'mb-1.5 self-end'">
-      <button
-        type="button"
-        :tabindex="tabindex"
-        :aria-label="worktreesLabel(repository.name)"
-        :aria-expanded="unfolded"
-        :title="pluralize(worktreeCount, 'worktree', 'worktrees')"
-        class="gap-1 px-1.5 text-[12px]"
-        :class="[action, compact ? 'h-[22px] rounded-[5px]' : 'h-6 rounded-md']"
-        @click="$emit('toggleFold')"
-      >
-        {{ worktreeCount }}
-        <GmIcon :name="unfolded ? 'chevron-down' : 'chevron-right'" :size="13" />
-      </button>
     </div>
   </div>
 </template>
