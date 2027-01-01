@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile } from 'node:child_process'
+import { type ChildProcess, type ExecFileException, execFile } from 'node:child_process'
 import { MAX_GIT_OUTPUT_BYTES } from '../../../../src/lib/largeDiff'
 import { withoutCredentials } from '../../../../src/lib/signIn'
 import { type StoppableProcess, stopProcessTree } from './processTree'
@@ -146,7 +146,7 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {},
         if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())
         if (typeof error.code === 'number' && options.okExitCodes?.includes(error.code)) return resolve(stdout)
         if (error.code === 'ENOENT') return reject(new GitError('Git is not installed, or not on the PATH'))
-        reject(new GitError(gitMessage(stderr) || error.message, stderr, stdout))
+        reject(new GitError(gitMessage(stderr) || silentFailure(error), stderr, stdout))
       },
     )
     stopping.started?.(child)
@@ -215,10 +215,16 @@ export function runGitBytes(cwd: string, args: string[], options: Pick<RunGitOpt
         if (!error) return resolve(stdout)
         if (error.code === OUTPUT_TOO_LARGE) return reject(new GitOutputTooLarge())
         const message = stderr.toString('utf8')
-        reject(new GitError(gitMessage(message) || error.message, message))
+        reject(new GitError(gitMessage(message) || silentFailure(error), message))
       },
     )
   })
+}
+
+/** What can be said of a git that failed without explaining itself: which command it was, and how it ended. */
+function silentFailure({ message, code, signal }: ExecFileException): string {
+  if (typeof code === 'number') return `${message.trim()} (exit code ${code})`
+  return signal ? `${message.trim()} (stopped by ${signal})` : message
 }
 
 function environmentFor(network: NetworkAccess | undefined): NodeJS.ProcessEnv {

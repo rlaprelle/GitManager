@@ -215,7 +215,7 @@ describe('startApp, once Electron is ready', () => {
     await startAndBecomeReady(fake)
     const [window] = fake.electron.BrowserWindow.getAllWindows()
 
-    expect(await fake.invoke(IpcChannel.AddRepository)).toEqual({ ok: true, value: { repository: null, message: '' } })
+    expect(await fake.invoke(IpcChannel.AddRepository)).toEqual({ ok: true, value: { repository: null, listed: [], message: '' } })
     expect(fake.electron.dialog.showOpenDialog).toHaveBeenCalledWith(window, {
       title: 'Choose a repository, or a folder of repositories',
       properties: ['openDirectory', 'createDirectory'],

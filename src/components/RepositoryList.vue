@@ -6,8 +6,10 @@ import { useFindBox } from '@/composables/useFindBox'
 import { useListKeys } from '@/composables/useListKeys'
 import { CANCEL_FETCH_ALL, FETCH_ALL, type FetchAllProgress, type FetchStep, fetchAllHeading, fetchAllSpoken } from '@/lib/fetchAllWords'
 import { isFinding } from '@/lib/find'
-import { type FilterCounts, type RepositoryFilter, filterCountsOf, matchesFilter, noMatchMessage } from '@/lib/repositoryFilter'
+import { type FilterCounts, type RepositoryFilter, filterCountsOf, noMatchMessage } from '@/lib/repositoryFilter'
 import type { RepositoryOrder, RepositoryView } from '@/lib/repositoryList'
+import type { RepositoryListRow } from '@/lib/repositoryRows'
+import { repositoryIdOf } from '@/lib/worktrees'
 import FindBox from './FindBox.vue'
 import GmIcon from './GmIcon.vue'
 import RepositoryFilters from './RepositoryFilters.vue'
@@ -16,8 +18,8 @@ import RepositoryRow from './RepositoryRow.vue'
 
 const props = withDefaults(
   defineProps<{
-    /** Those to show, in order: the pinned ones first, or what `findText` and the filter find. */
-    repositories: Repository[]
+    /** Those to show, in order: the pinned ones first, or what `findText` and the filter find. Worktrees follow their repository. */
+    rows: RepositoryListRow[]
     selectedId: string | undefined
     /** False hides Clone (a host that can't clone). */
     canClone?: boolean
@@ -56,6 +58,8 @@ const emit = defineEmits<{
   view: [view: RepositoryView]
   order: [order: RepositoryOrder]
   togglePin: [id: string]
+  /** Shows a repository's worktrees, or folds them away. */
+  toggleFold: [id: string]
   find: [text: string]
   filter: [filter: RepositoryFilter | null]
 }>()
@@ -69,14 +73,18 @@ const headingId = useId()
  * still reaches its Remove button.
  */
 const { onKeydown, scroller, tabindexOf, onFocusin, onFocusout } = useListKeys({
-  count: () => props.repositories.length,
-  selected: () => props.repositories.findIndex((repo) => repo.id === props.selectedId),
-  move: (index) => emit('move', props.repositories[index]!.id),
+  count: () => props.rows.length,
+  selected: () => indexOf(props.selectedId),
+  move: (index) => emit('move', props.rows[index]!.repository.id),
 })
+
+function indexOf(id: string | undefined): number {
+  return props.rows.findIndex(({ repository }) => repository.id === id)
+}
 
 /** A repository's row, as it is drawn now. */
 function rowOf(id: string | undefined): Element | undefined {
-  return scroller.value?.querySelectorAll('[data-list-row]')[props.repositories.findIndex((repo) => repo.id === id)]
+  return scroller.value?.querySelectorAll('[data-list-row]')[indexOf(id)]
 }
 
 /** Brings a repository's row into sight, once it is drawn; a list in which it is in sight already doesn't move. */
@@ -92,8 +100,8 @@ const announced = useAnnouncement(() => (props.fetchAllProgress ? fetchAllSpoken
 const finding = computed(() => isFinding(props.findText))
 /** The list is narrowed, by the text or by a filter. */
 const narrowed = computed(() => finding.value || props.filter !== null)
-/** The first that matches both: the open repository's row may be there without matching the filter any more. */
-const firstMatch = computed(() => props.repositories.find((repo) => matchesFilter(repo, props.filter)))
+/** The first that matches both: a row may be there for another reason, such as a repository above the worktree that matches. */
+const firstMatch = computed(() => props.rows.find(({ matches }) => matches)?.repository)
 const noMatch = computed(() => (narrowed.value && !firstMatch.value ? noMatchMessage(props.findText, props.filter) : ''))
 
 /** The box that finds a repository, and the filters under it: on screen only when wanted. */
@@ -146,8 +154,14 @@ async function showTop(): Promise<void> {
 }
 
 async function focusRow(id: string | undefined): Promise<void> {
-  await show(id)
-  rowOf(id)?.querySelector('button')?.focus({ preventScroll: true })
+  await nextTick()
+  focusDrawn(rowOf(id))
+}
+
+/** The same for a row that is drawn already, at once: whatever takes the focus after it keeps it. */
+function focusDrawn(row: Element | null | undefined): void {
+  row?.scrollIntoView?.({ block: 'nearest' })
+  row?.querySelector('button')?.focus({ preventScroll: true })
 }
 
 /**
@@ -184,22 +198,42 @@ function togglePin(id: string): void {
   void show(id)
 }
 
-// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. Losing it
-// can update the list again before `onUpdated` runs, so the button is forgotten only there, not when nothing has the focus.
+// A row that moves to another place takes the focus off the button that had it: the focus goes back to it. A button can go
+// from a row that stays (the one that folds worktrees away, with the last of them): the focus stays on the row. A row that
+// goes (a worktree git was told to forget, or one that was only found) takes the button too: the focus goes on from the
+// open repository, or from the first row when that one has none. Losing the focus can update the list again before
+// `onUpdated` runs, so the button is forgotten only there, not when nothing has the focus.
 let focusedBefore: HTMLElement | null = null
+let rowBefore: Element | null = null
 onBeforeUpdate(() => {
   const focused = document.activeElement
-  if (focused instanceof HTMLElement && scroller.value?.contains(focused)) focusedBefore = focused
+  if (focused instanceof HTMLElement && scroller.value?.contains(focused)) {
+    focusedBefore = focused
+    rowBefore = focused.closest('[data-list-row]')
+  }
 })
 onUpdated(() => {
   // Only a focus that went nowhere: one that has gone to something else, such as a dialog, is wanted there.
-  if (focusedBefore?.isConnected && document.activeElement === document.body) focusedBefore.focus({ preventScroll: true })
+  if (focusedBefore && document.activeElement === document.body) {
+    if (focusedBefore.isConnected) focusedBefore.focus({ preventScroll: true })
+    else if (rowBefore?.isConnected) focusDrawn(rowBefore)
+    else focusDrawn(rowOf(props.selectedId) ?? rowOf(props.rows[0]?.repository.id))
+  }
   focusedBefore = null
+  rowBefore = null
 })
 
-/** A thin line above the first repository that isn't pinned, when others are. It belongs to the row: a grid holds only rows. */
+/** For a worktree's row, the name of the repository it is listed under. */
+function repositoryNameOf({ worktreeOf }: Repository): string | undefined {
+  return worktreeOf === null ? undefined : props.rows[indexOf(worktreeOf)]?.repository.name
+}
+
+/**
+ * A thin line above the first repository that isn't pinned, when others are: worktrees stay on their repository's side of
+ * it. It belongs to the row: a grid holds only rows.
+ */
 function startsUnpinned(index: number): boolean {
-  const isPinned = (at: number) => props.pinned.includes(props.repositories[at]!.id)
+  const isPinned = (at: number) => props.pinned.includes(repositoryIdOf(props.rows[at]!.repository))
   return !finding.value && index > 0 && isPinned(index - 1) && !isPinned(index)
 }
 const LINE_ABOVE =
@@ -284,7 +318,7 @@ const headerButton =
         can't hold one. Each button is a cell. The arrow keys move between rows and along a row.
       -->
       <div
-        v-if="repositories.length > 0"
+        v-if="rows.length > 0"
         role="grid"
         aria-label="Repositories"
         class="flex flex-col"
@@ -294,18 +328,22 @@ const headerButton =
         @focusout="onFocusout"
       >
         <RepositoryRow
-          v-for="(repo, index) in repositories"
+          v-for="({ repository: repo, worktreeCount, unfolded }, index) in rows"
           :key="repo.id"
           :repository="repo"
           :selected="repo.id === selectedId"
           :pinned="pinned.includes(repo.id)"
           :view="view"
           :fetch-step="fetchSteps[repo.id]"
+          :repository-name="repositoryNameOf(repo)"
+          :worktree-count="worktreeCount"
+          :unfolded="unfolded"
           :class="startsUnpinned(index) && LINE_ABOVE"
           :tabindex="tabindexOf(index)"
           @select="$emit('select', repo.id)"
           @toggle-pin="togglePin(repo.id)"
           @remove="$emit('remove', repo.id)"
+          @toggle-fold="$emit('toggleFold', repo.id)"
         />
       </div>
     </div>

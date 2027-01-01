@@ -12,7 +12,8 @@ import type {
 export interface LibrarySource {
   listRepositories(): Promise<Repository[]>
   /**
-   * Adds the repository the folder the user chooses is in (the desktop app shows a folder picker). Adding
+   * Adds the repository the folder the user chooses is in (the desktop app shows a folder picker). For a worktree's
+   * folder that is the repository it is of, and `repository` is the worktree's row. Adding
    * one that's already listed returns it again; `repository` is null when nothing was added. A folder in no
    * repository adds nothing: it comes back as `folderToSearch`, for findRepositories. Rejects, with the reason,
    * a repository git won't open.
@@ -29,7 +30,8 @@ export interface LibrarySource {
   stopFinding(): Promise<void>
   /**
    * Adds repositories the latest search found, by their ids, ending it if it is still running: all of them, or none when
-   * it rejects (an id the search didn't give, or a list that can't be saved). Answers them as listed, in the order asked.
+   * it rejects (an id the search didn't give, or a list that can't be saved). Answers each repository once, in the order asked, with
+   * its worktrees after it; a worktree found stands for its repository.
    */
   addFoundRepositories(ids: string[]): Promise<Repository[]>
   /**
@@ -49,6 +51,6 @@ export interface LibrarySource {
    * it). The clone then rejects with CLONE_CANCELLED.
    */
   cancelClone(): Promise<void>
-  /** Takes a repository off the list. Never touches its folder. */
+  /** Takes a repository off the list, and its worktrees with it. Never touches its folders. Refuses a worktree. */
   removeRepository(repoId: string): Promise<OperationResult>
 }

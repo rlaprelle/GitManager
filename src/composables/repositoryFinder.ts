@@ -1,10 +1,12 @@
 import { type ComputedRef, type DeepReadonly, type Ref, computed, ref, watch } from 'vue'
 import { isFinding } from '@/lib/find'
 import { type RepositoryFilter, filterCountsOf, matchesFilter } from '@/lib/repositoryFilter'
-import { type ListRecord, arrange, matching } from '@/lib/repositoryList'
+import { type ListRecord, arrange } from '@/lib/repositoryList'
+import { type RepositoryListRow, foldedRows, narrowedRows } from '@/lib/repositoryRows'
 import type { Repository } from '@/types/git'
 
-// What the repository list shows: all of them in the order chosen, or those that match what is typed and the filter.
+// What the repository list shows: all of them in the order chosen, their worktrees folded away until asked for, or those
+// that match what is typed and the filter.
 
 export interface RepositoryFinderOptions {
   /** Every repository, in the order the source lists them. */
@@ -15,8 +17,8 @@ export interface RepositoryFinderOptions {
 }
 
 export function useRepositoryFinder({ repositories, open, record }: RepositoryFinderOptions) {
-  /** The repositories in the order the list shows them. */
-  const shownRepositories = computed(() => arrange(repositories.value, record.value))
+  /** All of them in the list's order, whether their rows show or not. */
+  const arrangedRepositories = computed(() => arrange(repositories.value, record.value))
   /** What the user typed to find a repository; kept through a refresh, and cleared when one is added. */
   const findText = ref('')
   /** The filter that is on, or null; kept and cleared as the text is. */
@@ -39,17 +41,26 @@ export function useRepositoryFinder({ repositories, open, record }: RepositoryFi
     { flush: 'sync' },
   )
 
-  /** Those the text finds, where a pin lifts nothing; all of them, as shown, when there is none. */
-  const found = computed(() =>
-    isFinding(findText.value) ? matching(arrange(repositories.value, { ...record.value, pinned: [] }), findText.value) : shownRepositories.value,
-  )
-  /** Those of them the filter lets through, and the open one while it keeps its row. */
-  const foundRepositories = computed(() => found.value.filter((repo) => matchesFilter(repo, repositoryFilter.value) || repo.id === keptId.value))
+  /** The repositories whose worktrees show, by id. Never saved: the app starts with them all folded away. */
+  const unfolded = ref<ReadonlySet<string>>(new Set())
+
+  function toggleFold(id: string): void {
+    const others = [...unfolded.value].filter((one) => one !== id)
+    unfolded.value = new Set(others.length < unfolded.value.size ? others : [...others, id])
+  }
+
+  const rows = computed<RepositoryListRow[]>(() => {
+    const [text, filter] = [findText.value, repositoryFilter.value]
+    if (!isFinding(text) && filter === null) return foldedRows(arrangedRepositories.value, unfolded.value, open.value?.id)
+    // A pin lifts nothing the text finds.
+    const searched = isFinding(text) ? arrange(repositories.value, { ...record.value, pinned: [] }) : arrangedRepositories.value
+    return narrowedRows(searched, { text, filter, keptId: keptId.value })
+  })
 
   function showEverything(): void {
     findText.value = ''
     repositoryFilter.value = null
   }
 
-  return { shownRepositories, findText, repositoryFilter, filterCounts, foundRepositories, showEverything }
+  return { arrangedRepositories, rows, toggleFold, findText, repositoryFilter, filterCounts, showEverything }
 }

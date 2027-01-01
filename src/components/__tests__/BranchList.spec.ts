@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { sampleRepositories } from '@/data/sampleRepositories'
+import { checkoutHeldRefusal, deleteHeldRefusal } from '@/lib/worktrees'
 import type { LocalBranch, TrackedBranch } from '@/types/git'
 import BranchList from '../BranchList.vue'
 
@@ -112,6 +113,60 @@ describe('BranchList', () => {
       await deleteButtons(waiting)[0]!.trigger('click')
       expect(waiting.emitted('deleteRefused')).toBeUndefined()
       expect(deleteButtons(mountList('main', { canDelete: false }))).toHaveLength(0)
+    })
+  })
+
+  describe('a branch another worktree has checked out', () => {
+    const FOLDER = 'C:\\dev\\inventory-hotfix'
+    const HELD = 'bugfix/sku-null-check'
+    /** The sample's branches, with this one checked out in the other folder. */
+    const holding = (held = HELD, upstream?: null) =>
+      inventory.localBranches.map((branch) => (branch.name === held ? { ...branch, checkedOutIn: FOLDER, ...(upstream === null && { upstream }) } : branch))
+    const heldIcons = (wrapper: ReturnType<typeof mountList>) => wrapper.findAll('[data-testid="branch-held"]')
+
+    it('says why it can be neither checked out nor deleted here, when either is pressed too', async () => {
+      const wrapper = mountList(HELD, { localBranches: holding() })
+      const [checkout] = checkoutButtons(wrapper)
+      const bin = wrapper.get(`button[aria-label="Delete ${HELD}"]`)
+      expect(checkout!.attributes()).toMatchObject({ 'aria-disabled': 'true', title: checkoutHeldRefusal(HELD, FOLDER) })
+      expect(bin.attributes()).toMatchObject({ 'aria-disabled': 'true', title: deleteHeldRefusal(HELD, FOLDER) })
+      for (const button of [checkout!, bin]) {
+        expect(button.attributes('disabled')).toBeUndefined()
+        await button.trigger('click')
+      }
+      expect(wrapper.emitted('checkoutRefused')).toEqual([[checkoutHeldRefusal(HELD, FOLDER)]])
+      expect(wrapper.emitted('deleteRefused')).toEqual([[deleteHeldRefusal(HELD, FOLDER)]])
+      expect(wrapper.emitted('checkout')).toBeUndefined()
+      expect(wrapper.emitted('delete')).toBeUndefined()
+    })
+
+    it('is marked after its name, and says where it is checked out in its tooltip and its name', () => {
+      const wrapper = mountList('main', { localBranches: holding() })
+      expect(heldIcons(wrapper)).toHaveLength(1)
+      const row = rowOf(wrapper, HELD)
+      const icon = row.get('[data-testid="branch-held"]')
+      expect(icon.attributes('aria-hidden')).toBe('true')
+      expect(icon.element.previousElementSibling!.textContent).toBe(HELD)
+      expect(row.text().startsWith(HELD)).toBe(true)
+      expect(row.get('.sr-only').text()).toBe(`Checked out in ${FOLDER}`)
+      expect(row.attributes('title')).toBe(`${HELD}\nChecked out in ${FOLDER}`)
+      expect(heldIcons(mountList())).toHaveLength(0)
+    })
+
+    it('says that after what it says about tracking', () => {
+      const row = rowOf(mountList('main', { localBranches: holding(HELD, null), remoteBranches: [] }), HELD)
+      const tracking = 'This branch is local only: it tracks no branch on a remote'
+      expect(row.get('.sr-only').text()).toBe(`${tracking}. Checked out in ${FOLDER}`)
+      expect(row.attributes('title')).toBe(`${HELD}\n${tracking}\nChecked out in ${FOLDER}`)
+    })
+
+    it('leaves the checked-out branch, and a branch nothing holds, as they were', async () => {
+      const current = mountList(undefined, { localBranches: holding() })
+      const why = 'feature/stock-reservations is checked out: check out another branch to delete it'
+      expect(current.get('button[aria-label="Delete feature/stock-reservations"]').attributes('title')).toBe(why)
+      const [checkout] = checkoutButtons(mountList('main', { localBranches: holding() }))
+      expect(checkout!.attributes('aria-disabled')).toBeUndefined()
+      expect(checkout!.attributes('title')).toBeUndefined()
     })
   })
 

@@ -8,7 +8,8 @@ import {
   movedOnRemote,
   movedSincePreview,
 } from '../../../src/lib/deleteBranch'
-import type { BranchLists, DeleteBranchRequest, DeletePreview, ListedBranch, LocalCopy, OperationResult } from '../../../src/types/git'
+import { deleteHeldRefusal } from '../../../src/lib/worktrees'
+import type { BranchLists, DeleteBranchRequest, DeletePreview, ListedBranch, LocalBranch, LocalCopy, OperationResult, RemoteBranch } from '../../../src/types/git'
 import { LOCAL_BRANCH_PREFIX, PUSH_FLAG, REMOTE_BRANCH_PREFIX, deletedTipIn, localBranchRef, parsePushPorcelain } from './parse'
 import { GitError } from './host/runGit'
 import { type GitFolder, runGitIn } from './host/GitHost'
@@ -54,14 +55,16 @@ export async function deleteBranch(context: DeleteContext, { branch, tipHash }: 
 
 /**
  * The tip of a branch that may be deleted: one git listed, so its name can't be read as an option, that
- * isn't checked out. Whether a remote branch is its remote's default is the server's to say (deleteRemote
- * asks it): what this repository has recorded may be years old, and would refuse a branch that no longer is.
+ * isn't checked out, here or in another worktree. Whether a remote branch is its remote's default is the
+ * server's to say (deleteRemote asks it): what this repository has recorded may be years old, and would
+ * refuse a branch that no longer is.
  */
 function deletableTip({ branches, currentBranch }: DeleteContext, { kind, name }: ListedBranch): string {
-  const listed = kind === 'local' ? branches.local : branches.remote
+  const listed: (LocalBranch | RemoteBranch)[] = kind === 'local' ? branches.local : branches.remote
   const found = listed.find((candidate) => candidate.name === name)
   if (!found) throw new GitError(`Unknown branch: ${name}`)
   if (kind === 'local' && name === currentBranch) throw new GitError(checkedOutRefusal(name))
+  if ('checkedOutIn' in found && found.checkedOutIn !== undefined) throw new GitError(deleteHeldRefusal(name, found.checkedOutIn))
   return found.tipHash
 }
 
@@ -83,8 +86,8 @@ async function localCopyOf(context: DeleteContext, remote: ListedBranch): Promis
   const name = copyAmong(await trackersOf(context.folder, remote), localNameOf(remote.name, await remotesOf(context.folder)))
   const local = context.branches.local.find((candidate) => candidate.name === name)
   if (!local) return null
-  const checkedOut = local.name === context.currentBranch
-  // HEAD keeps a checked-out branch's commits, and it can't be deleted anyway.
+  const checkedOut = local.name === context.currentBranch || local.checkedOutIn !== undefined
+  // A branch checked out here or in another worktree can't be deleted, so it keeps its commits.
   const commitsLost = checkedOut ? 0 : await commitsOnlyOn(context, [remote, { kind: 'local', name: local.name }])
   return { name: local.name, tipHash: local.tipHash, checkedOut, commitsLost }
 }

@@ -34,6 +34,8 @@ test.describe('staging and committing', () => {
     await expect(fileRow(staged(), 'changed.txt')).toBeVisible()
     expect(await stagedInGit(repo)).toEqual(['changed.txt', 'partly.txt', 'staged.txt'])
 
+    // The status says so before the operation is over, and until then Enter does nothing, as the buttons show.
+    await expect(diffViewer().getByRole('button', { name: 'Stage all', exact: true })).toBeEnabled()
     await fileRow(staged(), 'staged.txt').click()
     await window.keyboard.press('Enter')
     await expect(status()).toHaveText('Unstaged staged.txt')

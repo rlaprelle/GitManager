@@ -76,7 +76,7 @@ test.describe('diffs too large to draw at once, and commits of thousands of file
 
   /** build-tools' commit that generated an API client: 2,502 files, a lockfile of 3,600 changed lines and a minified bundle. */
   async function openGeneratedClient(page: Page): Promise<void> {
-    await sidebar(page).getByRole('button', { name: /^build-tools/ }).click()
+    await sidebar(page).getByRole('button', { name: /^build-tools on / }).click()
     await page.getByRole('option', { name: /Generate the API client/ }).click()
     await expect(diffViewer(page)).toContainText('2,502 files changed')
   }

@@ -147,6 +147,21 @@ describe('runGit when git can’t start', () => {
   })
 })
 
+describe('runGit when git fails without a word', () => {
+  const FAILS_SILENTLY = ['-c', 'alias.quiet=!exit 3', 'quiet']
+  const messageOf = (running: Promise<unknown>) => running.then(() => 'it worked', (error: GitError) => error.message)
+
+  it('says which command it was and git’s exit code', async () => {
+    expect(await messageOf(runGit(tmpdir(), FAILS_SILENTLY))).toMatch(/^Command failed: git .* quiet \(exit code 3\)$/)
+    expect(await messageOf(runGitBytes(tmpdir(), FAILS_SILENTLY))).toMatch(/^Command failed: git .* quiet \(exit code 3\)$/)
+  }, 20_000)
+
+  it('says what stopped it, when something did', async () => {
+    const stopping: Stopping = { stop: () => {}, exitWaitMs: 5_000, started: (child) => void child.kill() }
+    expect(await messageOf(runGit(tmpdir(), WAITS_FOREVER, {}, stopping))).toMatch(/^Command failed: git .* \(stopped by SIGTERM\)$/)
+  }, 20_000)
+})
+
 describe('runGit when git says more than it may', () => {
   // A limit of a kilobyte and a file of two: the same refusal as at the real 64 MB, without writing 64 MB.
   const LIMIT = 1024

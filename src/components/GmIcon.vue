@@ -21,6 +21,8 @@ export type IconName =
   | 'arrow-left'
   | 'arrow-up'
   | 'arrow-down'
+  | 'chevron-right'
+  | 'chevron-down'
   | 'check'
   | 'info'
   | 'copy'
@@ -30,6 +32,7 @@ export type IconName =
   | 'list-options'
   | 'pin'
   | 'find'
+  | 'worktree'
 
 withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }>(), {
   size: 16,
@@ -144,6 +147,12 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
       <path d="M12 4v15" />
       <path d="M6 13l6 6 6-6" />
     </template>
+    <template v-else-if="name === 'chevron-right'">
+      <path d="M9 6l6 6-6 6" />
+    </template>
+    <template v-else-if="name === 'chevron-down'">
+      <path d="M6 9l6 6 6-6" />
+    </template>
     <template v-else-if="name === 'check'">
       <path d="M5 12.5l4.5 4.5L19 7.5" />
     </template>
@@ -186,6 +195,12 @@ withDefaults(defineProps<{ name: IconName; size?: number; strokeWidth?: number }
       <path d="M4 17h2" />
       <path d="M10 17h10" />
       <circle cx="8" cy="17" r="2" />
+    </template>
+    <template v-else-if="name === 'worktree'">
+      <path d="M5 3v12.5a2.5 2.5 0 0 0 2.5 2.5H13" />
+      <path d="M5 8h8" />
+      <rect x="13" y="4.5" width="8" height="7" rx="1.5" />
+      <rect x="13" y="14.5" width="8" height="7" rx="1.5" />
     </template>
     <template v-else-if="name === 'stash'">
       <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5V10H4z" />
