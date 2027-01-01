@@ -247,7 +247,7 @@ test.describe('the worktrees of a repository', () => {
 
   test('are folded away under it until its button shows them, and the open one keeps its row', async ({ page }) => {
     await expect(fold(page)).toHaveAttribute('aria-expanded', 'false')
-    await expect(fold(page)).toHaveText('3')
+    await expect(fold(page)).toHaveAccessibleDescription('Show 3 worktrees')
     await fold(page).click()
     await expect(fold(page)).toHaveAttribute('aria-expanded', 'true')
     await expect(fold(page)).toBeFocused()
@@ -309,7 +309,7 @@ test.describe('the worktrees of a repository', () => {
 
   test('show their names whole at the pane’s own width, the branch giving way first', async ({ page }) => {
     await fold(page).click()
-    for (const name of ['build-tools-gradle', 'build-tools-release']) {
+    for (const name of ['build-tools-gradle', 'build-tools-release', 'support-portal']) {
       const label = row(page, name).getByText(name, { exact: true })
       // Not by scrollWidth, a whole number: a name short of a fraction of a pixel is cut all the same.
       const [shown, whole] = await label.evaluate((element: HTMLElement) => {
@@ -321,6 +321,13 @@ test.describe('the worktrees of a repository', () => {
         return [before, full]
       })
       expect(shown, name).toBeCloseTo(whole!, 2)
+    }
+    // What is left of a branch can be read, or is out of sight: never a sliver of its first letter.
+    for (const [name, branch, inSight] of [['build-tools-gradle', 'spike/gradle-9', true], ['build-tools-release', 'release/2.6', false]] as const) {
+      const text = (await row(page, name).getByText(branch, { exact: true }).boundingBox())!
+      const line = (await row(page, name).boundingBox())!
+      expect(text.y < line.y + line.height, name).toBe(inSight)
+      if (inSight) expect(text.width, name).toBeGreaterThan(12)
     }
     // Nor do the marks after them.
     const end = (await rows(page).nth(3).boundingBox())!
@@ -339,16 +346,20 @@ test.describe('the worktrees of a repository', () => {
     await expect(row(page, 'inventory-service')).toBeFocused()
   })
 
-  test('fold and unfold with the keyboard, which stays on the button, the last of its row’s', async ({ page }) => {
+  test('fold and unfold with the keyboard, which stays on the button, the next after the row itself', async ({ page }) => {
     await row(page, 'build-tools').click()
-    for (let presses = 0; presses < 3; presses++) await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
     await expect(fold(page)).toBeFocused()
     for (const count of [11, 8]) {
       await page.keyboard.press('Enter')
       await expect(rows(page)).toHaveCount(count)
       await expect(fold(page)).toBeFocused()
     }
-    // One Tab stop: the row's own buttons, then out of the list.
+    // One Tab stop: the rest of the row's own buttons, then out of the list.
+    for (const name of ['Pin build-tools', 'Remove build-tools from the list']) {
+      await page.keyboard.press('Tab')
+      await expect(pane(page).getByRole('button', { name })).toBeFocused()
+    }
     await page.keyboard.press('Tab')
     await expect(pane(page).locator('[role="grid"] :focus')).toHaveCount(0)
   })
@@ -374,7 +385,7 @@ test.describe('the worktrees of a repository', () => {
   }
 
   for (const view of ['compact', 'detailed'] as const) {
-    test(`fit the pane at the smallest desktop size when ${view}, the count and the arrow in sight`, async ({ page }) => {
+    test(`fit the pane at the smallest desktop size when ${view}, the arrow in sight before the name`, async ({ page }) => {
       await page.setViewportSize(SMALLEST_DESKTOP)
       if (view === 'detailed') await showDetailedRepositories(page)
       await fold(page).click()
@@ -392,12 +403,22 @@ test.describe('the worktrees of a repository', () => {
         expect(x + width).toBeLessThanOrEqual(box.x + box.width)
         await expect(part).toBeInViewport({ ratio: 1 })
       }
-      // Pin and Remove come up to the left of it, over nothing.
-      await rows(page).first().hover()
-      const remove = (await pane(page).getByRole('button', { name: 'Remove build-tools from the list' }).boundingBox())!
-      expect(remove.x + remove.width).toBeLessThanOrEqual((await fold(page).boundingBox())!.x)
+      // It is clear of the name, and has a place of its own on every row: a repository without worktrees is no further left.
+      const nameAt = async (name: string) => (await row(page, name).getByText(name, { exact: true }).boundingBox())!
+      const arrow = (await fold(page).boundingBox())!
+      const name = await nameAt('build-tools')
+      expect(arrow.x + arrow.width).toBeLessThanOrEqual(name.x)
+      expect((await nameAt('dotfiles')).x).toBe(name.x)
+      // On the line of the name, whichever the view.
+      expect(Math.abs(arrow.y + arrow.height / 2 - (name.y + name.height / 2))).toBeLessThanOrEqual(1)
+      // So Pin and Remove are where every other row has them.
+      const removeEnd = async (name: string) => {
+        const { x, width } = (await pane(page).getByRole('button', { name: `Remove ${name} from the list` }).boundingBox())!
+        return x + width
+      }
+      expect(await removeEnd('build-tools')).toBe(await removeEnd('dotfiles'))
       const [repository, worktree] = [await row(page, 'build-tools').boundingBox(), await row(page, 'build-tools-gradle').boundingBox()]
-      expect(worktree!.x - repository!.x).toBe(16)
+      expect(worktree!.x - repository!.x).toBe(14)
     })
   }
 })

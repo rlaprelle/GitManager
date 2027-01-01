@@ -15,6 +15,12 @@ const SLOW_DRAWING_MS = 3_000
 /** The git commands said at most: the last ones, as what is wrong is at the end. */
 const COMMANDS_SAID = 30
 
+/** Main has finished what it was doing when no git has run for this long: one reading starts the next within a few ms. */
+const AT_REST_MS = 300
+
+/** How long it may take to get there. */
+const AT_REST_LIMIT_MS = 15_000
+
 interface MainProcessDiary {
   started: number
   /** The longest the process did nothing else at all, as while Windows starts a program for it. */
@@ -41,9 +47,28 @@ export async function watchMainProcess(app: ElectronApplication): Promise<void> 
       diary.commands.push(entry)
       // Told of before it is started, when it has no arguments yet. The settings every git gets say nothing.
       setImmediate(() => (entry.command = child.spawnargs.join(' ').replace(/ -c \S+/g, '')))
-      child.once('exit', () => (entry.endedMs = Date.now() - diary.started))
+      // One that couldn't be started has an error, and no exit.
+      for (const end of ['exit', 'error']) child.once(end, () => (entry.endedMs ??= Date.now() - diary.started))
     })
   })
+}
+
+/**
+ * Waits until main runs no git. Windows refuses to delete a folder a program is running in, so a test that takes away one
+ * the app has just read waits for this first: what is on screen can come before the last of the reading.
+ */
+export async function gitAtRest(app: ElectronApplication): Promise<void> {
+  const quietFor = () =>
+    app.evaluate(() => {
+      const { started, commands } = (globalThis as WithDiary).diary
+      if (commands.some(({ endedMs }) => endedMs === null)) return 0
+      return Date.now() - started - Math.max(0, ...commands.map(({ endedMs }) => endedMs!))
+    })
+  const from = Date.now()
+  while ((await quietFor()) < AT_REST_MS) {
+    if (Date.now() - from > AT_REST_LIMIT_MS) throw new Error(`The app was still running git after ${AT_REST_LIMIT_MS} ms.\n${await whatMainDid(app)}`)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
 }
 
 /** What main did since it was launched, in lines. */

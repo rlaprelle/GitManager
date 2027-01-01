@@ -17,6 +17,7 @@ import { cloneCancelledLeavingFiles } from '../src/lib/clone'
 import { fullDateLabel } from '../src/lib/format'
 import {
   answerSlowly,
+  app,
   closeApp,
   diffHeading,
   diffViewer,
@@ -31,6 +32,7 @@ import {
   useDesktopApp,
   window,
 } from './support/desktopApp'
+import { gitAtRest } from './support/mainProcess'
 
 // Acceptance pass for the desktop app: the built app (out/) on real repositories, read with the installed git.
 // This file: the repository list: adding, cloning, a folder that has gone, and changes made outside the app. The
@@ -392,9 +394,16 @@ test.describe('the worktrees of a repository', () => {
     return folder
   }
 
-  /** The open repository is on screen, so a refresh isn't skipped as one is while it opens. */
+  /** Removes one as a terminal would, once the app's own git has left its folder. */
+  async function removeWorktree(folder: string): Promise<void> {
+    await gitAtRest(app!)
+    await git(repo, 'worktree', 'remove', folder)
+  }
+
+  /** Once the open repository has been read: a refresh is skipped while it opens, and its heading shows before that is over. */
   async function refresh(): Promise<void> {
     await expect(diffHeading()).toBeVisible()
+    await gitAtRest(app!)
     await window.keyboard.press('F5')
   }
 
@@ -439,12 +448,14 @@ test.describe('the worktrees of a repository', () => {
     await fold().click()
     await expect(list().getByRole('row')).toHaveText([/^sample/, new RegExp(`^${basename(repo)}`), /^first/, /^second/])
 
-    await git(repo, 'worktree', 'remove', first)
+    await removeWorktree(first)
     await refresh()
     await expect(row('first')).toHaveCount(0)
     await row('second').click()
     await expect(openRepository()).toHaveText('second')
-    await git(repo, 'worktree', 'remove', second)
+    // The header says so before git has started there; the heading, once it has answered.
+    await expect(diffHeading()).toBeVisible()
+    await removeWorktree(second)
     await refresh()
     await expect(openRepository()).toHaveText(basename(repo))
     await expect(list().getByRole('row')).toHaveCount(2)
