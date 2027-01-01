@@ -400,7 +400,7 @@ test.describe('the worktrees of a repository', () => {
     await git(repo, 'worktree', 'remove', folder)
   }
 
-  /** Once the open repository has been read: a refresh is skipped while it opens, when the diff on screen may be the last one's. */
+  /** Once the open repository has been read: a refresh is skipped while it opens, and its heading shows before that is over. */
   async function refresh(): Promise<void> {
     await expect(diffHeading()).toBeVisible()
     await gitAtRest(app!)
@@ -453,6 +453,8 @@ test.describe('the worktrees of a repository', () => {
     await expect(row('first')).toHaveCount(0)
     await row('second').click()
     await expect(openRepository()).toHaveText('second')
+    // The header says so before git has started there; the heading, once it has answered.
+    await expect(diffHeading()).toBeVisible()
     await removeWorktree(second)
     await refresh()
     await expect(openRepository()).toHaveText(basename(repo))

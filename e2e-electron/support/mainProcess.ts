@@ -47,7 +47,8 @@ export async function watchMainProcess(app: ElectronApplication): Promise<void> 
       diary.commands.push(entry)
       // Told of before it is started, when it has no arguments yet. The settings every git gets say nothing.
       setImmediate(() => (entry.command = child.spawnargs.join(' ').replace(/ -c \S+/g, '')))
-      child.once('exit', () => (entry.endedMs = Date.now() - diary.started))
+      // One that couldn't be started has an error, and no exit.
+      for (const end of ['exit', 'error']) child.once(end, () => (entry.endedMs ??= Date.now() - diary.started))
     })
   })
 }
